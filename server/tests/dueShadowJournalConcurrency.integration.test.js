@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 import pg from 'pg';
-import { Prisma } from '@prisma/client';
 import { inspectDueShadowJournal } from '../scripts/performance/due-shadow-journal-check.mjs';
+
+const require = createRequire(import.meta.url);
+const { Prisma } = require('@prisma/client');
 
 const databaseUrl = process.env.DUE_EPOCH_TEST_DATABASE_URL;
 

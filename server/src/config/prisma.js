@@ -1,8 +1,11 @@
-import { PrismaClient } from '@prisma/client';
+import { createRequire } from 'node:module';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { flushCreCallAggregates } from '../utils/creCallAggregates.js';
 import { signalSnapshotRefresh } from '../utils/performanceRefreshSignal.js';
 import { beginSnapshotInvalidation, flushSnapshotInvalidation } from '../utils/performanceSnapshotState.js';
+
+const require = createRequire(import.meta.url);
+const { PrismaClient } = require('@prisma/client');
 
 const connectionString = process.env.DATABASE_URL;
 

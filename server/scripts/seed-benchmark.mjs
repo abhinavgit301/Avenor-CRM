@@ -12,9 +12,12 @@
 //   - all people, phone numbers and VINs are fake
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+
+const require = createRequire(import.meta.url);
+const { PrismaClient } = require('@prisma/client');
 import bcrypt from 'bcrypt';
-import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { findCompletingVisit, freeServiceDueDate, FREE_SERVICE_MILESTONES } from '../src/utils/serviceCalendar.js';
 

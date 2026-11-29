@@ -1,5 +1,8 @@
-import { Prisma } from '@prisma/client';
+import { createRequire } from 'node:module';
 import { creAssignmentLinksForVehiclesSql, creAssignmentLinksSql } from './creAssignmentSource.js';
+
+const require = createRequire(import.meta.url);
+const { Prisma } = require('@prisma/client');
 
 // The projection is staging-only: application writers do not currently maintain it.
 export async function reconcileCreAssignmentProjection(db, { vehicleIds } = {}) {

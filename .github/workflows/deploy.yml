@@ -122,7 +122,7 @@ jobs:
 
       - name: Verify generated Prisma Client
         working-directory: server
-        run: node --input-type=module -e "const { PrismaClient } = await import('@prisma/client'); if (typeof PrismaClient !== 'function') process.exit(1)"
+        run: node --input-type=module -e "import { createRequire } from 'node:module'; const require=createRequire(import.meta.url); const { PrismaClient }=require('@prisma/client'); if (typeof PrismaClient !== 'function') process.exit(1)"
 
       - name: Verify disposable CI database identity
         working-directory: server

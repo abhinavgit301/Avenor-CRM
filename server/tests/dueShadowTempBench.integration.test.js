@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import { Prisma } from '@prisma/client';
 import { loadPrisma, openVerifiedClient, resolveTarget, serverDir } from '../scripts/performance/perf-db.mjs';
+
+const require = createRequire(import.meta.url);
+const { Prisma } = require('@prisma/client');
 
 test('shadow snapshot migration and atomic writes work in temporary PostgreSQL tables', {
   skip: process.env.DUE_SHADOW_TEMP_BENCH_TEST !== 'true',

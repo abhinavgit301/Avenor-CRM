@@ -1,4 +1,8 @@
-import { Prisma } from '@prisma/client';
+
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { Prisma } = require('@prisma/client');
 
 // Exact vehicle grant sources used by creVehicleWhere. The vehicle's CCM must match each source.
 function assignmentSourceSql(masterFilter = Prisma.empty, allocationFilter = Prisma.empty) {

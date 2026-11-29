@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { Prisma } from '@prisma/client';
+import { createRequire } from 'node:module';
 import { creDueWhere } from '../../src/controllers/recordsController.js';
+
+const require = createRequire(import.meta.url);
+const { Prisma } = require('@prisma/client');
 
 const INSERT_BATCH_SIZE = 200;
 const MAX_RECORDS = 10000;
