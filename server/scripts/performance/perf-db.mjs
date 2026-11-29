@@ -79,7 +79,7 @@ export async function openVerifiedClient(target, { write, requireTables = true }
            current_setting('server_version') AS version, current_setting('default_transaction_read_only') AS ro,
            current_setting('TimeZone') AS tz`);
   const identity = rows[0];
-  console.log(`Database identity: ${JSON.stringify({ database: identity.db, user: identity.usr, host: target.host, serverAddress: identity.addr, port: identity.port, version: identity.version, mode: write ? 'WRITE' : 'READ-ONLY', sessionReadOnly: identity.ro, bench: target.isBench })}`);
+  console.log(`Database identity: ${JSON.stringify({ database: identity.db, user: identity.usr, host: target.host, serverAddress: identity.addr, port: identity.port, version: identity.version, timezone: identity.tz, mode: write ? 'WRITE' : 'READ-ONLY', sessionReadOnly: identity.ro, bench: target.isBench })}`);
   if (identity.db !== target.database) { await client.end(); fail(`connected to ${identity.db}, expected ${target.database}`); }
   if (!write && identity.ro !== 'on') { await client.end(); fail('read-only session was not enforced'); }
   const { rows: tables } = await client.query(

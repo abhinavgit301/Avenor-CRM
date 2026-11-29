@@ -67,6 +67,7 @@ test('CI and archive allow only the approved schema-first candidate migration', 
       '20261120000000_assignment_read_indexes',
       '20261120000001_allocation_vehicle_ccm_fk',
       '20261120000002_remove_unused_physical_vehicle_last_service_date',
+      '20261122000000_due_shadow_snapshot',
     ],
   );
   const allowedBlock = workflow.match(/allowed_migrations=\(\s*([\s\S]*?)\s*\)/);
@@ -214,6 +215,7 @@ for (const [label, malicious] of [
     '20261120000000_assignment_read_indexes',
     '20261120000001_allocation_vehicle_ccm_fk',
     '20261120000002_remove_unused_physical_vehicle_last_service_date',
+    '20261122000000_due_shadow_snapshot',
   ].flatMap((migration) => [
     [`deferred migration directory ${migration}`, [[`server/prisma/migrations/${migration}`, '', '5']]],
     [`deferred migration file ${migration}`, [[`server/prisma/migrations/${migration}/migration.sql`, 'SELECT 1;\n']]],

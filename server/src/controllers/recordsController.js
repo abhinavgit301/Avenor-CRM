@@ -37,11 +37,27 @@ import { invalidateSnapshotSourceWrite } from '../utils/performanceSnapshotState
 import { signalSnapshotRefresh } from '../utils/performanceRefreshSignal.js';
 import { noteCreOwnershipChange } from '../utils/creCallAggregates.js';
 import { createSnapshotLifecycleResolver, loadSnapshotCallListRecords, summarizeDashboardCallList } from '../utils/snapshotCallList.js';
-import { createDashboardTrace, traceDashboardPhase } from '../utils/dashboardTrace.js';
+import { createDashboardTrace, createTimingTrace, traceDashboardPhase } from '../utils/dashboardTrace.js';
 
 const CALL_LIST_QUERY_CHUNK_SIZE = 100;
 const RELATED_ID_QUERY_CHUNK_SIZE = 500;
 const CALL_LIST_SELECTION_CHUNK_SIZE = 500;
+const DUE_TRACE = Symbol('dueTrace');
+const DUE_AS_OF = Symbol('dueAsOf');
+const DUE_BYPASS_CACHE = Symbol('dueBypassCache');
+const DUE_CONSISTENT_READ_TIMEOUT_MS = 60 * 1000;
+const DUE_CONSISTENT_READ_MAX_WAIT_MS = 2 * 1000;
+
+export function isDueConsistentReadsEnabled(env = process.env) {
+  return ['true', '1'].includes(String(env.DUE_CALL_LIST_CONSISTENT_READS_ENABLED || '').trim().toLowerCase());
+}
+
+function isDueReadTimeout(error) {
+  const message = String(error?.message || '');
+  const code = String(error?.code || '');
+  return code === 'P2024'
+    || /statement timeout|idle in transaction timeout|transaction timeout|timed? out|pool timeout/i.test(message);
+}
 // Keeps each nested Prisma relation load far below PostgreSQL's 32,767 bind-parameter limit.
 const CUSTOMER_QUERY_BATCH_SIZE = Math.min(
   Math.max(Number.parseInt(process.env.CUSTOMER_QUERY_BATCH_SIZE, 10) || 500, 1),
@@ -776,8 +792,17 @@ export async function loadCallListRecords(
     snapshotTrace = null,
     selectionOnly = false,
     db = prisma,
+    maxSourceRows = null,
+    maxVisitsPerVehicle = null,
+    maxVisitsPerLoad = null,
+    lifecycleByRecord = null,
   } = {},
 ) {
+  for (const [name, value] of Object.entries({ maxSourceRows, maxVisitsPerVehicle, maxVisitsPerLoad })) {
+    if (value !== null && (!Number.isSafeInteger(value) || value < 1 || value >= Number.MAX_SAFE_INTEGER)) {
+      throw new Error(`${name} must be a positive safe integer below Number.MAX_SAFE_INTEGER.`);
+    }
+  }
   const role = normalizeRole(user?.role);
   const ccmId = user?.ccmId || 'no-access';
   const allocationWhere = role === 'ADMIN' || role === 'GM'
@@ -823,6 +848,7 @@ export async function loadCallListRecords(
             workshopVisits: {
               where: visitWhere,
               orderBy: latestWorkshopVisitOrderBy,
+              ...(maxVisitsPerVehicle !== null ? { take: maxVisitsPerVehicle + 1 } : {}),
               select: {
                 id: true,
                 repairOrderNo: true,
@@ -893,6 +919,8 @@ export async function loadCallListRecords(
   let cursor = null;
   let snapshotPages = 0;
   let snapshotRows = 0;
+  let sourceRows = 0;
+  let sourceVisits = 0;
   const queryChunkSize = selectionOnly ? CALL_LIST_SELECTION_CHUNK_SIZE : CALL_LIST_QUERY_CHUNK_SIZE;
   while (true) {
     const pageWhere = cursor
@@ -908,16 +936,21 @@ export async function loadCallListRecords(
         ],
       }
       : where;
+    const take = maxSourceRows === null ? queryChunkSize : Math.min(queryChunkSize, maxSourceRows - sourceRows + 1);
     const page = await db.masterCallList.findMany({
       where: pageWhere,
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: queryChunkSize,
+      take,
       select,
     });
+    sourceRows += page.length;
+    if (maxSourceRows !== null && sourceRows > maxSourceRows) {
+      throw new Error('Call list exceeds maxSourceRows.');
+    }
     if (snapshotTrace) {
       snapshotPages += 1;
       snapshotRows += page.length;
-      if (snapshotPages === 1 || snapshotPages % 10 === 0 || page.length < queryChunkSize) {
+      if (snapshotPages === 1 || snapshotPages % 10 === 0 || page.length < take) {
         snapshotTrace.emit('call_list_progress', { pages: snapshotPages, rows: snapshotRows });
       }
     }
@@ -928,7 +961,7 @@ export async function loadCallListRecords(
       memoryTracker.metrics.memory = sample;
     }
     const lastRow = page.at(-1);
-    const hasMoreRows = page.length === queryChunkSize;
+    const hasMoreRows = page.length === take;
     if (hasMoreRows) cursor = { createdAt: lastRow.createdAt, id: lastRow.id };
 
     const visitCcmIds = new Set();
@@ -936,7 +969,15 @@ export async function loadCallListRecords(
       if (!pageOptions && row.ownerUserId) {
         ownerIds.add(row.ownerUserId);
       }
-      for (const visit of row.vehicle?.physicalVehicle?.workshopVisits || []) {
+      const visits = row.vehicle?.physicalVehicle?.workshopVisits || [];
+      if (maxVisitsPerVehicle !== null && visits.length > maxVisitsPerVehicle) {
+        throw new Error('Call list exceeds maxVisitsPerVehicle.');
+      }
+      sourceVisits += visits.length;
+      if (maxVisitsPerLoad !== null && sourceVisits > maxVisitsPerLoad) {
+        throw new Error('Call list exceeds maxVisitsPerLoad.');
+      }
+      for (const visit of visits) {
         if (memoryTracker) processedVisits += 1;
         if (!pageOptions && visit.ccmId) visitCcmIds.add(visit.ccmId);
       }
@@ -1012,6 +1053,7 @@ export async function loadCallListRecords(
           canonicalMatches.set(key, matches);
         }
       } else {
+        if (lifecycleByRecord) lifecycleByRecord.set(record, serviceLifecycle);
         addCanonicalMasterCallListEntry(canonicalRecords, record);
       }
       if (memoryTracker) processedRows += 1;
@@ -1457,31 +1499,71 @@ export function dueCohortCandidateWhere(asOf) {
 
 // Any lifecycle reference in a due cohort must be a visit in one of these ranges. Include
 // all scoped rows for each candidate VIN so canonical selection remains unchanged.
-export async function loadDueCohorts(where, asOf = new Date(), user = null, { db = prisma } = {}) {
-  const vins = new Set();
-  let afterId = null;
-  while (true) {
-    const page = await db.masterCallList.findMany({
-      where: {
-        AND: [where, dueCohortCandidateWhere(asOf), ...(afterId ? [{ id: { gt: afterId } }] : [])],
-      },
-      orderBy: { id: 'asc' },
-      take: RELATED_ID_QUERY_CHUNK_SIZE,
-      select: { id: true, vin: true },
-    });
-    for (const row of page) vins.add(row.vin);
-    if (page.length < RELATED_ID_QUERY_CHUNK_SIZE) break;
-    afterId = page.at(-1).id;
+export async function loadDueCohorts(where, asOf = new Date(), user = null, {
+  db = prisma, trace = null, maxCandidateVins = null, maxCandidateRows = null,
+  maxDetailRowsPerChunk = null, maxVisitsPerVehicle = null, maxVisitsPerChunk = null, maxDueRecords = null,
+} = {}) {
+  for (const [name, value] of Object.entries({
+    maxCandidateVins, maxCandidateRows, maxDetailRowsPerChunk, maxVisitsPerVehicle, maxVisitsPerChunk, maxDueRecords,
+  })) {
+    if (value !== null && (!Number.isSafeInteger(value) || value < 1 || value >= Number.MAX_SAFE_INTEGER)) {
+      throw new Error(`${name} must be a positive safe integer below Number.MAX_SAFE_INTEGER.`);
+    }
   }
+  const vins = new Set();
+  await traceDashboardPhase(trace, 'candidate_selection', async () => {
+    let afterId = null;
+    let candidateRows = 0;
+    while (true) {
+      const take = maxCandidateRows === null
+        ? RELATED_ID_QUERY_CHUNK_SIZE
+        : Math.min(RELATED_ID_QUERY_CHUNK_SIZE, maxCandidateRows - candidateRows + 1);
+      const page = await db.masterCallList.findMany({
+        where: {
+          AND: [where, dueCohortCandidateWhere(asOf), ...(afterId ? [{ id: { gt: afterId } }] : [])],
+        },
+        orderBy: { id: 'asc' },
+        take,
+        select: { id: true, vin: true },
+      });
+      candidateRows += page.length;
+      if (maxCandidateRows !== null && candidateRows > maxCandidateRows) {
+        throw new Error('Due cohort exceeds maxCandidateRows.');
+      }
+      for (const row of page) {
+        vins.add(row.vin);
+        if (maxCandidateVins !== null && vins.size > maxCandidateVins) {
+          throw new Error('Due cohort exceeds maxCandidateVins.');
+        }
+      }
+      if (page.length < take) break;
+      afterId = page.at(-1).id;
+    }
+  });
   const cohorts = { oneYear: [], sixMonth: [] };
   for (const chunk of splitIntoChunks([...vins], RELATED_ID_QUERY_CHUNK_SIZE)) {
-    const records = await loadCallListRecords({ AND: [where, { vin: { in: chunk } }] }, asOf, user, { db });
-    const classified = classifyDueCohorts(records, asOf);
+    const lifecycleByRecord = new WeakMap();
+    const records = await traceDashboardPhase(trace, 'record_loading', () =>
+      loadCallListRecords({ AND: [where, { vin: { in: chunk } }] }, asOf, user, {
+        db, maxSourceRows: maxDetailRowsPerChunk, maxVisitsPerVehicle, maxVisitsPerLoad: maxVisitsPerChunk,
+        lifecycleByRecord,
+      }));
+    const classified = await traceDashboardPhase(trace, 'cohort_classification', () =>
+      classifyDueCohorts(records, asOf, (record) => {
+        const lifecycle = lifecycleByRecord.get(record);
+        if (!lifecycle) throw new Error('Due cohort record is missing its service lifecycle.');
+        return lifecycle;
+      }));
+    if (maxDueRecords !== null && cohorts.oneYear.length + cohorts.sixMonth.length
+      + classified.oneYear.length + classified.sixMonth.length > maxDueRecords) {
+      throw new Error('Due cohort exceeds maxDueRecords.');
+    }
     cohorts.oneYear.push(...classified.oneYear);
     cohorts.sixMonth.push(...classified.sixMonth);
   }
   cohorts.oneYear.sort(compareByDueDateThenId);
   cohorts.sixMonth.sort(compareByDueDateThenId);
+  trace?.counts(vins.size, cohorts.oneYear.length, cohorts.sixMonth.length);
   return cohorts;
 }
 
@@ -1509,7 +1591,36 @@ export function countOverdueRecords(records, now = new Date()) {
 
 // Only the CRE's own assigned vehicles (or, for a CCM, their whole team), classified from the
 // latest dated repair order.
-export const getDueCallList = withCachedResponse('due', loadDueCallListResponse);
+function dueMonthKey(asOf) {
+  return `${asOf.getFullYear()}-${asOf.getMonth()}`;
+}
+
+const cachedDueCallList = withCachedResponse('due', loadDueCallListResponse, {
+  cacheKeySuffix: (req) => dueMonthKey(req[DUE_AS_OF]),
+});
+
+export async function getDueCallList(req, res) {
+  const trace = createTimingTrace('due_call_list', process.env.DUE_CALL_LIST_TIMING_LOG);
+  req[DUE_AS_OF] = new Date(Date.now());
+  req[DUE_BYPASS_CACHE] = process.env.DUE_CALL_LIST_CACHE_BYPASS === 'true'
+    || isDueConsistentReadsEnabled();
+  if (trace) req[DUE_TRACE] = trace;
+  try {
+    const handler = req[DUE_BYPASS_CACHE] ? loadDueCallListResponse : cachedDueCallList;
+    return trace
+      ? await traceDashboardPhase(trace, 'request', () => handler(req, res))
+      : await handler(req, res);
+  } catch (error) {
+    if (isDueReadTimeout(error)) {
+      return res.status(503).json({ message: 'Due list temporarily unavailable. Please retry.' });
+    }
+    throw error;
+  } finally {
+    delete req[DUE_TRACE];
+    delete req[DUE_AS_OF];
+    delete req[DUE_BYPASS_CACHE];
+  }
+}
 
 async function loadDueCallListResponse(req, res) {
   const dueWindow = req.query.window;
@@ -1530,12 +1641,24 @@ async function loadDueCallListResponse(req, res) {
   const where = role === 'CCM'
     ? { ccmId: req.user?.ccmId || 'no-access' }
     : creDueWhere(req.user?.id, req.user?.ccmId);
-  const cohortKey = `due-cohorts|${req.user?.id}|${role}|${req.user?.ccmId || ''}`;
-  const cohorts = await cachedCallList(
-    cohortKey,
-    () => loadDueCohorts(where, new Date(), req.user),
-    { kind: 'master', ccmId: cacheScopeCcm(req.user) },
-  );
+  const asOf = req[DUE_AS_OF];
+  const cohortKey = `due-cohorts|${req.user?.id}|${role}|${req.user?.ccmId || ''}|${dueMonthKey(asOf)}`;
+  const trace = req[DUE_TRACE];
+  const loadCohorts = (db = prisma) => loadDueCohorts(where, asOf, req.user, { db, trace });
+  const cohorts = await traceDashboardPhase(trace, 'cohort_cache', () => (
+    req[DUE_BYPASS_CACHE]
+      ? traceDashboardPhase(trace, 'consistent_read', () => prisma.$transaction(async (transaction) => {
+        await transaction.$executeRaw`SET TRANSACTION READ ONLY`;
+        await transaction.$executeRaw`SET LOCAL statement_timeout = '60s'`;
+        await transaction.$executeRaw`SET LOCAL idle_in_transaction_session_timeout = '60s'`;
+        return loadCohorts(transaction);
+      }, {
+        isolationLevel: 'RepeatableRead',
+        timeout: DUE_CONSISTENT_READ_TIMEOUT_MS,
+        maxWait: DUE_CONSISTENT_READ_MAX_WAIT_MS,
+      }))
+      : cachedCallList(cohortKey, loadCohorts, { kind: 'master', ccmId: cacheScopeCcm(req.user) })
+  ));
   const due = dueWindow === '1y' ? cohorts.oneYear : cohorts.sixMonth;
   const filtered = filterServiceListRecords(due, req.query);
   if (filtered.error) return res.status(400).json({ message: filtered.error });

@@ -981,10 +981,10 @@ function warrantySaleDateRange(expiryRange) {
   return { ...(from ? { gte: from } : {}), ...(to ? { lt: to } : {}) };
 }
 
-async function addWarrantyContactStatus(followUps, user, now = new Date()) {
+async function addWarrantyContactStatus(followUps, user, now = new Date(), db = prisma) {
   const vehicleIds = [...new Set(followUps.map((followUp) => followUp.vehicleId).filter(Boolean))];
   const calls = vehicleIds.length
-    ? await prisma.callLog.findMany({
+    ? await db.callLog.findMany({
       where: { ...callLogVisibility(user), vehicleId: { in: vehicleIds }, callSource: 'WARRANTY' },
       select: { vehicleId: true, outcome: true, callSource: true, createdAt: true },
       orderBy: { createdAt: 'asc' },
@@ -1005,7 +1005,7 @@ async function addWarrantyContactStatus(followUps, user, now = new Date()) {
   });
 }
 
-async function listWarrantyFollowUpsByContactStatus(where, user, contactStatus, pagination) {
+async function listWarrantyFollowUpsByContactStatus(where, user, contactStatus, pagination, db = prisma) {
   const limit = pagination.hasPagination ? pagination.limit : 200;
   const offset = pagination.hasPagination ? pagination.offset : 0;
   const orderBy = [{ followUpAt: 'asc' }, { id: 'asc' }];
@@ -1017,7 +1017,7 @@ async function listWarrantyFollowUpsByContactStatus(where, user, contactStatus, 
   const batchSize = 100;
 
   while (true) {
-    const batch = await prisma.followUp.findMany({
+    const batch = await db.followUp.findMany({
       where,
       include: FOLLOW_UP_INCLUDE,
       orderBy,
@@ -1025,7 +1025,7 @@ async function listWarrantyFollowUpsByContactStatus(where, user, contactStatus, 
       take: batchSize,
     });
     if (!batch.length) break;
-    const contactRows = await addWarrantyContactStatus(batch, user, now);
+    const contactRows = await addWarrantyContactStatus(batch, user, now, db);
     for (const followUp of contactRows) {
       if (followUp.contactStatus !== contactStatus) continue;
       if (total >= offset && records.length < limit) records.push(followUp);
@@ -1045,7 +1045,35 @@ async function listWarrantyFollowUpsByContactStatus(where, user, contactStatus, 
   };
 }
 
+export function isFollowUpConsistentReadsEnabled(env = process.env) {
+  return ['true', '1'].includes(String(env.FOLLOW_UP_CONSISTENT_READS_ENABLED || '').trim().toLowerCase());
+}
+
+function isReadTimeout(error) {
+  const message = String(error?.message || '');
+  const code = String(error?.code || '');
+  return code === 'P2024'
+    || /statement timeout|idle in transaction timeout|transaction timeout|timed? out|pool timeout/i.test(message);
+}
+
 export async function listFollowUps(req, res) {
+  if (!isFollowUpConsistentReadsEnabled()) return loadListFollowUps(req, res, prisma);
+  try {
+    return await prisma.$transaction(async (transaction) => {
+      await transaction.$executeRaw`SET TRANSACTION READ ONLY`;
+      await transaction.$executeRaw`SET LOCAL statement_timeout = '60s'`;
+      await transaction.$executeRaw`SET LOCAL idle_in_transaction_session_timeout = '60s'`;
+      return loadListFollowUps(req, res, transaction);
+    }, { isolationLevel: 'RepeatableRead', timeout: 60000, maxWait: 2000 });
+  } catch (error) {
+    if (isReadTimeout(error)) {
+      return res.status(503).json({ message: 'Follow-up list temporarily unavailable. Please retry.' });
+    }
+    throw error;
+  }
+}
+
+async function loadListFollowUps(req, res, db) {
   const source = req.query.source ? String(req.query.source).trim().toUpperCase() : null;
   if (source && !['SERVICE', 'FREE_SERVICE', 'WARRANTY'].includes(source)) {
     return res.status(400).json({ message: 'Follow-up source is invalid.' });
@@ -1132,10 +1160,10 @@ export async function listFollowUps(req, res) {
     } : {}),
   };
   if ((!source || source === 'FREE_SERVICE') && canAccessServiceSource(req.user, 'FREE_SERVICE')) {
-    where = await excludeIneligibleFreeServiceFollowUps(where, req.user);
+    where = await excludeIneligibleFreeServiceFollowUps(where, req.user, db);
   }
   if (source === 'WARRANTY' && contactStatus) {
-    const result = await listWarrantyFollowUpsByContactStatus(where, req.user, contactStatus, pagination);
+    const result = await listWarrantyFollowUpsByContactStatus(where, req.user, contactStatus, pagination, db);
     if (!result.hasPagination) return res.json({ followUps: result.records });
     return res.json({
       followUps: result.records,
@@ -1148,18 +1176,18 @@ export async function listFollowUps(req, res) {
   const orderBy = [{ followUpAt: 'asc' }, { id: 'asc' }];
   if (pagination.hasPagination) {
     const [followUps, total] = await Promise.all([
-      prisma.followUp.findMany({
+      db.followUp.findMany({
         where,
         include: FOLLOW_UP_INCLUDE,
         orderBy,
         skip: pagination.offset,
         take: pagination.limit,
       }),
-      prisma.followUp.count({ where }),
+      db.followUp.count({ where }),
     ]);
     return res.json({
       followUps: source === 'WARRANTY'
-        ? await addWarrantyContactStatus(followUps, req.user)
+        ? await addWarrantyContactStatus(followUps, req.user, new Date(), db)
         : followUps.map(includeFormerFollowUpCre),
       total,
       limit: pagination.limit,
@@ -1167,7 +1195,7 @@ export async function listFollowUps(req, res) {
       hasMore: pagination.offset + followUps.length < total,
     });
   }
-  const followUps = await prisma.followUp.findMany({
+  const followUps = await db.followUp.findMany({
     where,
     include: FOLLOW_UP_INCLUDE,
     orderBy,
@@ -1175,7 +1203,7 @@ export async function listFollowUps(req, res) {
   });
   return res.json({
     followUps: source === 'WARRANTY'
-      ? await addWarrantyContactStatus(followUps, req.user)
+      ? await addWarrantyContactStatus(followUps, req.user, new Date(), db)
       : followUps.map(includeFormerFollowUpCre),
   });
 }

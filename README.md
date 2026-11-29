@@ -167,6 +167,9 @@ Optional performance configuration:
 | `PERFORMANCE_SNAPSHOT_REFRESH_CONCURRENCY` | `2` | Snapshot refresh workers per backend process; set to `1` to reduce concurrent database load. This is not a deployment-wide limit. |
 | `MASTER_CALL_LIST_SQL_ENABLED` | Enabled | Selects the Master Call List page in SQL before loading record details. Set to `false` or `0` to use the legacy loader. |
 | `MASTER_CALL_LIST_DUE_CANDIDATES_ENABLED` | Enabled | Narrows due-list candidates before applying the existing lifecycle rules. Set to `false` or `0` to use the legacy loader. |
+| `DUE_CALL_LIST_CONSISTENT_READS_ENABLED` | `false` | Bypasses due caches and loads each cohort in a read-only repeatable-read transaction. This is experimental, not a read model, and is not a production rollout gate. |
+| `FOLLOW_UP_CONSISTENT_READS_ENABLED` | `false` | Runs follow-up list reads in a 60-second read-only repeatable-read transaction. Off until Free-Service/Warranty parity and concurrent-write gates pass. |
+| `DUE_CALL_LIST_CACHE_BYPASS` | `false` | Set to `true` to bypass both due-list caches and in-flight sharing. The live cohort run uses a 60-second read-only repeatable-read PostgreSQL transaction, so candidate and detail queries share one snapshot. This is not a read model or production freshness guarantee and does not cover concurrent writes after the snapshot; see the performance guide before enabling. |
 | `SERVICE_CONTACT_STATUS_ENABLED` | `false` | Enables cohort-specific statuses and ordering for regular-service due lists. Apply the service contact status migration before deploying this schema, even when disabled; see the deployment guide. |
 
 The client variable `VITE_API_BASE_URL` is used at build time. After changing hosting environment variables, restart or redeploy the relevant service.

@@ -285,6 +285,52 @@ model CreVehicleAssignmentProjection {
   @@map("cre_vehicle_assignment_projection")
 }
 
+// Experimental point-in-time comparison only; never use for live lists or authorization.
+model DueShadowSnapshot {
+  id            String   @id
+  userId        String
+  ccmId         String
+  role          String
+  asOf          DateTime
+  databaseSnapshot String
+  createdAt     DateTime @default(now())
+  oneYearCount  Int
+  sixMonthCount Int
+  entries      DueShadowSnapshotEntry[]
+
+  @@map("due_shadow_snapshots")
+}
+
+model DueShadowSnapshotEntry {
+  snapshotId    String
+  masterId      String
+  window        String
+  referenceDate DateTime
+  dueDate       DateTime
+  snapshot      DueShadowSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
+
+  @@id([snapshotId, masterId])
+  @@index([snapshotId, window, dueDate, masterId], map: "due_shadow_snapshot_entries_window_due_idx")
+  @@map("due_shadow_snapshot_entries")
+}
+
+// Offline backfill progress for due_shadow_snapshots. It must never authorize live reads.
+model DueShadowBackfillCheckpoint {
+  jobId       String
+  userId      String
+  cursor      String
+  status      String
+  snapshotId  String?
+  oneYearCount Int     @default(0)
+  sixMonthCount Int    @default(0)
+  errorCode   String?
+  updatedAt   DateTime @updatedAt
+
+  @@id([jobId, userId])
+  @@index([jobId, status, cursor])
+  @@map("due_shadow_backfill_checkpoints")
+}
+
 // Scalar entity IDs keep the append-only history intact if an import rollback removes an entity.
 model CreAssignmentHistory {
   id               String   @id @default(cuid())

@@ -1,4 +1,6 @@
 import express from 'express';
+import { prisma } from '../config/prisma.js';
+import { getReadiness } from '../utils/readiness.js';
 import { login, getCurrentUser, logout } from '../controllers/authController.js';
 import {
   createCallLog,
@@ -67,8 +69,9 @@ import { listAuditLogs } from '../controllers/auditLogController.js';
 
 const router = express.Router();
 
-router.get('/health', (_req, res) => {
-  res.json({ ok: true, service: 'lakshmi-hyundai-crm-api', timestamp: new Date().toISOString() });
+router.get('/health', async (_req, res) => {
+  const result = await getReadiness(prisma);
+  res.status(result.statusCode).json(result.body);
 });
 
 router.post('/auth/login', login);

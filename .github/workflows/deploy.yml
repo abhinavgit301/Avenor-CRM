@@ -228,6 +228,7 @@ jobs:
             "20261120000000_assignment_read_indexes"
             "20261120000001_allocation_vehicle_ccm_fk"
             "20261120000002_remove_unused_physical_vehicle_last_service_date"
+            "20261122000000_due_shadow_snapshot"
           )
           allowed_migrations=(
             "20261027000000_free_service_warranty_followup_categories"

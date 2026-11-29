@@ -9,6 +9,7 @@ import {
   paginateByCursor,
 } from '../src/utils/pagination.js';
 import { classifyServiceDue, dueCohortServiceDateRanges } from '../src/utils/serviceDue.js';
+import { getServiceLifecycle } from '../src/utils/serviceCalendar.js';
 
 test('cohort date ranges contain every lastServiceDate classifyServiceDue accepts', () => {
   let accepted = 0;
@@ -139,7 +140,13 @@ test('candidate loading matches full-scan cohorts and preserves canonical rows a
   try {
     const where = { ccmId: 'ccm-a' };
     const user = { role: 'CCM', ccmId: 'ccm-a' };
-    const full = classifyDueCohorts(await loadCallListRecords(where, now, user), now);
+    const lifecycleByRecord = new WeakMap();
+    const records = await loadCallListRecords(where, now, user, { lifecycleByRecord });
+    for (const record of records) {
+      assert.deepEqual(lifecycleByRecord.get(record), getServiceLifecycle(record, now));
+      assert.equal(Object.keys(record).includes('serviceLifecycle'), false);
+    }
+    const full = classifyDueCohorts(records, now);
     calls.length = 0;
     const narrowed = await loadDueCohorts(where, now, user);
     assert.deepEqual(narrowed, full);
@@ -180,9 +187,88 @@ test('candidate IDs and VINs are batched without losing candidates at the bounda
     assert.equal(candidateCalls[1].where.AND[2].id.gt, 'row-499');
     assert.deepEqual(detailChunks.map((chunk) => chunk.length), [500, 1]);
     assert.equal(detailChunks[1][0], 'vin-500');
+    candidateCalls.length = 0;
+    detailChunks.length = 0;
+    await assert.rejects(loadDueCohorts({ ccmId: 'ccm-a' }, new Date(2026, 10, 4), {
+      role: 'CCM', ccmId: 'ccm-a',
+    }, { maxCandidateVins: 500 }), /exceeds maxCandidateVins/);
+    assert.equal(candidateCalls.length, 2);
+    assert.equal(detailChunks.length, 0);
+    assert.deepEqual(await loadDueCohorts({ ccmId: 'ccm-a' }, new Date(2026, 10, 4), {
+      role: 'CCM', ccmId: 'ccm-a',
+    }, { maxCandidateVins: 501 }), { oneYear: [], sixMonth: [] });
+    candidateCalls.length = 0;
+    detailChunks.length = 0;
+    await assert.rejects(loadDueCohorts({ ccmId: 'ccm-a' }, new Date(2026, 10, 4), {
+      role: 'CCM', ccmId: 'ccm-a',
+    }, { maxCandidateRows: 500 }), /exceeds maxCandidateRows/);
+    assert.deepEqual(candidateCalls.map(({ take }) => take), [500, 1]);
+    assert.equal(detailChunks.length, 0);
+    assert.deepEqual(await loadDueCohorts({ ccmId: 'ccm-a' }, new Date(2026, 10, 4), {
+      role: 'CCM', ccmId: 'ccm-a',
+    }, { maxCandidateRows: 501 }), { oneYear: [], sixMonth: [] });
+    await assert.rejects(loadDueCohorts({}, new Date(), null, { maxCandidateVins: 0 }), /positive safe integer/);
+    await assert.rejects(loadDueCohorts({}, new Date(), null, { maxDueRecords: 1.5 }), /positive safe integer/);
+    await assert.rejects(loadDueCohorts({}, new Date(), null, { maxCandidateRows: 0 }), /positive safe integer/);
+    await assert.rejects(loadDueCohorts({}, new Date(), null, { maxDetailRowsPerChunk: 0 }), /positive safe integer/);
+    await assert.rejects(loadCallListRecords({}, new Date(), null, { maxSourceRows: 0 }), /positive safe integer/);
+    await assert.rejects(loadDueCohorts({}, new Date(), null, { maxVisitsPerVehicle: 0 }), /positive safe integer/);
+    await assert.rejects(loadDueCohorts({}, new Date(), null, { maxVisitsPerChunk: Number.MAX_SAFE_INTEGER }), /positive safe integer/);
+    await assert.rejects(loadCallListRecords({}, new Date(), null, { maxVisitsPerLoad: 0 }), /positive safe integer/);
   } finally {
     prisma.masterCallList.findMany = originalMaster;
   }
+});
+
+test('candidate budget counts distinct VINs rather than duplicate master rows', async () => {
+  let detailQueries = 0;
+  const db = { masterCallList: { findMany: async ({ select, where, take }) => {
+    if (select.vehicle) {
+      detailQueries += 1;
+      return [];
+    }
+    const after = where.AND.find((condition) => condition.id?.gt)?.id.gt;
+    return [{ id: 'a', vin: 'same' }, { id: 'b', vin: 'same' }]
+      .filter((row) => !after || row.id > after).slice(0, take);
+  } } };
+  assert.deepEqual(await loadDueCohorts({}, new Date(), null, { db, maxCandidateVins: 1 }), {
+    oneYear: [], sixMonth: [],
+  });
+  assert.equal(detailQueries, 1);
+  await assert.rejects(loadDueCohorts({}, new Date(), null, { db, maxCandidateVins: 1, maxCandidateRows: 1 }), /maxCandidateRows/);
+  assert.equal(detailQueries, 1);
+  assert.deepEqual(await loadDueCohorts({}, new Date(), null, {
+    db, maxCandidateVins: 1, maxCandidateRows: 2,
+  }), { oneYear: [], sixMonth: [] });
+  assert.equal(detailQueries, 2);
+});
+
+test('visit budget checks the extra visible visit and never returns a truncated cohort', async () => {
+  const now = new Date(2026, 10, 4, 10);
+  const visits = [new Date(2025, 10, 10), new Date(2024, 10, 10)].map((visitDate, index) => ({
+    id: `visit-${index}`, visitDate, ccmId: null, importedDetails: { workType: 'Paid Service' },
+  }));
+  const row = {
+    id: 'master', vin: 'vin', ccmId: 'team', ownerUserId: null, createdAt: new Date(2025, 0, 1),
+    customerName: 'Test', mobileNumber: '', status: 'pending', registrationNumber: null,
+    vehicle: {
+      id: 'vehicle', customerId: 'customer', model: null, saleDate: null, registrationNumber: null,
+      physicalVehicleId: 'physical', allocations: [], monthlyDataEntries: [], appointments: [],
+      customer: { appointments: [] }, physicalVehicle: { workshopVisits: visits },
+    },
+  };
+  const requestedTakes = [];
+  const db = { masterCallList: { findMany: async ({ select }) => {
+    if (!select.vehicle) return [{ id: row.id, vin: row.vin }];
+    const take = select.vehicle.select.physicalVehicle.select.workshopVisits.take;
+    requestedTakes.push(take);
+    return [{ ...row, vehicle: { ...row.vehicle, physicalVehicle: { workshopVisits: visits.slice(0, take) } } }];
+  } } };
+  const expected = await loadDueCohorts({}, now, null, { db });
+  assert.equal(expected.oneYear.length, 1);
+  await assert.rejects(loadDueCohorts({}, now, null, { db, maxVisitsPerVehicle: 1 }), /maxVisitsPerVehicle/);
+  assert.deepEqual(await loadDueCohorts({}, now, null, { db, maxVisitsPerVehicle: 2 }), expected);
+  assert.deepEqual(requestedTakes, [undefined, 2, 3]);
 });
 
 test('cohorts retain full-scan ordering and details across multiple VIN chunks', async () => {
@@ -238,6 +324,20 @@ test('cohorts retain full-scan ordering and details across multiple VIN chunks',
     assert.ok(actual.oneYear.some(({ id }) => id === 'row-498'));
     assert.ok(actual.sixMonth.some(({ id }) => id === 'row-499'));
     assert.equal(actual.oneYear.length + actual.sixMonth.length, 334);
+    detailChunks = 0;
+    await assert.rejects(loadDueCohorts(where, now, user, { maxDueRecords: 333 }), /exceeds maxDueRecords/);
+    assert.equal(detailChunks, 1);
+    detailChunks = 0;
+    assert.deepEqual(await loadDueCohorts(where, now, user, {
+      maxDueRecords: 334, maxCandidateVins: 501,
+    }), expected);
+    assert.equal(detailChunks, 2);
+    await assert.rejects(loadDueCohorts(where, now, user, { maxDetailRowsPerChunk: 499 }), /maxSourceRows/);
+    assert.deepEqual(await loadDueCohorts(where, now, user, { maxDetailRowsPerChunk: 500 }), expected);
+    await assert.rejects(loadDueCohorts(where, now, user, { maxVisitsPerChunk: 499 }), /maxVisitsPerLoad/);
+    assert.deepEqual(await loadDueCohorts(where, now, user, {
+      maxVisitsPerVehicle: 1, maxVisitsPerChunk: 500,
+    }), expected);
   } finally {
     prisma.masterCallList.findMany = originalMaster;
     prisma.user.findMany = originalUser;

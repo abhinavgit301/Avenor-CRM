@@ -78,9 +78,10 @@ export function callListCacheMiddleware(req, res, next) {
 }
 
 // Wraps an Express handler so its status and JSON body are cached per user, role, CCM and query.
-export function withCachedResponse(name, handler, { kind = 'master' } = {}) {
+export function withCachedResponse(name, handler, { kind = 'master', cacheKeySuffix = null } = {}) {
   return async (req, res) => {
-    const key = `${name}|${req.user?.id}|${req.user?.role}|${req.user?.ccmId || ''}|${JSON.stringify(req.query)}`;
+    const suffix = cacheKeySuffix ? `|${JSON.stringify(cacheKeySuffix(req))}` : '';
+    const key = `${name}|${req.user?.id}|${req.user?.role}|${req.user?.ccmId || ''}|${JSON.stringify(req.query)}${suffix}`;
     const result = await cachedCallList(key, async () => {
       const captured = { status: 200, body: undefined };
       const recorder = {

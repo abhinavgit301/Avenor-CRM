@@ -2,20 +2,31 @@ import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 
 export function createDashboardTrace(env = process.env) {
-  if (String(env.DASHBOARD_TIMING_LOG || '').trim().toLowerCase() !== 'true') return null;
+  return createTimingTrace('dashboard_summary', env.DASHBOARD_TIMING_LOG);
+}
+
+export function createTimingTrace(component, enabled) {
+  if (String(enabled || '').trim().toLowerCase() !== 'true') return null;
   const requestId = randomUUID();
   const started = performance.now();
   return {
     start(phase) {
       const phaseStarted = performance.now();
-      console.info(JSON.stringify({ component: 'dashboard_summary', event: 'phase_start', requestId, phase }));
+      console.info(JSON.stringify({ component, event: 'phase_start', requestId, phase }));
       return (outcome) => console.info(JSON.stringify({
-        component: 'dashboard_summary',
+        component,
         event: 'phase_end',
         requestId,
         phase,
         outcome,
         durationMs: Math.round(performance.now() - phaseStarted),
+        elapsedMs: Math.round(performance.now() - started),
+      }));
+    },
+    counts(candidateVins, oneYearRecords, sixMonthRecords) {
+      console.info(JSON.stringify({
+        component, event: 'cohort_counts', requestId,
+        candidateVins, oneYearRecords, sixMonthRecords,
         elapsedMs: Math.round(performance.now() - started),
       }));
     },
