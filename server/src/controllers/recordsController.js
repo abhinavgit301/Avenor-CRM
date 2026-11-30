@@ -437,7 +437,7 @@ async function loadDashboardSummary(req, res) {
         ? summarizeDashboardCallList(dueWhere, now, user, { ...monthInfo, includeFreeService })
         : slimCallList
           ? loadSnapshotCallListRecords(dueWhere, now, user, { resolveLifecycle })
-          : loadCallListRecords(dueWhere, now, user)),
+          : loadCallListRecords(dueWhere, now, user, { includeUpcomingAppointments: false })),
       traceDashboardPhase(trace, 'call_counts', () => getCreCallCountsForScope({
         creIds: [user.id],
         start: dayRange.start,
@@ -791,6 +791,7 @@ export async function loadCallListRecords(
     allocationQueueRecords = [],
     snapshotTrace = null,
     selectionOnly = false,
+    includeUpcomingAppointments = true,
     db = prisma,
     maxSourceRows = null,
     maxVisitsPerVehicle = null,
@@ -882,7 +883,7 @@ export async function loadCallListRecords(
           take: 1,
           select: { serviceType: true, nextServiceDueDate: true },
         },
-        ...(!selectionOnly ? {
+        ...(!selectionOnly && includeUpcomingAppointments ? {
           appointments: {
             where: { ...upcomingAppointmentWhere, ...appointmentWhere },
             orderBy: { scheduledAt: 'asc' },
@@ -2406,8 +2407,13 @@ export async function getAppointments(req, res) {
   const visibility = appointmentVisibilityWhere(req.user);
   const where = filters.clauses.length ? { AND: [visibility, ...filters.clauses] } : visibility;
   const paged = pagination.hasPagination;
-  const [rows, total] = await Promise.all([
-    prisma.appointment.findMany({
+  const rangePaged = paged
+    && (String(req.query?.from || '').trim() !== '' || String(req.query?.to || '').trim() !== '');
+  let rows;
+  let total = null;
+  let rangeHasMore = false;
+  if (rangePaged) {
+    const fetched = await prisma.appointment.findMany({
       where,
       select: {
         id: true,
@@ -2426,17 +2432,46 @@ export async function getAppointments(req, res) {
         assignee: { select: { name: true } },
       },
       orderBy: [{ scheduledAt: 'asc' }, { id: 'asc' }],
-      ...(paged ? { skip: pagination.offset, take: pagination.limit } : {}),
-    }),
-    paged ? prisma.appointment.count({ where }) : Promise.resolve(null),
-  ]);
+      skip: pagination.offset,
+      take: pagination.limit + 1,
+    });
+    rangeHasMore = fetched.length > pagination.limit;
+    rows = fetched.slice(0, pagination.limit);
+  } else {
+    [rows, total] = await Promise.all([
+      prisma.appointment.findMany({
+        where,
+        select: {
+          id: true,
+          customerId: true,
+          customerName: true,
+          vehicleId: true,
+          vehicleName: true,
+          scheduledAt: true,
+          status: true,
+          confirmationCall: true,
+          ccmId: true,
+          assigneeId: true,
+          assigneeNameSnapshot: true,
+          customer: { select: { fullName: true } },
+          vehicle: { select: { model: true } },
+          assignee: { select: { name: true } },
+        },
+        orderBy: [{ scheduledAt: 'asc' }, { id: 'asc' }],
+        ...(paged ? { skip: pagination.offset, take: pagination.limit } : {}),
+      }),
+      paged ? prisma.appointment.count({ where }) : Promise.resolve(null),
+    ]);
+  }
 
   return res.json({
     ...(paged ? {
-      total,
+      total: rangePaged ? null : total,
       limit: pagination.limit,
       offset: pagination.offset,
-      hasMore: pagination.offset + rows.length < total,
+      hasMore: rangePaged
+        ? rangeHasMore
+        : pagination.offset + rows.length < total,
     } : {}),
     appointments: rows.map((appointment) => ({
       id: appointment.id,

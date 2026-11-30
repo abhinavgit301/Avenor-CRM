@@ -113,7 +113,9 @@ async function loadFreeServiceList(req, res) {
       { vehicle: { is: { OR: [{ saleDate: null }, ...freeServiceSaleDateRanges(today).map((range) => ({ saleDate: range }))] } } },
     ],
   };
-  const records = await loadCallListRecords(freeServiceScope, now, req.user);
+  const records = await loadCallListRecords(freeServiceScope, now, req.user, {
+    includeUpcomingAppointments: false,
+  });
   const { dated, dataIssues } = splitBySaleDate(records, now);
   const freePhaseVehicles = dated.filter(({ record }) => getServiceLifecycle(record, now).phase === 'free');
   const workflowWhere = workflowVisibilityWhere(req.user);
@@ -215,7 +217,9 @@ async function loadWarrantyList(req, res) {
       { vehicle: { is: { OR: [{ saleDate: null }, { saleDate: warrantySaleDateRange(today) }] } } },
     ],
   };
-  const records = await loadCallListRecords(warrantyScope, now, req.user);
+  const records = await loadCallListRecords(warrantyScope, now, req.user, {
+    includeUpcomingAppointments: false,
+  });
   const { dated, dataIssues } = splitBySaleDate(records, now);
   const workflowWhere = workflowVisibilityWhere(req.user);
 

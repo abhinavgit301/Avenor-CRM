@@ -431,7 +431,9 @@ export async function computeCrePerformanceMetrics({ targetCre, viewer, year, mo
         })
         : slimCallList
         ? loadSnapshotCallListRecords(dueWhere, now, targetUser, { snapshotTrace: trace, db, resolveLifecycle })
-        : loadCallListRecords(dueWhere, now, targetUser, { snapshotTrace: trace, db })
+        : loadCallListRecords(dueWhere, now, targetUser, {
+          snapshotTrace: trace, db, includeUpcomingAppointments: false,
+        })
     )),
     traceSnapshotPhase(trace, 'pending_followups', () => db.followUp.count({ where: pendingFollowUpWhere })),
     traceSnapshotPhase(trace, 'monthly_appointments', () => db.callLog.count({ where: { ...monthFilter, outcome: 'APPOINTMENT_SET' } })),
@@ -677,7 +679,7 @@ async function loadCrePerformanceSummary(req, res) {
   const [callsThisMonth, customersReachedThisMonth, scopedRecords, pendingFollowUps, appointmentsSetThisMonth, recentCalls, selectedCounts, missedWarrantyCases, lifetimeCalls, lifetimeAppointments] = await Promise.all([
     prisma.callLog.count({ where: monthFilter }),
     prisma.callLog.groupBy({ by: ['customerId'], where: monthFilter }),
-    loadCallListRecords(dueWhere, now, targetUser),
+    loadCallListRecords(dueWhere, now, targetUser, { includeUpcomingAppointments: false }),
     prisma.followUp.count({ where: pendingFollowUpWhere }),
     prisma.callLog.count({ where: { ...monthFilter, outcome: 'APPOINTMENT_SET' } }),
     prisma.callLog.findMany({

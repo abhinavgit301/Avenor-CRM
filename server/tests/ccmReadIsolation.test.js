@@ -18,7 +18,7 @@ async function getLegacyCallList(req, res) {
   }
 }
 
-async function captureCallListQuery(user) {
+async function captureCallListQuery(user, options = {}) {
   const original = prisma.masterCallList.findMany;
   let captured;
   prisma.masterCallList.findMany = async (args) => {
@@ -26,7 +26,7 @@ async function captureCallListQuery(user) {
     return [];
   };
   try {
-    await loadCallListRecords(getVisibilityWhere(user), new Date('2026-01-15T12:00:00Z'), user);
+    await loadCallListRecords(getVisibilityWhere(user), new Date('2026-01-15T12:00:00Z'), user, options);
   } finally {
     prisma.masterCallList.findMany = original;
   }
@@ -96,6 +96,22 @@ test('Master Call List loader scopes nested workshop history by role and preserv
     creQuery.select.vehicle.select.monthlyDataEntries.where.dataset.is,
     { ccmId: 'ccm-a' },
   );
+});
+
+test('Master Call List loader can omit nested appointments while preserving default behavior', async () => {
+  const defaultQuery = await captureCallListQuery({ role: 'CCM', ccmId: 'ccm-a' });
+  assert.equal(Object.hasOwn(defaultQuery.select.vehicle.select, 'appointments'), true);
+  assert.equal(Object.hasOwn(defaultQuery.select.vehicle.select.customer.select, 'appointments'), true);
+
+  const compactQuery = await captureCallListQuery(
+    { role: 'CCM', ccmId: 'ccm-a' },
+    { includeUpcomingAppointments: false },
+  );
+  assert.ok(compactQuery.select.vehicle?.select);
+  assert.equal(Object.hasOwn(compactQuery.select.vehicle.select, 'appointments'), false);
+  if (compactQuery.select.vehicle.select.customer?.select) {
+    assert.equal(Object.hasOwn(compactQuery.select.vehicle.select.customer.select, 'appointments'), false);
+  }
 });
 
 test('Master Call List loader reads large histories in stable bounded chunks and bounds owner lookups', async () => {

@@ -82,6 +82,13 @@ test('Warranty loads contact and follow-up details only for the requested page b
 
   assert.equal(response.statusCode, 200);
   assert.equal(response.body.records.length, 1);
+  assert.ok(calls.master.every(({ select }) => {
+    const vehicleSelect = select?.vehicle?.select;
+    if (!vehicleSelect) return true;
+    if (Object.hasOwn(vehicleSelect, 'appointments')) return false;
+    const customerSelect = vehicleSelect.customer?.select;
+    return !customerSelect || !Object.hasOwn(customerSelect, 'appointments');
+  }));
   assert.deepEqual(calls.callLog[0].where.vehicleId.in, [response.body.records[0].vehicleId]);
   assert.deepEqual(calls.followUp[0].where.vehicleId.in, [response.body.records[0].vehicleId]);
 });
@@ -164,6 +171,13 @@ test('Free Service status filtering scopes candidate reads and preserves the leg
   };
   const unrelated = await request('free-unrelated-test');
   assert.equal(unrelated.body.records.length, 1);
+  assert.ok(calls.master.every(({ select }) => {
+    const vehicleSelect = select?.vehicle?.select;
+    if (!vehicleSelect) return true;
+    if (Object.hasOwn(vehicleSelect, 'appointments')) return false;
+    const customerSelect = vehicleSelect.customer?.select;
+    return !customerSelect || !Object.hasOwn(customerSelect, 'appointments');
+  }));
   assert.equal(unrelated.body.records[0].followUp, null);
   assert.deepEqual(calls.followUp[0].where.milestoneId.in, ['milestone-free']);
   assert.equal(calls.followUp.length, 1);

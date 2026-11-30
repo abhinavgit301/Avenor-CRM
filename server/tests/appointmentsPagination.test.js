@@ -84,7 +84,29 @@ test('filters only narrow the unchanged visibility scope', async () => {
     assert.ok(where.AND.some((clause) => clause.scheduledAt?.gte instanceof Date && clause.scheduledAt?.lt instanceof Date));
     assert.ok(where.AND.some((clause) => clause.status === 'NO_SHOW'));
     assert.ok(where.AND.some((clause) => Array.isArray(clause.OR)));
-    assert.deepEqual(calls.count[0].where, where);
+    assert.equal(calls.count.length, 0);
+    assert.equal(calls.find[0].take, 11);
+  });
+});
+
+test('date-range pagination uses one extra-row query and never executes a count', async () => {
+  await withAppointments([
+    row('a1', '2026-11-05T05:00:00Z'),
+    row('a2', '2026-11-05T06:00:00Z'),
+    row('a3', '2026-11-05T07:00:00Z'),
+  ], async (calls) => {
+    const res = makeRes();
+    await getAppointments({
+      user: ccm,
+      query: { limit: '2', offset: '0', from: '2026-11-01', to: '2026-11-08' },
+    }, res);
+    assert.equal(calls.count.length, 0);
+    assert.equal(calls.find.length, 1);
+    assert.equal(calls.find[0].take, 3);
+    assert.equal(calls.find[0].skip, 0);
+    assert.equal(res.body.appointments.length, 2);
+    assert.equal(res.body.hasMore, true);
+    assert.equal(res.body.total, null);
   });
 });
 
