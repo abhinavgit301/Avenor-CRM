@@ -1,12 +1,28 @@
 import { normalizeVin } from './roleAccess.js';
 
 const physicalVehicleIdentitySelect = { id: true, vin: true };
+const physicalVehicleLockPrefix = 'physical-vehicle:';
 
 export async function lockPhysicalVehicleIdentity(transaction, vin) {
   const normalizedVin = normalizeVin(vin);
   if (!normalizedVin) throw new Error('Physical vehicle identity requires a valid VIN.');
-  await transaction.$queryRaw`SELECT 1::int AS locked FROM (SELECT pg_advisory_xact_lock(hashtextextended(${`physical-vehicle:${normalizedVin}`}, 0))) AS physical_vehicle_lock`;
+  await transaction.$queryRaw`SELECT 1::int AS locked FROM (SELECT pg_advisory_xact_lock(hashtextextended(${`${physicalVehicleLockPrefix}${normalizedVin}`}, 0))) AS physical_vehicle_lock`;
   return normalizedVin;
+}
+
+export async function lockPhysicalVehicleIdentities(transaction, vins) {
+  const normalizedVins = [...new Set(vins.map(normalizeVin))].sort();
+  if (normalizedVins.some((vin) => !vin)) throw new Error('Physical vehicle identity requires a valid VIN.');
+  if (!normalizedVins.length) return;
+  // Order the actual lock keys so hash collisions cannot reverse the acquisition order.
+  const keys = await transaction.$queryRawUnsafe(
+    'SELECT DISTINCT hashtextextended($1 || vin, 0) AS "key" FROM unnest($2::text[]) AS vins(vin) ORDER BY "key"',
+    physicalVehicleLockPrefix,
+    normalizedVins,
+  );
+  for (const { key } of keys) {
+    await transaction.$queryRaw`SELECT 1::int AS locked FROM (SELECT pg_advisory_xact_lock(${key}::bigint)) AS physical_vehicle_lock`;
+  }
 }
 
 export async function findOrCreatePhysicalVehicle(transaction, vin) {

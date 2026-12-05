@@ -4,7 +4,7 @@ import { invalidateSnapshotSourceWrite } from '../utils/performanceSnapshotState
 import { signalSnapshotRefresh } from '../utils/performanceRefreshSignal.js';
 import { validateCustomerPayload } from '../utils/customerRules.js';
 import { creCustomerWhere } from '../utils/creAccess.js';
-import { findOrCreatePhysicalVehicle } from '../utils/physicalVehicle.js';
+import { findOrCreatePhysicalVehicle, lockPhysicalVehicleIdentities } from '../utils/physicalVehicle.js';
 import { normalizeVin } from '../utils/roleAccess.js';
 
 function normalizedRole(role) {
@@ -138,6 +138,7 @@ export async function createCustomer(req, res) {
           ccmId,
         },
       });
+      await lockPhysicalVehicleIdentities(transaction, vehicles.map(({ vin }) => vin));
       for (const vehicle of vehicles) {
         const vehicleCcmId = role === 'CCM' ? ccmId : vehicle.ccmId || ccmId;
         const physicalVehicle = await findOrCreatePhysicalVehicle(transaction, vehicle.vin);

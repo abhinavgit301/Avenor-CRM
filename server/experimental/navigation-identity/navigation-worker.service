@@ -1,0 +1,26 @@
+[Unit]
+Description=Experimental isolated navigation worker
+After=network.target
+
+[Service]
+Type=simple
+User=nav-worker
+Group=nav-worker
+WorkingDirectory=/opt/navigation-authentication-authority/server
+EnvironmentFile=/etc/navigation-lab/worker.conf
+LoadCredential=database-url:/etc/navigation-lab/credentials/worker-database-url
+LoadCredential=tls-key:/etc/navigation-lab/credentials/worker-tls-key
+ExecStart=/usr/bin/node /opt/navigation-authentication-authority/server/experimental/navigation-worker/start.js
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

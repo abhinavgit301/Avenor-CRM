@@ -1,6 +1,7 @@
 import { Save, X } from 'lucide-react';
 import { manualEntryExcludedFields, masterCsvFields } from '../../utils/crmHelpers.js';
 import { MASTER_REPAIR_TYPE_ORDER } from '../../utils/repairTypes.js';
+import DateComponentFilters from '../DateComponentFilters.jsx';
 
 export default function MasterCallListPanel(props) {
   const {
@@ -24,6 +25,8 @@ export default function MasterCallListPanel(props) {
     masterListRepairFilter,
     masterListSearch,
     masterListTeam,
+    masterDateFilters,
+    changeMasterDateFilter,
     masterRecords,
     renderCustomerActionPanel,
     renderMasterCallTable,
@@ -144,15 +147,17 @@ export default function MasterCallListPanel(props) {
                       ))}
                     </select>
                   </label>
+                  <DateComponentFilters filters={masterDateFilters} onChange={changeMasterDateFilter} />
                   <button
                     type="button"
                     className="outline-btn master-list-clear-filters"
-                    disabled={!masterListSearch && !masterListCreFilter && !masterListDueFilter && !masterListRepairFilter}
+                    disabled={!masterListSearch && !masterListCreFilter && !masterListDueFilter && !masterListRepairFilter && !Object.values(masterDateFilters).some(Boolean)}
                     onClick={() => {
                       setMasterListSearch('');
                       setMasterListCreFilter('');
                       setMasterListDueFilter('');
                       setMasterListRepairFilter('');
+                      changeMasterDateFilter(null, '');
                     }}
                   >Clear filters</button>
                 </div>

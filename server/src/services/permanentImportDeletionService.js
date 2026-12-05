@@ -7,6 +7,7 @@ import { invalidateSnapshotSourceWrite } from '../utils/performanceSnapshotState
 import { signalSnapshotRefresh } from '../utils/performanceRefreshSignal.js';
 import { lockCcmAllocationTeams } from '../utils/customerAllocation.js';
 import { lockPhysicalVehicles, reconcilePhysicalVehicleMilestones } from '../utils/physicalVehicleMilestones.js';
+import { retryTransactionConflict } from '../utils/transactionConflictRetry.js';
 
 const DELETION_MARKER = 'permanently_deleted';
 const PERMANENT_DELETION_TRANSACTION_TIMEOUT_MS = 90_000;
@@ -1092,7 +1093,7 @@ async function lockPlanRecords(transaction, plan) {
       const chunk = ids.slice(offset, offset + RECORD_QUERY_CHUNK_SIZE);
       const placeholders = chunk.map((_, index) => `$${index + 1}`).join(', ');
       await transaction.$queryRawUnsafe(
-        `SELECT "id" FROM "${table}" WHERE "id" IN (${placeholders}) ORDER BY "id" FOR UPDATE`,
+        `SELECT "id" FROM "${table}" WHERE "id" IN (${placeholders}) ORDER BY "id" COLLATE "C" FOR UPDATE`,
         ...chunk,
       );
     }
@@ -1113,7 +1114,7 @@ export async function permanentlyDeleteImportBatch(importBatchId, adminId, confi
   if (!confirmationToken) {
     throw new PermanentImportDeletionConflict('Refresh the permanent-deletion preview and confirm again.');
   }
-  const result = await database.$transaction(async (transaction) => {
+  const result = await retryTransactionConflict(() => database.$transaction(async (transaction) => {
     let plan = await loadDeletionPlan(transaction, importBatchId);
     if (plan.alreadyDeleted) return { status: DELETION_MARKER, alreadyDeleted: true, summary: emptySummary() };
     if (plan.blockers.length) {
@@ -1124,16 +1125,62 @@ export async function permanentlyDeleteImportBatch(importBatchId, adminId, confi
     const visitIds = plan.deletionRecords
       .filter(({ entityType }) => entityType === 'WorkshopVisit')
       .map(({ entityId }) => entityId);
-    const visitIdentities = visitIds.length
-      ? await transaction.workshopVisit.findMany({
-        where: { id: { in: visitIds } },
-        select: { id: true, physicalVehicleId: true, ccmId: true },
-      })
-      : [];
-    await lockCcmAllocationTeams(transaction, visitIdentities.map(({ ccmId }) => ccmId));
-    const physicalVehicleIds = [...new Set(visitIdentities.map(({ physicalVehicleId }) => physicalVehicleId))].sort();
+    const allVisitIds = [...new Set(plan.currentRecords
+      .filter(({ entityType }) => entityType === 'WorkshopVisit')
+      .map(({ entityId }) => entityId))];
+    const allVehicleIds = [...new Set(plan.currentRecords
+      .filter(({ entityType }) => entityType === 'Vehicle')
+      .map(({ entityId }) => entityId))];
+    const [visitIdentities, vehicleIdentities] = await Promise.all([
+      allVisitIds.length
+        ? transaction.workshopVisit.findMany({
+          where: { id: { in: allVisitIds } },
+          select: { id: true, physicalVehicleId: true, ccmId: true },
+        })
+        : [],
+      allVehicleIds.length
+        ? transaction.vehicle.findMany({
+          where: { id: { in: allVehicleIds } },
+          select: { id: true, physicalVehicleId: true, ccmId: true },
+        })
+        : [],
+    ]);
+    await lockCcmAllocationTeams(transaction, [
+      ...visitIdentities.map(({ ccmId }) => ccmId),
+      ...vehicleIdentities.map(({ ccmId }) => ccmId),
+    ]);
+    const physicalVehicleIds = [...new Set([
+      ...visitIdentities.map(({ physicalVehicleId }) => physicalVehicleId),
+      ...vehicleIdentities.map(({ physicalVehicleId }) => physicalVehicleId),
+    ].filter(Boolean))].sort();
     await lockPhysicalVehicles(transaction, physicalVehicleIds);
     await lockPlanRecords(transaction, plan);
+    const lockedPhysicalSet = new Set(physicalVehicleIds);
+    if (allVisitIds.length || allVehicleIds.length) {
+      const [currentVisits, currentVehicles] = await Promise.all([
+        allVisitIds.length
+          ? transaction.workshopVisit.findMany({
+            where: { id: { in: allVisitIds } },
+            select: { id: true, physicalVehicleId: true },
+          })
+          : [],
+        allVehicleIds.length
+          ? transaction.vehicle.findMany({
+            where: { id: { in: allVehicleIds } },
+            select: { id: true, physicalVehicleId: true },
+          })
+          : [],
+      ]);
+      if ([...currentVisits, ...currentVehicles].some(({ physicalVehicleId }) => (
+        physicalVehicleId && !lockedPhysicalSet.has(physicalVehicleId)
+      ))) {
+        throw new PermanentImportDeletionConflict('The deletion plan changed after preview. Refresh the preview and review it again.');
+      }
+    }
+    const deletedVisitPhysicalIds = [...new Set(visitIdentities
+      .filter(({ id }) => visitIds.includes(id))
+      .map(({ physicalVehicleId }) => physicalVehicleId)
+      .filter(Boolean))].sort();
     plan = await loadDeletionPlan(transaction, importBatchId);
     if (plan.blockers.length) {
       throw new PermanentImportDeletionConflict('Permanent deletion is blocked because the data changed or a dependency was found.', publicBlockers(plan.blockers));
@@ -1141,8 +1188,8 @@ export async function permanentlyDeleteImportBatch(importBatchId, adminId, confi
     if (buildPlanToken(plan) !== confirmationToken) {
       throw new PermanentImportDeletionConflict('The deletion plan changed after preview. Refresh the preview and review it again.');
     }
-    if (physicalVehicleIds.length) {
-      await reconcilePhysicalVehicleMilestones(transaction, physicalVehicleIds, {
+    if (deletedVisitPhysicalIds.length) {
+      await reconcilePhysicalVehicleMilestones(transaction, deletedVisitPhysicalIds, {
         excludeVisitIds: visitIds,
         createMissing: false,
       });
@@ -1264,7 +1311,7 @@ export async function permanentlyDeleteImportBatch(importBatchId, adminId, confi
   }, {
     isolationLevel: 'Serializable',
     timeout: PERMANENT_DELETION_TRANSACTION_TIMEOUT_MS,
-  });
+  }), 'permanent_import_deletion');
   if (!result.alreadyDeleted) signalSnapshotRefresh();
   return result;
 }

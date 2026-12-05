@@ -1,5 +1,15 @@
 import { lockCcmAllocationTeam } from './customerAllocation.js';
 
+export async function lockMasterCallListsByVin(transaction, ccmId, vin) {
+  if (!ccmId || !vin || typeof transaction.$queryRaw !== 'function') return;
+  await transaction.$queryRaw`
+    SELECT "id" FROM "master_call_lists"
+    WHERE "ccmId" = ${ccmId} AND "vin" = ${vin}
+    ORDER BY "id" COLLATE "C"
+    FOR UPDATE
+  `;
+}
+
 export async function findCanonicalMasterCallListEntry(transaction, vin, ccmId, { lock = true } = {}) {
   if (lock) await lockCcmAllocationTeam(transaction, ccmId);
   const entries = await transaction.masterCallList.findMany({

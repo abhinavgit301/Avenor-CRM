@@ -49,6 +49,8 @@ const requiredFiles = [
   ['server/prisma/migrations/20261027000000_free_service_warranty_followup_categories/migration.sql', 'SELECT 1;\n'],
   ['server/prisma/migrations/20261121000000_nullable_unlinked_assignment_history/migration.sql',
     'ALTER TABLE "cre_assignment_history" ALTER COLUMN "vehicleId" DROP NOT NULL;\n'],
+  ['server/prisma/migrations/20261205000000_customer_navigation_sequences/migration.sql', 'SELECT 1;\n'],
+  ['server/prisma/migrations/20261206000000_auth_sessions/migration.sql', 'SELECT 1;\n'],
   ['client/index.html', '<html></html>\n'],
   ['client/package.json', '{}\n'],
   ['client/package-lock.json', '{}\n'],
@@ -68,6 +70,7 @@ test('CI and archive allow only the approved schema-first candidate migration', 
       '20261120000001_allocation_vehicle_ccm_fk',
       '20261120000002_remove_unused_physical_vehicle_last_service_date',
       '20261122000000_due_shadow_snapshot',
+      '20261202000000_navigation_change_journal',
     ],
   );
   const allowedBlock = workflow.match(/allowed_migrations=\(\s*([\s\S]*?)\s*\)/);
@@ -80,6 +83,8 @@ test('CI and archive allow only the approved schema-first candidate migration', 
   assert.deepEqual(workflowAllowed, extractorAllowed);
   const excluded = [...deferredBlock[1].matchAll(/"([^"]+)"/g)].map(([, migration]) => migration);
   assert.equal(workflowAllowed.includes('20261121000000_nullable_unlinked_assignment_history'), true);
+  assert.equal(workflowAllowed.includes('20261205000000_customer_navigation_sequences'), true);
+  assert.equal(workflowAllowed.includes('20261206000000_auth_sessions'), true);
   assert.equal(workflowAllowed.some((migration) => excluded.includes(migration)), false);
   assert.deepEqual(
     readdirSync(new URL('../../server/prisma/migrations', import.meta.url), { withFileTypes: true })
@@ -155,6 +160,8 @@ test('extracts the complete expected release tree using fixed safe modes', async
       [
         'server/prisma/migrations/20261027000000_free_service_warranty_followup_categories/migration.sql',
         'server/prisma/migrations/20261121000000_nullable_unlinked_assignment_history/migration.sql',
+        'server/prisma/migrations/20261205000000_customer_navigation_sequences/migration.sql',
+        'server/prisma/migrations/20261206000000_auth_sessions/migration.sql',
         'server/prisma/migrations/migration_lock.toml',
       ].sort(),
     );
@@ -170,6 +177,30 @@ test('rejects a release missing the Prisma configuration guard before extracting
       name !== 'server/scripts/guard-prisma-schema-mutation.js')));
 
     await assert.rejects(extractReleaseArchive(archive, stage), /Required release archive member is missing: server\/scripts\/guard-prisma-schema-mutation\.js/);
+    assert.deepEqual(readdirSync(stage), []);
+  });
+
+});
+
+test('rejects a release missing the navigation sequence migration', async () => {
+  await withScratch(async (root) => {
+    const archive = path.join(root, 'release.tar.gz');
+    const stage = path.join(root, 'stage');
+    mkdirSync(stage);
+    writeFileSync(archive, makeArchive(requiredFiles.filter(([name]) =>
+      name !== 'server/prisma/migrations/20261205000000_customer_navigation_sequences/migration.sql')));
+    await assert.rejects(extractReleaseArchive(archive, stage), /missing|required/i);
+  });
+});
+
+test('rejects a release missing the auth session migration', async () => {
+  await withScratch(async (root) => {
+    const archive = path.join(root, 'release.tar.gz');
+    const stage = path.join(root, 'stage');
+    mkdirSync(stage);
+    writeFileSync(archive, makeArchive(requiredFiles.filter(([name]) =>
+      name !== 'server/prisma/migrations/20261206000000_auth_sessions/migration.sql')));
+    await assert.rejects(extractReleaseArchive(archive, stage), /missing|required/i);
     assert.deepEqual(readdirSync(stage), []);
   });
 });
@@ -216,6 +247,7 @@ for (const [label, malicious] of [
     '20261120000001_allocation_vehicle_ccm_fk',
     '20261120000002_remove_unused_physical_vehicle_last_service_date',
     '20261122000000_due_shadow_snapshot',
+    '20261202000000_navigation_change_journal',
   ].flatMap((migration) => [
     [`deferred migration directory ${migration}`, [[`server/prisma/migrations/${migration}`, '', '5']]],
     [`deferred migration file ${migration}`, [[`server/prisma/migrations/${migration}/migration.sql`, 'SELECT 1;\n']]],

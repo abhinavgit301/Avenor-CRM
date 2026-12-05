@@ -3,12 +3,16 @@ import test from 'node:test';
 import { assertApprovedPendingMigrations } from '../migration-policy.mjs';
 
 const nullableHistoryMigration = '20261121000000_nullable_unlinked_assignment_history';
+const navigationMigration = '20261205000000_customer_navigation_sequences';
+const authSessionsMigration = '20261206000000_auth_sessions';
 
-test('allows only the nullable-history migration as a newly pending migration', () => {
+test('allows the approved migrations as newly pending migrations', () => {
   assert.doesNotThrow(() => assertApprovedPendingMigrations(
-    [nullableHistoryMigration],
-    new Set([nullableHistoryMigration]),
+    [nullableHistoryMigration, navigationMigration, authSessionsMigration],
+    new Set([nullableHistoryMigration, navigationMigration, authSessionsMigration]),
   ));
+  assert.doesNotThrow(() => assertApprovedPendingMigrations([navigationMigration], new Set([navigationMigration])));
+  assert.doesNotThrow(() => assertApprovedPendingMigrations([authSessionsMigration], new Set([authSessionsMigration])));
 });
 
 test('allows releases with no pending migration', () => {
@@ -18,7 +22,7 @@ test('allows releases with no pending migration', () => {
 test('rejects any other pending migration even when it is absent from the active release', () => {
   assert.throws(
     () => assertApprovedPendingMigrations(['20261120000001_allocation_vehicle_ccm_fk'], new Set()),
-    /only the nullable assignment-history migration may be pending/,
+    /unapproved pending migrations/,
   );
 });
 
@@ -34,6 +38,20 @@ test('rejects candidate migrations outside the approved release even when none a
 test('rejects the nullable-history migration unless it is new relative to the active release', () => {
   assert.throws(
     () => assertApprovedPendingMigrations([nullableHistoryMigration], new Set()),
+    /pending migrations are not new in this release/,
+  );
+});
+
+test('rejects a pending navigation migration that is not new to the release', () => {
+  assert.throws(
+    () => assertApprovedPendingMigrations([navigationMigration], new Set()),
+    /pending migrations are not new in this release/,
+  );
+});
+
+test('rejects a pending auth session migration that is not new to the release', () => {
+  assert.throws(
+    () => assertApprovedPendingMigrations([authSessionsMigration], new Set()),
     /pending migrations are not new in this release/,
   );
 });

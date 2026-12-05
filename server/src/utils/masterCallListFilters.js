@@ -1,8 +1,11 @@
 import { MASTER_REPAIR_TYPES } from './repairTypes.js';
+import { createDateComponentMatcher, parseDateComponents } from './dateComponents.js';
 
 const DUE_CATEGORIES = ['6m', '1y'];
 
 export function validateMasterCallListFilters(query = {}) {
+  const date = parseDateComponents(query);
+  if (date.error) return date;
   const dueCategory = String(query.dueCategory || '').trim();
   const repairType = String(query.repairType || '').trim();
   const search = String(query.search || '').trim();
@@ -23,6 +26,7 @@ export function validateMasterCallListFilters(query = {}) {
       dueCategory,
       repairType,
       search: search.toLocaleLowerCase(),
+      ...date.filters,
     },
   };
 }
@@ -30,8 +34,10 @@ export function validateMasterCallListFilters(query = {}) {
 export function filterMasterCallListRecords(records, filters, role) {
   const normalizedRole = String(role || '').toUpperCase();
   const { creId, dueCategory, repairType, search } = filters;
+  const matchesDate = createDateComponentMatcher(filters);
 
   return records.filter((record) => {
+    if (!matchesDate(record.dueDate)) return false;
     if (['CCM', 'ADMIN', 'GM'].includes(normalizedRole) && creId) {
       if (creId === 'unassigned' ? record.assigneeId : record.assigneeId !== creId) return false;
     }

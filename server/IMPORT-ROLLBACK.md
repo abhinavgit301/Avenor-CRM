@@ -30,7 +30,7 @@ The permanent-deletion integration scenario must be run only through the guarded
 
 ## Database deployment
 
-The server package currently documents `npm run prisma:push` (`prisma db push`) as its schema workflow. The SQL files under `prisma/migrations` are not run by that package script and do not establish a complete Prisma Migrate baseline. Do not mix `prisma migrate deploy` into the current deployment process without first baselining and verifying the production migration history. Review schema changes and test the existing push workflow against an isolated, production-like database before applying it to any hosted database.
+Production schema changes use the guarded migration workflow in `.github/workflows/deploy.yml` and `deploy/check-prisma-migrations.mjs` (see `docs/GITHUB-ACTIONS-DEPLOYMENT.md`), not `prisma db push`. Ordinary deployments do not apply migrations (`apply_migrations` defaults to `false`). Applying approved pending migrations from `server/prisma/migrations` requires a manual `workflow_dispatch` run with `apply_migrations: true`, `production` Environment approval, migration preflight (`deploy/migration-policy.mjs` and database-identity/checksum verification), and a short-lived Ed25519 migration authorization. Locally, `npm run prisma:push` is guarded by `server/scripts/guard-prisma-schema-mutation.js` and is restricted to explicitly opted-in disposable local databases.
 
 The `MasterCallList.vehicle` relation keeps its VIN required and now uses `Restrict`: call-list records retain the VIN and cannot be detached by deleting their referenced vehicle. Rollback explicitly detects those references and blocks vehicle deletion. This preserves the call-list entry rather than setting a required VIN to null.
 

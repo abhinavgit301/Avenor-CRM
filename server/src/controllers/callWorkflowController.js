@@ -25,6 +25,7 @@ import { signalSnapshotRefresh } from '../utils/performanceRefreshSignal.js';
 import { traceSnapshotPhase } from '../utils/performanceSnapshotTrace.js';
 import { getSnapshot, requestSnapshotRefresh } from '../services/performanceSnapshotService.js';
 import { parsePagination } from '../utils/pagination.js';
+import { createDateComponentMatcher, dateComponentRange, hasDateComponents, impossibleDateComponents, parseDateComponents } from '../utils/dateComponents.js';
 import { classifyDueCohorts, countOverdueRecords, creDueWhere, loadCallListRecords } from './recordsController.js';
 import { isServiceContactStatusEnabled, saveServiceContactStatus, statusForServiceCall } from '../utils/serviceContactStatus.js';
 import { createSnapshotLifecycleResolver, isSnapshotSlimCallListEnabled, isSnapshotStreamedCallListEnabled, loadSnapshotCallListRecords, summarizeSnapshotCallList } from '../utils/snapshotCallList.js';
@@ -1047,6 +1048,51 @@ async function listWarrantyFollowUpsByContactStatus(where, user, contactStatus, 
   };
 }
 
+async function listFollowUpsByDateComponents(where, user, source, contactStatus, pagination, filters, db) {
+  const limit = pagination.hasPagination ? pagination.limit : 200;
+  const offset = pagination.hasPagination ? pagination.offset : 0;
+  if (impossibleDateComponents(filters)) {
+    return pagination.hasPagination
+      ? { followUps: [], total: 0, limit, offset, hasMore: false }
+      : { followUps: [] };
+  }
+  const matches = createDateComponentMatcher(filters);
+  const orderBy = [{ followUpAt: 'asc' }, { id: 'asc' }];
+  const records = [];
+  const now = new Date();
+  let total = 0;
+  let cursor;
+  const batchSize = 100;
+  while (true) {
+    const candidates = await db.followUp.findMany({
+      where, select: { id: true, followUpAt: true }, orderBy,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      take: batchSize,
+    });
+    if (!candidates.length) break;
+    cursor = candidates.at(-1).id;
+    const ids = candidates.filter((row) => matches(row.followUpAt)).map((row) => row.id);
+    if (ids.length) {
+      let batchWhere = { ...where, AND: [...(where.AND || []), { id: { in: ids } }] };
+      if ((!source || source === 'FREE_SERVICE') && canAccessServiceSource(user, 'FREE_SERVICE')) {
+        batchWhere = await excludeIneligibleFreeServiceFollowUps(batchWhere, user, db);
+      }
+      let batch = await db.followUp.findMany({ where: batchWhere, include: FOLLOW_UP_INCLUDE, orderBy });
+      batch = source === 'WARRANTY'
+        ? await addWarrantyContactStatus(batch, user, now, db)
+        : batch.map(includeFormerFollowUpCre);
+      for (const row of batch) {
+        if (source === 'WARRANTY' && contactStatus && row.contactStatus !== contactStatus) continue;
+        if (total >= offset && records.length < limit) records.push(row);
+        total += 1;
+      }
+    }
+    if (candidates.length < batchSize || (!pagination.hasPagination && records.length >= limit)) break;
+  }
+  if (!pagination.hasPagination) return { followUps: records };
+  return { followUps: records, total, limit, offset, hasMore: offset + records.length < total };
+}
+
 export function isFollowUpConsistentReadsEnabled(env = process.env) {
   return ['true', '1'].includes(String(env.FOLLOW_UP_CONSISTENT_READS_ENABLED || '').trim().toLowerCase());
 }
@@ -1059,14 +1105,23 @@ function isReadTimeout(error) {
 }
 
 export async function listFollowUps(req, res) {
-  if (!isFollowUpConsistentReadsEnabled()) return loadListFollowUps(req, res, prisma);
+  const dateRequested = ['dateYear', 'dateMonth', 'dateDay'].some((key) => Object.hasOwn(req.query, key));
+  if (!dateRequested && !isFollowUpConsistentReadsEnabled()) return loadListFollowUps(req, res, prisma);
   try {
-    return await prisma.$transaction(async (transaction) => {
+    const result = await prisma.$transaction(async (transaction) => {
       await transaction.$executeRaw`SET TRANSACTION READ ONLY`;
       await transaction.$executeRaw`SET LOCAL statement_timeout = '60s'`;
       await transaction.$executeRaw`SET LOCAL idle_in_transaction_session_timeout = '60s'`;
-      return loadListFollowUps(req, res, transaction);
+      if (!dateRequested) return loadListFollowUps(req, res, transaction);
+      const captured = {
+        statusCode: 200,
+        status(code) { this.statusCode = code; return this; },
+        json(body) { this.body = body; return this; },
+      };
+      await loadListFollowUps(req, captured, transaction);
+      return { statusCode: captured.statusCode, body: captured.body };
     }, { isolationLevel: 'RepeatableRead', timeout: 60000, maxWait: 2000 });
+    return dateRequested ? res.status(result.statusCode).json(result.body) : result;
   } catch (error) {
     if (isReadTimeout(error)) {
       return res.status(503).json({ message: 'Follow-up list temporarily unavailable. Please retry.' });
@@ -1085,6 +1140,8 @@ async function loadListFollowUps(req, res, db) {
   }
   const pagination = parsePagination(req.query);
   if (pagination.error) return res.status(400).json({ message: pagination.error });
+  const components = parseDateComponents(req.query);
+  if (components.error) return res.status(400).json({ message: components.error });
   const search = String(req.query.search || '').trim().toLocaleLowerCase();
   if (search.length > 200) return res.status(400).json({ message: 'search must be 200 characters or fewer.' });
   const dateFilters = {};
@@ -1152,6 +1209,8 @@ async function loadListFollowUps(req, res, db) {
   }
   const followUpRange = makeDateRange(dateFilters.followUpFrom, dateFilters.followUpTo);
   if (followUpRange) extraConditions.push({ followUpAt: followUpRange });
+  const componentRange = dateComponentRange(components.filters);
+  if (componentRange) extraConditions.push({ followUpAt: componentRange });
   let where = {
     ...visibility,
     status: 'pending',
@@ -1161,6 +1220,11 @@ async function loadListFollowUps(req, res, db) {
       AND: [...(visibility.AND || []), ...extraConditions],
     } : {}),
   };
+  if (hasDateComponents(components.filters)) {
+    return res.json(await listFollowUpsByDateComponents(
+      where, req.user, source, contactStatus, pagination, components.filters, db,
+    ));
+  }
   if ((!source || source === 'FREE_SERVICE') && canAccessServiceSource(req.user, 'FREE_SERVICE')) {
     where = await excludeIneligibleFreeServiceFollowUps(where, req.user, db);
   }

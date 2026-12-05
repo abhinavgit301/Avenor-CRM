@@ -13,6 +13,7 @@ import MasterCallTable from './components/MasterCallTable.jsx';
 import ServiceListTable from './components/ServiceListTable.jsx';
 import { useStableCallback } from './hooks/useStableCallback.js';
 import { monthOptions } from './utils/months.js';
+import { customerListOrigin } from './utils/customerListOrigin.js';
 import { buildUserTree, dueViews, followUpViews, isPastDueDate, localDateKey, masterCsvLabels, masterListQuery } from './utils/crmHelpers.js';
 
 const UserManagementPanel = lazy(() => import('./components/UserManagementPanel.jsx'));
@@ -25,6 +26,7 @@ const ImportsPanel = lazy(() => import('./components/views/ImportsPanel.jsx'));
 const AppointmentsPanel = lazy(() => import('./components/views/AppointmentsPanel.jsx'));
 const MasterCallListPanel = lazy(() => import('./components/views/MasterCallListPanel.jsx'));
 const CUSTOMER_PAGE_SIZE = 50;
+const CUSTOMER_NAVIGATION_ENABLED = import.meta.env.VITE_CUSTOMER_NAVIGATION_ENABLED === 'true';
 const CustomerListsPanel = lazy(() => import('./components/views/CustomerListsPanel.jsx'));
 const FreeServiceCreDashboard = lazy(() => import('./components/views/FreeServiceCreDashboard.jsx'));
 const CreDashboard = lazy(() => import('./components/views/CreDashboard.jsx'));
@@ -210,6 +212,9 @@ function App() {
   const [masterListCreFilter, setMasterListCreFilter] = useState('');
   const [masterListDueFilter, setMasterListDueFilter] = useState('');
   const [masterListRepairFilter, setMasterListRepairFilter] = useState('');
+  const [masterDateFilters, setMasterDateFilters] = useState({});
+  const [followUpDateFilters, setFollowUpDateFilters] = useState({});
+  const [workshopTimeZone, setWorkshopTimeZone] = useState('Asia/Kolkata');
   const [masterListSavingId, setMasterListSavingId] = useState(null);
   const [masterEntryFormOpen, setMasterEntryFormOpen] = useState(false);
   const [masterEntrySaving, setMasterEntrySaving] = useState(false);
@@ -218,6 +223,7 @@ function App() {
   const [customerProfileLoading, setCustomerProfileLoading] = useState(false);
   const [customerProfileError, setCustomerProfileError] = useState('');
   const [customerProfileSaving, setCustomerProfileSaving] = useState(false);
+  const [customerNavigation, setCustomerNavigation] = useState(null);
   const [customerProfileTab, setCustomerProfileTab] = useState('service');
   const [expandedServiceVisit, setExpandedServiceVisit] = useState(null);
   const [masterEntryForm, setMasterEntryForm] = useState({
@@ -316,6 +322,7 @@ function App() {
   const dueRequestRef = useRef({});
   const dueLoadMoreRef = useRef({});
   const followUpRequestRef = useRef({});
+  const followUpControllerRef = useRef({});
   const followUpLoadMoreRef = useRef({});
   const masterListAppliedFiltersRef = useRef('');
   const [, setInitialDataLoading] = useState(true);
@@ -423,6 +430,9 @@ function App() {
   const [monthlyPreview, setMonthlyPreview] = useState(null);
   const [monthlyBusy, setMonthlyBusy] = useState(false);
   const customerProfileRequestRef = useRef({ id: 0, customerId: null, promise: null });
+  const customerNavigationBusyRef = useRef(false);
+  const customerNavigationRouteRef = useRef(location.key);
+  const pendingNavigationRef = useRef(null);
   const routeActionsRef = useRef({});
   const userFormDialogRef = useRef(null);
   const userFormCloseButtonRef = useRef(null);
@@ -471,6 +481,7 @@ function App() {
         if (!isMounted) return;
         setDashboardData(summaryResponse.data);
         if (masterResponse) {
+          if (masterResponse.headers['x-workshop-timezone']) setWorkshopTimeZone(masterResponse.headers['x-workshop-timezone']);
           setCalls(masterResponse.data.records || []);
           setMasterListPageInfo({
             total: masterResponse.data.total || 0,
@@ -548,8 +559,12 @@ function App() {
   async function signOut() {
     try {
       await api.post('/auth/logout');
+      setLoginError('');
     } catch (error) {
-      console.warn('Server sign-out request failed; clearing the local session.', error);
+      console.warn('Server sign-out request failed; clearing the local session.', error.name);
+      setLoginError(error.response?.status === 401
+        ? ''
+        : 'Could not confirm server sign-out. Your session may still be active; sign in and retry.');
     } finally {
       setCurrentUser(null);
       setAuthChecked(true);
@@ -675,6 +690,7 @@ function App() {
     const cacheKey = `${currentUserId}|master|${JSON.stringify(filters)}`;
     const cached = !append && offset === 0 ? listCache.get(cacheKey) : null;
     if (cached) {
+      if (cached.workshopTimeZone) setWorkshopTimeZone(cached.workshopTimeZone);
       setCalls(cached.records);
       setMasterListPageInfo(cached.pageInfo);
       setMasterListError('');
@@ -690,6 +706,7 @@ function App() {
     try {
       const response = await api.get(`/call-list${masterListQuery({ ...filters, offset })}`, { signal: controller.signal });
       if (requestId === masterListRequestRef.current) {
+        if (response.headers['x-workshop-timezone']) setWorkshopTimeZone(response.headers['x-workshop-timezone']);
         const nextRecords = response.data.records || [];
         const pageInfo = {
           total: response.data.total || 0,
@@ -700,7 +717,9 @@ function App() {
           ? [...current, ...nextRecords.filter((record) => !current.some((existing) => existing.id === record.id))]
           : nextRecords);
         setMasterListPageInfo(pageInfo);
-        if (!append && offset === 0) listCache.set(cacheKey, { records: nextRecords, pageInfo }, startedGeneration);
+        if (!append && offset === 0) listCache.set(cacheKey, {
+          records: nextRecords, pageInfo, workshopTimeZone: response.headers['x-workshop-timezone'],
+        }, startedGeneration);
       }
     } catch (error) {
       if (isCanceled(error)) return;
@@ -724,6 +743,7 @@ function App() {
         creId: masterListCreFilter,
         dueCategory: masterListDueFilter,
         repairType: masterListRepairFilter,
+        ...masterDateFilters,
         ccmId: ['ADMIN', 'GM'].includes(currentRole) ? masterListTeam : '',
       }, { offset: masterListPageInfo.offset + 50, append: true });
     } finally {
@@ -738,6 +758,7 @@ function App() {
       creId: masterListCreFilter,
       dueCategory: masterListDueFilter,
       repairType: masterListRepairFilter,
+      ...masterDateFilters,
       ccmId: ['ADMIN', 'GM'].includes(currentRole) ? masterListTeam : '',
     };
     try {
@@ -764,8 +785,20 @@ function App() {
       creId: '',
       dueCategory: masterListDueFilter,
       repairType: masterListRepairFilter,
+      ...masterDateFilters,
       ccmId,
     });
+  }
+
+  function changeMasterDateFilter(key, value) {
+    masterListRequestRef.current += 1;
+    masterListAppliedFiltersRef.current = '';
+    masterListControllerRef.current.master?.abort();
+    setCalls([]);
+    setMasterListPageInfo({ total: 0, hasMore: false, offset: 0 });
+    setMasterListLoading(false);
+    setMasterListLoadingMore(false);
+    setMasterDateFilters((current) => key ? { ...current, [key]: value } : {});
   }
 
   async function changeMasterListAssignee(recordId, assigneeId, record) {
@@ -815,6 +848,7 @@ function App() {
         creId: masterListCreFilter,
         dueCategory: masterListDueFilter,
         repairType: masterListRepairFilter,
+        ...masterDateFilters,
       });
       setMasterEntryForm({
         serialNo: '',
@@ -1312,7 +1346,7 @@ function App() {
         callSource: record.callSource || dueViews[activeView]?.callSource || 'SERVICE',
         milestoneId: record.milestoneId || '',
       });
-    } else await openCustomerProfile({ ...record, ...(customer || {}) });
+    } else await openCustomerProfile({ ...record, ...(customer || {}) }, record);
   }
 
   function loadCustomerProfile(customerId) {
@@ -1369,6 +1403,38 @@ function App() {
     setCallLogsLoading(false);
   }
 
+  async function showNavigationProfile(customer) {
+    const customerId = customer.id;
+    const requestId = customerProfileRequestRef.current.id + 1;
+    customerProfileRequestRef.current = { id: requestId, customerId, promise: null };
+    setCustomerProfile({ ...customer, customerId });
+    setCustomerProfileLoading(false);
+    setCustomerProfileError('');
+    setCustomerProfileTab('service');
+    setExpandedServiceVisit(null);
+    setCustomerPanel({ customerId, mode: 'profile' });
+    setCallLogs([]);
+    setCallLogsLoading(true);
+    try {
+      const { data } = await api.get(`/call-logs?customerId=${encodeURIComponent(customerId)}`);
+      if (customerProfileRequestRef.current.id === requestId) setCallLogs(data.callLogs || []);
+    } catch (error) {
+      if (customerProfileRequestRef.current.id === requestId) {
+        setCustomerProfileError(error.response?.data?.message || 'Could not load call history.');
+      }
+    } finally {
+      if (customerProfileRequestRef.current.id === requestId) setCallLogsLoading(false);
+    }
+  }
+
+  function clearNavigationProfile() {
+    customerProfileRequestRef.current = { id: customerProfileRequestRef.current.id + 1, customerId: null, promise: null };
+    setCustomerProfile(null);
+    setCustomerProfileLoading(false);
+    setCallLogs([]);
+    setCallLogsLoading(false);
+  }
+
   async function saveCustomerProfile(profileFields) {
     if (!customerProfile?.id) throw new Error('Customer profile is not loaded.');
     setCustomerProfileSaving(true);
@@ -1400,7 +1466,7 @@ function App() {
     }
   }
 
-  async function openCustomerProfile(customer) {
+  async function openCustomerProfile(customer, listRecord = null) {
     const hasCustomerId = Boolean(customer.customerId || (!Object.hasOwn(customer, 'customerId') && customer.id));
     const customerId = customer.customerId || (!Object.hasOwn(customer, 'customerId') ? customer.id : null);
     if (!hasCustomerId || !customerId) {
@@ -1412,8 +1478,56 @@ function App() {
     setMasterListError('');
     setCustomerProfileError('');
     setCustomerProfileVehicleId(customer.vehicleId || '');
-    navigate(`/customers/${encodeURIComponent(customerId)}`);
+    const filters = activeView === 'Master list'
+      ? {
+        search: masterListSearch,
+        creId: masterListCreFilter,
+        dueCategory: masterListDueFilter,
+        repairType: masterListRepairFilter,
+        ccmId: ['ADMIN', 'GM'].includes(currentRole) ? masterListTeam : '',
+      }
+      : {
+        search: dueSearch,
+        dueCategory: accordionDueCategoryFilter,
+        repairType: accordionRepairTypeFilter,
+        serviceListFilters,
+      };
+    const origin = activeView === 'Master list' && Object.values(masterDateFilters).some(Boolean)
+      ? null : customerListOrigin(activeView, listRecord, filters);
+    navigate(`/customers/${encodeURIComponent(customerId)}`, origin ? { state: { listOrigin: origin } } : undefined);
     await loadCustomerProfile(customerId);
+  }
+
+  async function moveCustomerNavigation(direction) {
+    if (!customerNavigation || customerNavigation.routeKey !== location.key
+      || customerNavigationBusyRef.current) return;
+    customerNavigationBusyRef.current = true;
+    const routeKey = location.key;
+    setCustomerNavigation((current) => ({ ...current, loading: true, error: '' }));
+    clearNavigationProfile();
+    try {
+      const { data } = await api.post(`/customer-navigation/${direction}`, { token: customerNavigation.token });
+      if (customerNavigationRouteRef.current !== routeKey) return;
+      if (typeof data.customer?.id !== 'string' || typeof data.hasPrevious !== 'boolean'
+        || typeof data.hasNext !== 'boolean') throw new Error('Invalid navigation response.');
+      pendingNavigationRef.current = { token: customerNavigation.token, data };
+      setCustomerProfileVehicleId(data.vehicleId || '');
+      showNavigationProfile(data.customer);
+      navigate(`/customers/${encodeURIComponent(data.customer.id)}`, {
+        state: { listOrigin: location.state.listOrigin, navigationToken: customerNavigation.token },
+      });
+    } catch (error) {
+      if (customerNavigationRouteRef.current === routeKey) {
+        clearNavigationProfile();
+        setCustomerNavigation((current) => current && (
+          [401, 403, 404, 409, 410].includes(error.response?.status)
+            ? { routeKey, loading: false, error: error.response?.data?.message || 'Customer navigation is unavailable.' }
+            : { ...current, loading: false, error: error.response?.data?.message || 'Could not navigate to this customer.' }
+        ));
+      }
+    } finally {
+      customerNavigationBusyRef.current = false;
+    }
   }
 
   function callFromFollowUp(followUp, vehicleId) {
@@ -1480,6 +1594,7 @@ function App() {
               creId: masterListCreFilter,
               dueCategory: masterListDueFilter,
               repairType: masterListRepairFilter,
+              ...masterDateFilters,
             }),
             api.get('/dashboard/summary'),
           ]);
@@ -1558,6 +1673,7 @@ function App() {
     if (append) followUpLoadMoreRef.current[requestKey] = true;
     const requestId = (followUpRequestRef.current[requestKey] || 0) + 1;
     followUpRequestRef.current[requestKey] = requestId;
+    const controller = beginRequest(followUpControllerRef.current, requestKey);
     if (append) setFollowUpsLoadingMore((current) => ({ ...current, [requestKey]: true }));
     else {
       setFollowUpsLoading(true);
@@ -1567,6 +1683,9 @@ function App() {
     try {
       const params = new URLSearchParams({ source, limit: '50', offset: String(offset) });
       if (search.trim()) params.set('search', search.trim());
+      for (const [key, value] of Object.entries(followUpDateFilters)) {
+        if (value) params.set(key, value);
+      }
       const sourceKind = source === 'FREE_SERVICE' ? 'free' : source === 'WARRANTY' ? 'warranty' : null;
       const supportedFilters = sourceKind === 'free'
         ? ['milestone', 'graceStatus', 'assigneeId']
@@ -1576,14 +1695,15 @@ function App() {
       for (const key of supportedFilters) {
         if (serviceListFilters[key]) params.set(key, serviceListFilters[key]);
       }
-      const requests = [api.get(`/follow-ups?${params}`)];
+      const requests = [api.get(`/follow-ups?${params}`, { signal: controller.signal })];
       if (!append) {
-        requests.push(api.get('/call-list?limit=50&offset=0'));
-        if (source === 'FREE_SERVICE') requests.push(api.get('/free-service?limit=50&offset=0'));
-        if (source === 'WARRANTY') requests.push(api.get('/warranty?limit=50&offset=0'));
+        requests.push(api.get('/call-list?limit=50&offset=0', { signal: controller.signal }));
+        if (source === 'FREE_SERVICE') requests.push(api.get('/free-service?limit=50&offset=0', { signal: controller.signal }));
+        if (source === 'WARRANTY') requests.push(api.get('/warranty?limit=50&offset=0', { signal: controller.signal }));
       }
       const [followUpResponse, recordsResponse, sourceListResponse] = await Promise.all(requests);
       if (requestId !== followUpRequestRef.current[requestKey]) return;
+      if (followUpResponse.headers['x-workshop-timezone']) setWorkshopTimeZone(followUpResponse.headers['x-workshop-timezone']);
       const next = followUpResponse.data.followUps || [];
       setFollowUpsSource(source);
       setFollowUps((current) => append
@@ -1600,7 +1720,7 @@ function App() {
       if (sourceListResponse) setFollowUpListRecords(sourceListResponse.data.records || []);
       else if (recordsResponse) setFollowUpListRecords(recordsResponse.data.records || []);
     } catch (error) {
-      if (requestId === followUpRequestRef.current[requestKey]) {
+      if (!isCanceled(error) && requestId === followUpRequestRef.current[requestKey]) {
         setFollowUpError(error.response?.data?.message || 'Could not load follow-ups. Sign in and try again.');
       }
     } finally {
@@ -1610,7 +1730,7 @@ function App() {
       }
       if (append) followUpLoadMoreRef.current[requestKey] = false;
     }
-  }, [followUpSearch, serviceListFilters]);
+  }, [followUpSearch, serviceListFilters, followUpDateFilters]);
 
   async function loadMoreFollowUps() {
     const key = followUpViews[activeView]?.source;
@@ -1626,6 +1746,11 @@ function App() {
     setFollowUpMenuOpen(true);
     setFollowUps([]);
     setFollowUpSearch('');
+    for (const key of Object.keys(followUpRequestRef.current)) {
+      followUpRequestRef.current[key] += 1;
+      followUpControllerRef.current[key]?.abort();
+    }
+    setFollowUpDateFilters({});
     setAccordionDueCategoryFilter('');
     setAccordionRepairTypeFilter('');
     setServiceListFilters(viewName === 'Follow-up Free Service' ? { graceStatus: 'active' } : {});
@@ -1633,6 +1758,19 @@ function App() {
     setCustomerPanel({ customerId: null, mode: 'options' });
     setCallError('');
     setCallMessage('');
+  }
+
+  function changeFollowUpDateFilter(key, value) {
+    const source = followUpViews[activeView]?.source;
+    if (source) {
+      followUpRequestRef.current[source] = (followUpRequestRef.current[source] || 0) + 1;
+      followUpControllerRef.current[source]?.abort();
+      setFollowUpAppliedFilters((current) => ({ ...current, [source]: '' }));
+      setFollowUpPageInfo((current) => ({ ...current, [source]: { total: 0, hasMore: false, offset: 0 } }));
+    }
+    setFollowUps([]);
+    setFollowUpsLoading(false);
+    setFollowUpDateFilters((current) => key ? { ...current, [key]: value } : {});
   }
 
   async function openDashboard() {
@@ -2519,6 +2657,7 @@ function App() {
       creId: masterListCreFilter,
       dueCategory: masterListDueFilter,
       repairType: masterListRepairFilter,
+      ...masterDateFilters,
       ccmId: ['ADMIN', 'GM'].includes(currentRole) ? masterListTeam : '',
     };
     if (JSON.stringify(filters) === masterListAppliedFiltersRef.current) return undefined;
@@ -2526,7 +2665,7 @@ function App() {
       refreshMasterList(filters);
     }, 300);
     return () => window.clearTimeout(timeout);
-  }, [activeView, currentRole, masterListSearch, masterListCreFilter, masterListDueFilter, masterListRepairFilter, masterListTeam, refreshMasterList]);
+  }, [activeView, currentRole, masterListSearch, masterListCreFilter, masterListDueFilter, masterListRepairFilter, masterListTeam, masterDateFilters, refreshMasterList]);
   useEffect(() => {
     if (!(activeView in dueViews)) return undefined;
     const signature = JSON.stringify({
@@ -2549,7 +2688,7 @@ function App() {
   }, [activeView, dueSearch, accordionDueCategoryFilter, accordionRepairTypeFilter, serviceListFilters, loadDueData, dueAppliedFilters]);
   useEffect(() => {
     if (!(activeView in followUpViews)) return undefined;
-    const signature = JSON.stringify({ viewName: activeView, search: followUpSearch, serviceListFilters });
+    const signature = JSON.stringify({ viewName: activeView, search: followUpSearch, serviceListFilters, followUpDateFilters });
     const source = followUpViews[activeView].source;
     if (signature === followUpAppliedFilters[source]) return undefined;
     const timeout = window.setTimeout(() => {
@@ -2557,7 +2696,7 @@ function App() {
       loadFollowUps(source, { search: followUpSearch });
     }, 300);
     return () => window.clearTimeout(timeout);
-  }, [activeView, followUpSearch, serviceListFilters, loadFollowUps, followUpAppliedFilters]);
+  }, [activeView, followUpSearch, serviceListFilters, followUpDateFilters, loadFollowUps, followUpAppliedFilters]);
   const masterRecords = calls;
   const wpCres = masterListCres.filter((cre) => !wpCcmId || cre.ccmId === wpCcmId);
   const wpMaxDaily = Math.max(1, ...(wpData?.daily || []).map((entry) => Math.max(entry.calls, entry.appointments)));
@@ -2715,7 +2854,6 @@ function App() {
     ? allocationRecords.filter((record) => [record.type, record.dueDate, record.name, record.mobile, record.model, record.vin, record.registrationNumber, record.status, record.assigneeName]
       .some((value) => String(value || '').toLowerCase().includes(allocationSearchTerm)))
     : allocationRecords;
-  const followUpSearchTerm = followUpSearch.trim().toLowerCase();
   const activeFollowUpSource = followUpViews[activeView]?.source;
   const followUpServiceKind = activeFollowUpSource === 'FREE_SERVICE' ? 'free' : activeFollowUpSource === 'WARRANTY' ? 'warranty' : null;
   const followUpTableRecords = followUpServiceKind ? followUps.map((followUp) => {
@@ -2762,27 +2900,8 @@ function App() {
       callSource: followUp.source,
     };
   }) : [];
-  const visibleFollowUpTableRecords = followUpTableRecords.filter((record) => matchesAccordionFilters(
-    record,
-    followUpSearchTerm,
-    followUpServiceKind ? `followup-${followUpServiceKind}` : null,
-  ));
-  const visibleFollowUps = followUps.filter((followUp) => {
-    const record = (followUp.vehicleId && followUpListRecords.find((entry) => entry.vehicleId === followUp.vehicleId))
-      || (followUp.vehicleId && calls.find((entry) => entry.vehicleId === followUp.vehicleId))
-      || followUpListRecords.find((entry) => entry.customerId === followUp.customer.id)
-      || calls.find((entry) => entry.customerId === followUp.customer.id);
-    return matchesAccordionFilters({
-      ...record,
-      name: followUp.customer.fullName || record?.name,
-      mobile: followUp.customer.mobileNumber || record?.mobile,
-      vin: followUp.vehicle?.vin || record?.vin,
-      model: followUp.vehicle?.model || record?.model,
-      registrationNumber: followUp.vehicle?.registrationNumber || record?.registrationNumber,
-      assigneeName: followUp.cre?.name || record?.assigneeName,
-      repairOrderNo: record?.repairOrderNo,
-    }, followUpSearchTerm);
-  });
+  const visibleFollowUpTableRecords = followUpTableRecords;
+  const visibleFollowUps = followUps;
   const weekDays = Array.from({ length: 7 }, (_, offset) => {
     const date = new Date();
     date.setDate(date.getDate() + offset);
@@ -2847,7 +2966,12 @@ function App() {
         filters={serviceListFilters}
         defaultFilters={defaultFilters}
         onFilterChange={(key, value) => setServiceListFilters((current) => ({ ...current, [key]: value }))}
-        onClear={() => setServiceListFilters(defaultFilters)}
+        onClear={() => {
+          setServiceListFilters(defaultFilters);
+          if (activeView in followUpViews) changeFollowUpDateFilter(null, '');
+        }}
+        dateFilters={activeView in followUpViews ? followUpDateFilters : null}
+        onDateFilterChange={changeFollowUpDateFilter}
         currentRole={currentRole}
         allocationCres={allocationCres}
       />
@@ -2860,6 +2984,7 @@ function App() {
         kind={kind}
         records={records}
         followUpQueue={followUpQueue}
+        workshopTimeZone={workshopTimeZone}
         emptyMessage={emptyMessage}
         loading={dueLoading}
         currentRole={currentRole}
@@ -2880,9 +3005,10 @@ function App() {
         currentRole={currentRole}
         currentUserId={currentUser?.id}
         activeView={activeView}
+        dateDisplayTimeZone={activeView === 'Master list' ? workshopTimeZone : undefined}
         allocationCres={allocationCres}
         savingId={masterListSavingId}
-        onOpenProfile={dueMode ? stableOpenDueProfile : stableOpenCustomerProfile}
+        onOpenProfile={dueMode ? stableOpenDueProfile : stableOpenListProfile}
         onStartCall={dueMode ? stableOpenDueCall : stableStartCallFromMasterRecord}
         onChangeAssignee={stableChangeMasterListAssignee}
       />
@@ -2965,6 +3091,62 @@ function App() {
   ]);
 
   useEffect(() => {
+    customerNavigationRouteRef.current = location.key;
+    if (!CUSTOMER_NAVIGATION_ENABLED || activeView !== 'CustomerProfile'
+      || !currentUserId || !location.state?.listOrigin
+      || !customerProfile?.id || customerProfile.id !== activeRoute.customerId) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    const routeKey = location.key;
+    const token = location.state.navigationToken;
+    const pending = pendingNavigationRef.current;
+    if (navigationType === 'PUSH' && pending && pending.token === token && pending.data.customer.id === activeRoute.customerId) {
+      pendingNavigationRef.current = null;
+      setCustomerNavigation({
+        routeKey, token, hasPrevious: pending.data.hasPrevious, hasNext: pending.data.hasNext,
+        loading: false, error: '',
+      });
+      return () => controller.abort();
+    }
+    async function prepareNavigation() {
+      setCustomerNavigation({ routeKey, loading: true, error: '' });
+      try {
+        const { data } = token
+          ? await api.post('/customer-navigation/validate', { token }, { signal: controller.signal })
+          : await api.post('/customer-navigation', {
+            origin: location.state.listOrigin, customerId: activeRoute.customerId,
+          }, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        if (typeof data.hasPrevious !== 'boolean' || typeof data.hasNext !== 'boolean'
+          || (token ? data.customer?.id !== activeRoute.customerId : typeof data.token !== 'string')) {
+          throw new Error('Invalid navigation response.');
+        }
+        if (!token) {
+          navigate(location.pathname, {
+            replace: true, state: { ...location.state, navigationToken: data.token },
+          });
+          return;
+        }
+        showNavigationProfile(data.customer);
+        setCustomerNavigation({ routeKey, token, hasPrevious: data.hasPrevious, hasNext: data.hasNext, loading: false, error: '' });
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          if (token || [401, 403, 404, 409, 410].includes(error.response?.status)) {
+            clearNavigationProfile();
+          }
+          setCustomerNavigation({
+            routeKey, loading: false,
+            error: error.response?.data?.message || 'Customer navigation is unavailable.',
+          });
+        }
+      }
+    }
+    prepareNavigation();
+    return () => controller.abort();
+  }, [activeView, activeRoute.customerId, authChecked, currentUserId, customerProfile?.id, location.key, location.pathname, location.state, navigate, navigationType]);
+
+  useEffect(() => {
     if (customerPanel.mode !== 'call') return undefined;
     customerCallModalRef.current?.focus();
     function handleCallModalKeyDown(event) {
@@ -2980,7 +3162,7 @@ function App() {
   const stableOpenDueProfile = useStableCallback((record) => openDueCustomer(record, 'profile'));
   const stableOpenDueCall = useStableCallback((record) => openDueCustomer(record, 'call'));
   const stableChangeFollowUpStatus = useStableCallback(changeFollowUpStatus);
-  const stableOpenCustomerProfile = useStableCallback(openCustomerProfile);
+  const stableOpenListProfile = useStableCallback((record) => openCustomerProfile(record, record));
   const stableStartCallFromMasterRecord = useStableCallback(startCallFromMasterRecord);
   const stableChangeMasterListAssignee = useStableCallback(changeMasterListAssignee);
 
@@ -3298,6 +3480,19 @@ function App() {
           </Suspense>
         ) : activeView === 'CustomerProfile' ? (
           <section className="customer-workspace">
+            {customerNavigation?.routeKey === location.key && customerNavigation.error
+              && <p className="form-alert error" role="alert">{customerNavigation.error}</p>}
+            {customerNavigation?.routeKey === location.key && customerNavigation.loading && !customerNavigation.token
+              && <p role="status">Loading customer navigation…</p>}
+            {customerNavigation?.routeKey === location.key && customerNavigation.token && (
+              <nav aria-label="Customer list navigation">
+                <button type="button" className="outline-btn" disabled={customerNavigation.loading || !customerNavigation.hasPrevious}
+                  onClick={() => moveCustomerNavigation('previous')}>Previous</button>
+                <button type="button" className="outline-btn" disabled={customerNavigation.loading || !customerNavigation.hasNext}
+                  onClick={() => moveCustomerNavigation('next')}>Next</button>
+                {customerNavigation.loading && <span role="status">Loading customer…</span>}
+              </nav>
+            )}
             {customerProfileLoading && <p className="performance-note" role="status">Loading customer profile…</p>}
             {customerProfileError && <p className="form-alert error" role="alert">{customerProfileError}</p>}
             {!customerProfileLoading && !customerProfileError && !customerProfile && (
@@ -3531,6 +3726,8 @@ function App() {
               masterListRepairFilter={masterListRepairFilter}
               masterListSearch={masterListSearch}
               masterListTeam={masterListTeam}
+              masterDateFilters={masterDateFilters}
+              changeMasterDateFilter={changeMasterDateFilter}
               masterRecords={masterRecords}
               renderCustomerActionPanel={renderCustomerActionPanel}
               renderMasterCallTable={renderMasterCallTable}
@@ -3578,6 +3775,7 @@ function App() {
               followUpPageInfo={followUpPageInfo}
               followUpSearch={followUpSearch}
               followUpServiceKind={followUpServiceKind}
+              workshopTimeZone={workshopTimeZone}
               followUps={followUps}
               followUpsLoading={followUpsLoading}
               followUpsLoadingMore={followUpsLoadingMore}

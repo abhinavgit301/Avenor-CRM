@@ -1,0 +1,138 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { createServer } from 'vite';
+import react from '@vitejs/plugin-react';
+
+const browserPath = process.env.DATE_FILTER_BROWSER_EXECUTABLE;
+
+test('date filters operate across the four list UIs', { skip: !browserPath, timeout: 60000 }, async (t) => {
+  const require = createRequire(new URL('../../server/package.json', import.meta.url));
+  const { chromium } = require('playwright-core');
+  const vite = await createServer({
+    root: fileURLToPath(new URL('..', import.meta.url)), configFile: false, plugins: [react()],
+    define: { 'import.meta.env.VITE_API_BASE_URL': JSON.stringify('http://date-filter-test.invalid/api/v1') },
+    server: { host: '127.0.0.1', port: 0 },
+  });
+  await vite.listen();
+  const origin = `http://127.0.0.1:${vite.httpServer.address().port}`;
+  const browser = await chromium.launch({ executablePath: browserPath, headless: true });
+  const context = await browser.newContext({ timezoneId: 'America/Los_Angeles', serviceWorkers: 'block' });
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  page.on('pageerror', (error) => console.error('Browser error:', error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error') console.error('Browser console:', message.text());
+  });
+  const requests = [];
+  let releaseSlow;
+  let finishSlow;
+  const slowRequest = new Promise((resolve) => { releaseSlow = resolve; });
+  const slowFinished = new Promise((resolve) => { finishSlow = resolve; });
+  const user = { id: 'cre', role: 'CRE', ccmId: 'team', freeServiceEnabled: true, warrantyEnabled: true };
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (!url.pathname.startsWith('/api/v1/')) {
+      if (url.origin === origin) return route.continue();
+      return route.abort();
+    }
+    const headers = {
+      'access-control-allow-origin': origin,
+      'access-control-allow-credentials': 'true',
+      'access-control-expose-headers': 'X-Workshop-Timezone',
+      'x-workshop-timezone': 'Asia/Kolkata',
+      'content-type': 'application/json',
+    };
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+    const path = url.pathname.replace('/api/v1', '');
+    requests.push({ path, params: Object.fromEntries(url.searchParams) });
+    let body;
+    if (path === '/auth/me') body = { user };
+    else if (path === '/dashboard/summary') body = {};
+    else if (path === '/call-list') {
+      const month = url.searchParams.get('dateMonth');
+      if (month === '1') await slowRequest;
+      const impossible = month === '4' && url.searchParams.get('dateDay') === '31';
+      body = {
+        records: impossible ? [] : [{
+          id: 'master', customerId: 'customer', vehicleId: 'vehicle', name: month ? `Month ${month}` : 'Master',
+          vin: 'VIN', ccmId: 'team', dueDate: '2024-11-14T18:30:00Z',
+        }],
+        total: impossible ? 0 : 1, offset: Number(url.searchParams.get('offset') || 0), hasMore: !month,
+      };
+    } else if (path === '/follow-ups') {
+      const source = url.searchParams.get('source');
+      const offset = Number(url.searchParams.get('offset') || 0);
+      body = {
+        followUps: [{
+          id: `follow-${source}-${offset}`, customer: { id: 'customer', fullName: 'Follow customer', mobileNumber: '0' },
+          vehicle: { id: 'vehicle', vin: 'VIN' }, vehicleId: 'vehicle',
+          source, followUpAt: '2024-11-14T18:30:00Z',
+        }],
+        total: 2, offset, hasMore: offset === 0,
+      };
+    } else body = { records: [], cres: [], ccms: [] };
+    try { await route.fulfill({ status: 200, headers, body: JSON.stringify(body) }); } catch { /* canceled request */ }
+    if (path === '/call-list' && url.searchParams.get('dateMonth') === '1') finishSlow();
+  });
+  try {
+    await t.test('Master selectors reset pagination, debounce and ignore stale responses', async () => {
+      await page.goto(`${origin}/master-call-list`);
+      const filters = page.locator('[aria-label="Master Call List filters"]');
+      await filters.getByLabel('Month', { exact: true }).waitFor();
+      await page.getByText('15 Nov 2024', { exact: true }).first().waitFor();
+      const dayResponse = page.waitForResponse((response) => response.url().includes('dateDay=15') && response.url().includes('/call-list'));
+      await filters.getByLabel('Date', { exact: true }).selectOption('15');
+      await dayResponse;
+      assert.ok(requests.some((entry) => entry.path === '/call-list' && entry.params.dateDay === '15' && entry.params.offset === '0'));
+      const firstRequest = page.waitForRequest((request) => request.url().includes('/call-list') && request.url().includes('dateMonth=1'));
+      await filters.getByLabel('Month', { exact: true }).selectOption('1');
+      await firstRequest;
+      await filters.getByLabel('Month', { exact: true }).selectOption('2');
+      await page.getByText('Month 2', { exact: true }).waitFor();
+      releaseSlow();
+      await slowFinished;
+      assert.equal(await page.getByText('Month 1', { exact: true }).count(), 0);
+      await filters.getByLabel('Year', { exact: true }).selectOption('specific');
+      const yearResponse = page.waitForResponse((response) => response.url().includes('dateYear=2020') && response.url().includes('/call-list'));
+      await filters.getByLabel('Specific year').fill('2020');
+      await yearResponse;
+      await filters.getByLabel('Month', { exact: true }).selectOption('4');
+      await filters.getByLabel('Date', { exact: true }).selectOption('31');
+      await filters.getByText('The selected calendar date does not exist.').waitFor();
+      await filters.getByRole('button', { name: 'Clear filters' }).click();
+      assert.equal(await filters.getByLabel('Month', { exact: true }).inputValue(), '');
+      assert.equal(await filters.getByLabel('Date', { exact: true }).inputValue(), '');
+    });
+    for (const [path, source] of [
+      ['/follow-ups/service', 'SERVICE'],
+      ['/follow-ups/free-service', 'FREE_SERVICE'],
+      ['/follow-ups/warranty', 'WARRANTY'],
+    ]) {
+      await t.test(`${source} Call On uses workshop time and independent selectors`, async () => {
+        await page.goto(`${origin}${path}`);
+        const filters = page.locator('[aria-label="Follow-up filters"]');
+        await filters.getByLabel('Date', { exact: true }).waitFor();
+        await page.getByRole('columnheader', { name: 'Call On', exact: true }).waitFor();
+        await page.getByText(/15 Nov 2024/).first().waitFor();
+        const response = page.waitForResponse((result) => result.url().includes(`/follow-ups?`) && result.url().includes(`source=${source}`) && result.url().includes('dateDay=15'));
+        await filters.getByLabel('Date', { exact: true }).selectOption('15');
+        await response;
+        assert.ok(requests.some((entry) => entry.path === '/follow-ups' && entry.params.source === source && entry.params.dateDay === '15' && entry.params.offset === '0'));
+        const nextPage = page.waitForResponse((result) => result.url().includes('/follow-ups?') && result.url().includes('offset=50') && result.url().includes('dateDay=15'));
+        await page.getByRole('button', { name: 'Load 50 More' }).click();
+        await nextPage;
+        assert.ok(requests.some((entry) => entry.path === '/follow-ups' && entry.params.source === source && entry.params.dateDay === '15' && entry.params.offset === '50'));
+        await filters.getByRole('button', { name: 'Clear filters' }).click();
+        assert.equal(await filters.getByLabel('Date', { exact: true }).inputValue(), '');
+      });
+    }
+  } finally {
+    releaseSlow();
+    await context.close();
+    await browser.close();
+    await vite.close();
+  }
+});

@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { prisma } from '../config/prisma.js';
 import { loadAuthUser } from '../utils/authUserCache.js';
+import { isAuthSessionActive, requestAuthToken } from '../utils/authSessions.js';
 import { getJwtSecret } from './securityMiddleware.js';
 
 function normalizeRole(role) {
@@ -16,17 +17,28 @@ function normalizeRole(role) {
 }
 
 export async function authMiddleware(req, res, next) {
-  const authorization = req.headers.authorization || '';
-  const cookieToken = req.cookies?.token;
-  const token = cookieToken || authorization.replace('Bearer ', '');
+  const token = requestAuthToken(req);
 
   if (!token) {
     return res.status(401).json({ message: 'Authentication required.' });
   }
 
   const secret = getJwtSecret();
+  let decoded;
   try {
-    const decoded = jwt.verify(token, secret);
+    decoded = jwt.verify(token, secret);
+  } catch (_error) {
+    return res.status(401).json({ message: 'Token is invalid or expired.' });
+  }
+  try {
+    if (!await isAuthSessionActive(decoded)) {
+      return res.status(401).json({ message: 'Session is invalid or expired.' });
+    }
+  } catch (error) {
+    console.error(`Authentication session verification failed: ${error.name}.`);
+    return res.status(503).json({ message: 'Session verification is unavailable.' });
+  }
+  try {
     const user = await loadAuthUser(decoded.sub, () => prisma.user.findUnique({
       where: { id: decoded.sub },
     }));
@@ -43,6 +55,7 @@ export async function authMiddleware(req, res, next) {
       ...user,
       role: normalizeRole(user.role),
     };
+    req.authClaims = { sub: decoded.sub, jti: decoded.jti, exp: decoded.exp };
 
     return next();
   } catch (_error) {

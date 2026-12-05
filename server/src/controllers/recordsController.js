@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../config/prisma.js';
+import { hasDateComponents } from '../utils/dateComponents.js';
 import { appointmentVisibilityWhere } from '../utils/appointmentAccess.js';
 import { evaluateRepairOrderRow } from '../utils/businessRules.js';
 import { creCustomerWhere, creVehicleWhere, workshopVisitVisibilityWhere } from '../utils/creAccess.js';
@@ -20,7 +21,7 @@ import { getCreCallCountsForScope } from '../utils/creCallAggregateReaders.js';
 import { excludeIneligibleFreeServiceFollowUps, findMissedWarrantyCases } from '../utils/serviceLists.js';
 import { lockCcmAllocationTeam } from '../utils/customerAllocation.js';
 import { recordCreAssignmentEvent, validateAssignmentReason } from '../utils/creAssignmentHistory.js';
-import { addCanonicalMasterCallListEntry, buildAllocationQueueRecords, findCanonicalMasterCallListEntry } from '../utils/masterCallList.js';
+import { addCanonicalMasterCallListEntry, buildAllocationQueueRecords, findCanonicalMasterCallListEntry, lockMasterCallListsByVin } from '../utils/masterCallList.js';
 import { allowedServiceSources, canAccessServiceSource } from '../utils/creServicePermissions.js';
 import { classifyMasterRepairType } from '../utils/repairTypes.js';
 import { filterMasterCallListRecords, validateMasterCallListFilters } from '../utils/masterCallListFilters.js';
@@ -29,6 +30,8 @@ import { compareByDueDateThenId, compareByServiceStatusThenDueDate, decodeDueCur
 import { buildRepairOrderKey, normalizeRepairOrderNo } from '../utils/repairOrderIdentity.js';
 import { latestWorkshopVisitOrderBy } from '../utils/workshopVisitOrdering.js';
 import { addOriginatingDealerCodes, getOriginatingDealerCodeMap } from '../utils/serviceHistoryDealerCodes.js';
+import { lockNavigationRows } from '../utils/navigationRowLocks.js';
+import { conflictSqlstate } from '../utils/transactionConflictRetry.js';
 import { findOrCreatePhysicalVehicle } from '../utils/physicalVehicle.js';
 import { lockPhysicalVehicles, reconcilePhysicalVehicleMilestones } from '../utils/physicalVehicleMilestones.js';
 import { cachedCallList, cacheScopeCcm, scopeCacheInvalidation, withCachedResponse } from '../utils/callListCache.js';
@@ -1164,6 +1167,37 @@ export async function loadCallListRecords(
 }
 
 export async function getCallList(req, res) {
+  return readCallList(req, res, false);
+}
+
+export async function getNavigationMasterList(req, res) {
+  return withNavigationListSnapshot((transaction) => readCallList(req, res, true, transaction), res);
+}
+
+export async function withNavigationListSnapshot(read, res, { rethrowConflicts = false } = {}) {
+  try {
+    return await prisma.$transaction(async (transaction) => {
+      await transaction.$executeRaw`SET TRANSACTION READ ONLY`;
+      await transaction.$executeRaw`SET LOCAL statement_timeout = '60s'`;
+      await transaction.$executeRaw`SET LOCAL idle_in_transaction_session_timeout = '60s'`;
+      return read(transaction);
+    }, {
+      isolationLevel: 'RepeatableRead',
+      timeout: DUE_CONSISTENT_READ_TIMEOUT_MS,
+      maxWait: DUE_CONSISTENT_READ_MAX_WAIT_MS,
+    });
+  } catch (error) {
+    if (rethrowConflicts && conflictSqlstate(error)) throw error;
+    if (isDueReadTimeout(error) || error?.code === 'P2034'
+      || (error?.code === 'P2028' && /expired|timeout/i.test(String(error.message)))
+      || /lock timeout/i.test(String(error?.message || ''))) {
+      return res.status(503).json({ message: 'Customer navigation list temporarily unavailable. Please retry.' });
+    }
+    throw error;
+  }
+}
+
+async function readCallList(req, res, navigation, db = prisma) {
   if (normalizeRole(req.user?.role) === 'FREE_SERVICE_CRE') {
     return res.status(403).json({ message: 'Free-Service CRE accounts cannot access the Master Call List.' });
   }
@@ -1171,20 +1205,23 @@ export async function getCallList(req, res) {
   if (validated.error) return res.status(400).json({ message: validated.error });
   const paginationResult = parsePagination(req.query);
   if (paginationResult.error) return res.status(400).json({ message: paginationResult.error });
+  if (navigation) Object.assign(paginationResult, { limit: 100001, offset: 0, hasPagination: true });
+  const loadPage = (key, loader, meta) => navigation ? loader() : cachedCallList(key, loader, meta);
   const role = normalizeRole(req.user?.role);
   const lifecycleDueFilter = ['6m', '1y', 'allDue', 'pastDue'].includes(validated.filters.dueCategory);
-  if (isMasterCallListSqlEnabled() && !lifecycleDueFilter) {
+  if (isMasterCallListSqlEnabled() && !lifecycleDueFilter && !hasDateComponents(validated.filters)) {
     const requestedCcmId = ['ADMIN', 'GM'].includes(role) ? String(req.query.ccmId || '').trim() : '';
     const cacheKey = `${req.user?.id}|${role}|${req.user?.ccmId || ''}|${JSON.stringify(req.query)}`;
     let sqlResult;
     try {
-      sqlResult = await cachedCallList(cacheKey, async () => {
+      sqlResult = await loadPage(cacheKey, async () => {
         const page = await loadCallListPageTwoPhase({
           user: req.user,
           requestedCcmId,
           filters: validated.filters,
           pagination: paginationResult,
-          runPage: (params) => runMasterCallListPagePrisma(prisma, params),
+          db,
+          runPage: (params) => runMasterCallListPagePrisma(db, params),
         });
         // Not cached: a forbidden team request must be re-evaluated against the current GM team list.
         if (page.error) throw Object.assign(new Error(page.error), { forbidden: true });
@@ -1199,15 +1236,17 @@ export async function getCallList(req, res) {
   const scope = await resolveMasterCallListVisibility(
     req.user,
     ['ADMIN', 'GM'].includes(role) ? String(req.query.ccmId || '').trim() : '',
+    db,
   );
   if (scope.error) return res.status(403).json({ message: scope.error });
   const cacheKey = `${req.user?.id}|${role}|${req.user?.ccmId || ''}|${JSON.stringify(req.query)}`;
-  const response = await cachedCallList(cacheKey, () => loadCallListPageResponse({
+  const response = await loadPage(cacheKey, () => loadCallListPageResponse({
     user: req.user,
     scope,
     pagination: paginationResult,
     filters: validated.filters,
     narrowDueCandidates: lifecycleDueFilter && isMasterCallListDueCandidateEnabled(),
+    db,
   }), { kind: 'master', ccmId: cacheScopeCcm(req.user) });
   return res.json(response);
 }
@@ -1222,6 +1261,7 @@ export async function loadCallListPageTwoPhase({
   now = new Date(),
   today = now,
   options = {},
+  db = prisma,
   runPage,
 }) {
   const role = normalizeRole(user?.role);
@@ -1235,7 +1275,7 @@ export async function loadCallListPageTwoPhase({
   if (role === 'CCM' && page.ids.length) {
     const ccmId = user?.ccmId || 'no-access';
     const selectedMasters = masterIds.length
-      ? await prisma.masterCallList.findMany({
+      ? await db.masterCallList.findMany({
         where: { ccmId, id: { in: masterIds } },
         select: { vin: true },
       })
@@ -1249,7 +1289,7 @@ export async function loadCallListPageTwoPhase({
       ...(vins.length ? [{ vehicle: { is: { vin: { in: vins } } } }] : []),
       ...(selectedAllocationIds.length ? [{ id: { in: selectedAllocationIds } }] : []),
     ];
-    const unassignedAllocations = queueScope.length ? await prisma.allocation.findMany({
+    const unassignedAllocations = queueScope.length ? await db.allocation.findMany({
       where: { ccmId, status: 'assigned', creId: null, OR: queueScope },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: {
@@ -1274,6 +1314,7 @@ export async function loadCallListPageTwoPhase({
         page: { limit: Number.MAX_SAFE_INTEGER, offset: 0 },
         filters: { creId: '', dueCategory: '', repairType: '', search: '' },
         allocationQueueRecords,
+        db,
       },
     );
     for (const record of detail.records) byId.set(record.id, record);
@@ -1299,13 +1340,13 @@ export async function loadCallListPageTwoPhase({
   };
 }
 
-async function loadCallListPageResponse({ user, scope, pagination, filters, narrowDueCandidates = false }) {
+async function loadCallListPageResponse({ user, scope, pagination, filters, narrowDueCandidates = false, db = prisma }) {
   const startedAt = Date.now();
   const memoryTracker = createCallListMemoryTracker();
   let allocationQueueRecords = [];
   if (normalizeRole(user?.role) === 'CCM') {
     const ccmId = user?.ccmId || 'no-access';
-    const unassignedAllocations = await prisma.allocation.findMany({
+    const unassignedAllocations = await db.allocation.findMany({
       where: { ccmId, status: 'assigned', creId: null },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: {
@@ -1327,7 +1368,7 @@ async function loadCallListPageResponse({ user, scope, pagination, filters, narr
   }
   const now = new Date();
   const response = narrowDueCandidates
-    ? await loadMasterDueCandidatePage({ where: scope.where, now, user, pagination, filters, allocationQueueRecords })
+    ? await loadMasterDueCandidatePage({ where: scope.where, now, user, pagination, filters, allocationQueueRecords, db })
     : await loadCallListRecords(
       scope.where,
       now,
@@ -1337,6 +1378,7 @@ async function loadCallListPageResponse({ user, scope, pagination, filters, narr
         page: pagination,
         filters,
         allocationQueueRecords,
+        db,
       },
     );
   if (!narrowDueCandidates) {
@@ -1385,13 +1427,13 @@ export function masterDueCandidateWhere(category, now) {
 }
 
 export async function loadMasterDueCandidatePage({
-  where, now, user, pagination, filters, allocationQueueRecords = [],
+  where, now, user, pagination, filters, allocationQueueRecords = [], db = prisma,
 }) {
   const startedAt = Date.now();
   const vins = new Set();
   let afterId = null;
   while (true) {
-    const rows = await prisma.masterCallList.findMany({
+    const rows = await db.masterCallList.findMany({
       where: {
         AND: [where, masterDueCandidateWhere(filters.dueCategory, now), ...(afterId ? [{ id: { gt: afterId } }] : [])],
       },
@@ -1415,6 +1457,7 @@ export async function loadMasterDueCandidatePage({
         filters,
         allocationQueueRecords,
         selectionOnly: true,
+        db,
       },
     );
     for (const { id, createdAt } of page.records) matching.push({ id, createdAt });
@@ -1433,6 +1476,7 @@ export async function loadMasterDueCandidatePage({
         page: { limit: Number.MAX_SAFE_INTEGER, offset: 0 },
         filters: { creId: '', dueCategory: '', repairType: '', search: '' },
         allocationQueueRecords,
+        db,
       },
     )
     : { records: [] };
@@ -1601,9 +1645,17 @@ const cachedDueCallList = withCachedResponse('due', loadDueCallListResponse, {
 });
 
 export async function getDueCallList(req, res) {
+  return readDueCallList(req, res, false);
+}
+
+export async function getNavigationDueCallList(req, res) {
+  return readDueCallList(req, res, true);
+}
+
+async function readDueCallList(req, res, navigation) {
   const trace = createTimingTrace('due_call_list', process.env.DUE_CALL_LIST_TIMING_LOG);
   req[DUE_AS_OF] = new Date(Date.now());
-  req[DUE_BYPASS_CACHE] = process.env.DUE_CALL_LIST_CACHE_BYPASS === 'true'
+  req[DUE_BYPASS_CACHE] = navigation || process.env.DUE_CALL_LIST_CACHE_BYPASS === 'true'
     || isDueConsistentReadsEnabled();
   if (trace) req[DUE_TRACE] = trace;
   try {
@@ -1904,6 +1956,7 @@ export async function createManualCallListEntry(req, res) {
       await lockCcmAllocationTeam(transaction, ccmId);
       const physicalVehicle = await findOrCreatePhysicalVehicle(transaction, vin);
       await lockPhysicalVehicles(transaction, [physicalVehicle.id]);
+      await lockMasterCallListsByVin(transaction, ccmId, vin);
       let vehicle = await transaction.vehicle.findFirst({ where: { vin, ccmId }, include: { customer: true } });
       let customer = vehicle?.customer;
 
@@ -2061,22 +2114,26 @@ function customerReadScope(user) {
   return { role, where, allocationWhere };
 }
 
-function createCustomerBatchLoader(user) {
+function createCustomerBatchLoader(user, database = prisma, bounds = null) {
   const { role, where, allocationWhere } = customerReadScope(user);
-  const loadCustomerBatch = (ids) => prisma.customer.findMany({
+  const vehicleWhere = role === 'CCM'
+    ? { ccmId: user?.ccmId || 'no-access' }
+    : role === 'CRE' ? creVehicleWhere(user) : {};
+  const visitWhere = workshopVisitVisibilityWhere(user);
+  const loadCustomerBatch = (ids) => database.customer.findMany({
     where: { AND: [where, { id: { in: ids } }] },
     include: {
       vehicles: {
-        ...(role === 'CCM'
-          ? { where: { ccmId: user?.ccmId || 'no-access' } }
-          : role === 'CRE'
-            ? { where: creVehicleWhere(user) }
-            : {}),
+        where: bounds
+          ? { AND: [vehicleWhere, { id: { in: bounds.vehicleIds } }] }
+          : vehicleWhere,
         include: {
           physicalVehicle: {
             include: {
               workshopVisits: {
-                where: workshopVisitVisibilityWhere(user),
+                where: bounds
+                  ? { AND: [visitWhere, { id: { in: bounds.visitIds } }] }
+                  : visitWhere,
                 orderBy: latestWorkshopVisitOrderBy,
                 select: {
                   id: true,
@@ -2094,7 +2151,9 @@ function createCustomerBatchLoader(user) {
             },
           },
           allocations: {
-            where: allocationWhere,
+            where: bounds
+              ? { AND: [allocationWhere, { id: { in: bounds.allocationIds } }] }
+              : allocationWhere,
             include: {
               cre: { select: { id: true, name: true, username: true } },
             },
@@ -2102,7 +2161,9 @@ function createCustomerBatchLoader(user) {
         },
       },
       visits: {
-        where: workshopVisitVisibilityWhere(user),
+        where: bounds
+          ? { AND: [visitWhere, { id: { in: bounds.visitIds } }] }
+          : visitWhere,
         orderBy: latestWorkshopVisitOrderBy,
         select: {
           id: true,
@@ -2147,7 +2208,7 @@ function slimVisit(visit) {
 
 // `detail` keeps the full repair-order history (importedDetails, dealer codes) for one customer;
 // the list form drops it so large customer lists stay small in memory and on the wire.
-async function serializeCustomerBatch(rows, { detail }) {
+async function serializeCustomerBatch(rows, { detail, database = prisma, dealerUserIds = null }) {
   const now = new Date();
   const historyVisits = detail
     ? rows.flatMap((customer) => [
@@ -2155,7 +2216,7 @@ async function serializeCustomerBatch(rows, { detail }) {
       ...(customer.vehicles || []).flatMap((vehicle) => vehicle.physicalVehicle?.workshopVisits || []),
     ])
     : [];
-  const visitsWithDealerCodes = await addOriginatingDealerCodes(historyVisits);
+  const visitsWithDealerCodes = await addOriginatingDealerCodes(historyVisits, database, dealerUserIds);
   const dealerCodeByVisitId = new Map(visitsWithDealerCodes.map((visit) => [visit.id, visit]));
 
   return rows.map((customer) => {
@@ -2204,6 +2265,167 @@ async function serializeCustomerBatch(rows, { detail }) {
         visits: detail ? visits : visits.map(slimVisit),
       };
   });
+}
+
+function navigationProfileShape(customer) {
+  const sorted = (values) => [...values].sort();
+  return JSON.stringify({
+    id: customer.id,
+    visits: sorted((customer.visits || []).map(({ id }) => id)),
+    vehicles: (customer.vehicles || []).map((vehicle) => ({
+      id: vehicle.id,
+      physicalVehicleId: vehicle.physicalVehicleId,
+      allocations: (vehicle.allocations || []).map(({ id, creId, cre }) => ({
+        id, creId, personnelId: cre?.id || null,
+      })).sort((left, right) => left.id.localeCompare(right.id)),
+      visits: sorted((vehicle.physicalVehicle?.workshopVisits || []).map(({ id }) => id)),
+    })).sort((left, right) => left.id.localeCompare(right.id)),
+  });
+}
+
+export async function discoverNavigationCustomerProfile(database, user, entry) {
+  const [discovered] = await createCustomerBatchLoader(user, database)([entry.customerId]);
+  if (!discovered || (entry.vehicleId
+    && !discovered.vehicles.some(({ id }) => id === entry.vehicleId))) return null;
+
+  const visits = [
+    ...(discovered.visits || []),
+    ...discovered.vehicles.flatMap((vehicle) => vehicle.physicalVehicle?.workshopVisits || []),
+  ];
+  const bounds = {
+    vehicleIds: discovered.vehicles.map(({ id }) => id),
+    allocationIds: discovered.vehicles.flatMap((vehicle) => vehicle.allocations.map(({ id }) => id)),
+    visitIds: [...new Set(visits.map(({ id }) => id))],
+  };
+  const visitLinks = await database.workshopVisit.findMany({
+    where: { id: { in: bounds.visitIds } },
+    select: { id: true, customerId: true, vehicleId: true, physicalVehicleId: true },
+  });
+  if (visitLinks.length !== bounds.visitIds.length) return null;
+  const physicalIds = [...new Set([
+    ...discovered.vehicles.map(({ physicalVehicleId }) => physicalVehicleId),
+    ...visitLinks.map(({ physicalVehicleId }) => physicalVehicleId),
+  ])];
+  const role = normalizeRole(user.role);
+  const ccmId = user.ccmId || 'no-access';
+  const linkedVehicles = await database.vehicle.findMany({
+    where: {
+      OR: [
+        { id: { in: bounds.vehicleIds } },
+        { physicalVehicleId: { in: physicalIds }, ccmId },
+      ],
+    },
+    select: {
+      id: true, customerId: true, ccmId: true, physicalVehicleId: true,
+      allocations: {
+        where: { ccmId, creId: user.id, status: 'assigned' },
+        select: { id: true },
+      },
+      masterCallListEntries: {
+        where: { ccmId, ownerUserId: user.id },
+        select: { id: true },
+      },
+    },
+  });
+  const witnessAllocationIds = linkedVehicles.flatMap(({ allocations }) => allocations.map(({ id }) => id));
+  const witnessMasterIds = linkedVehicles.flatMap(({ masterCallListEntries }) => masterCallListEntries.map(({ id }) => id));
+  const dealerUsers = await database.user.findMany({
+    where: { role: 'CCM', ccmId: { in: [...new Set(visits.map(({ ccmId: id }) => id).filter(Boolean))] } },
+    select: { id: true },
+  });
+  const dealerUserIds = dealerUsers.map(({ id }) => id);
+  const personnelIds = discovered.vehicles.flatMap((vehicle) =>
+    vehicle.allocations.map(({ creId }) => creId).filter(Boolean));
+
+  return {
+    entry,
+    discovered,
+    bounds,
+    visitLinks,
+    physicalIds,
+    linkedVehicles,
+    witnessAllocationIds,
+    witnessMasterIds,
+    dealerUserIds,
+    personnelIds,
+  };
+}
+
+export async function revalidateNavigationCustomerProfile(database, user, plan) {
+  if (!plan) return null;
+  const {
+    entry,
+    discovered,
+    bounds,
+    visitLinks,
+    linkedVehicles,
+    witnessAllocationIds,
+    witnessMasterIds,
+    dealerUserIds,
+  } = plan;
+  const role = normalizeRole(user.role);
+  const ccmId = user.ccmId || 'no-access';
+
+  const currentVehicles = await database.vehicle.findMany({
+    where: { id: { in: linkedVehicles.map(({ id }) => id) } },
+    select: {
+      id: true, customerId: true, ccmId: true, physicalVehicleId: true,
+      allocations: {
+        where: { id: { in: witnessAllocationIds }, ccmId, creId: user.id, status: 'assigned' },
+        select: { id: true },
+      },
+      masterCallListEntries: {
+        where: { id: { in: witnessMasterIds }, ccmId, ownerUserId: user.id },
+        select: { id: true },
+      },
+    },
+  });
+  const currentVisitLinks = await database.workshopVisit.findMany({
+    where: { id: { in: bounds.visitIds } },
+    select: { id: true, customerId: true, vehicleId: true, physicalVehicleId: true },
+  });
+  const linksById = new Map(currentVisitLinks.map((visit) => [visit.id, visit]));
+  if (visitLinks.some((visit) => {
+    const current = linksById.get(visit.id);
+    return !current || current.customerId !== visit.customerId
+      || current.vehicleId !== visit.vehicleId || current.physicalVehicleId !== visit.physicalVehicleId;
+  })) return null;
+
+  const [customer] = await createCustomerBatchLoader(user, database, bounds)([entry.customerId]);
+  if (!customer || navigationProfileShape(customer) !== navigationProfileShape(discovered)) return null;
+  const hasCreWitness = (vehicle) => Boolean(vehicle.allocations.length || vehicle.masterCallListEntries.length);
+  const customerVehicles = currentVehicles.filter((vehicle) => vehicle.customerId === customer.id);
+  if (role === 'CCM' && customer.ccmId !== ccmId && !customerVehicles.some((vehicle) => vehicle.ccmId === ccmId)) return null;
+  if (role === 'CRE' && !customerVehicles.some((vehicle) => vehicle.ccmId === ccmId && hasCreWitness(vehicle))) return null;
+  const vehicleById = new Map(currentVehicles.map((vehicle) => [vehicle.id, vehicle]));
+  for (const vehicle of customer.vehicles) {
+    const witness = vehicleById.get(vehicle.id);
+    if (!witness || witness.customerId !== customer.id
+      || witness.physicalVehicleId !== vehicle.physicalVehicleId
+      || (role === 'CCM' && witness.ccmId !== ccmId)
+      || (role === 'CRE' && !hasCreWitness(witness))) return null;
+  }
+  if (role === 'CCM' || role === 'CRE') {
+    for (const visit of currentVisitLinks) {
+      if (!currentVehicles.some((vehicle) => vehicle.physicalVehicleId === visit.physicalVehicleId
+        && vehicle.ccmId === ccmId && (role === 'CCM' || hasCreWitness(vehicle)))) return null;
+    }
+  }
+  const [profile] = await serializeCustomerBatch([customer], { detail: true, database, dealerUserIds });
+  return profile;
+}
+
+export async function loadNavigationCustomerProfile(database, user, entry) {
+  const plan = await discoverNavigationCustomerProfile(database, user, entry);
+  if (!plan) return null;
+  await lockNavigationRows(database, 'users', [...plan.dealerUserIds, ...plan.personnelIds]);
+  await lockNavigationRows(database, 'physical_vehicles', plan.physicalIds);
+  await lockNavigationRows(database, 'allocations', [...plan.bounds.allocationIds, ...plan.witnessAllocationIds]);
+  await lockNavigationRows(database, 'customers', [entry.customerId]);
+  await lockNavigationRows(database, 'master_call_lists', plan.witnessMasterIds);
+  await lockNavigationRows(database, 'vehicles', plan.linkedVehicles.map(({ id }) => id));
+  await lockNavigationRows(database, 'workshop_visits', plan.bounds.visitIds);
+  return revalidateNavigationCustomerProfile(database, user, plan);
 }
 
 function customersForbidden(req, res) {

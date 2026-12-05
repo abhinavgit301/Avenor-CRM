@@ -1,9 +1,10 @@
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
+import { randomUUID } from 'node:crypto';
 import { prisma } from '../config/prisma.js';
 import { getJwtSecret } from '../middleware/securityMiddleware.js';
-
-const DUMMY_PASSWORD_HASH = '$2b$10$Y/o89L7OmAJgc2vqwkMGuuhK94GYg1IMc0H8bLQ4TXybDAEV4X6Ke';
+import { DUMMY_PASSWORD_HASH } from '../utils/passwordAuth.js';
+import { createAuthSession, requestAuthToken, revokeAuthSession } from '../utils/authSessions.js';
 
 function normalizeRole(role) {
   const value = String(role || '').toUpperCase();
@@ -17,7 +18,7 @@ function normalizeRole(role) {
   return value;
 }
 
-export function createToken(user) {
+export function createToken(user, sessionId) {
   return jwt.sign(
     {
       sub: user.id,
@@ -28,6 +29,7 @@ export function createToken(user) {
     getJwtSecret(),
     {
       expiresIn: '8h',
+      ...(sessionId ? { jwtid: sessionId } : {}),
     },
   );
 }
@@ -72,7 +74,9 @@ export async function login(req, res) {
     return res.status(401).json({ message: 'Invalid email or password.' });
   }
 
-  const token = createToken(user);
+  const sessionId = randomUUID();
+  const token = createToken(user, sessionId);
+  await createAuthSession(jwt.decode(token));
 
   res.cookie('token', token, {
     httpOnly: true,
@@ -94,7 +98,23 @@ export function getCurrentUser(req, res) {
   });
 }
 
-export function logout(_req, res) {
+export async function logout(req, res) {
+  const secret = getJwtSecret();
+  let claims;
+  try {
+    claims = jwt.verify(requestAuthToken(req), secret);
+  } catch (error) {
+    if (!(error instanceof jwt.JsonWebTokenError)) throw error;
+    return res.status(401).json({ message: 'Token is invalid or expired.' });
+  }
+  let revoked;
+  try {
+    revoked = await revokeAuthSession(claims);
+  } catch (error) {
+    console.error(`Authentication session revocation failed: ${error.name}.`);
+    return res.status(503).json({ message: 'Session revocation is unavailable.' });
+  }
+  if (!revoked) return res.status(401).json({ message: 'Session is invalid or expired.' });
   res.clearCookie('token', {
     httpOnly: true,
     sameSite: 'none',

@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import { X } from 'lucide-react';
 import { MASTER_REPAIR_TYPE_ORDER } from '../utils/repairTypes.js';
+import DateComponentFilters from './DateComponentFilters.jsx';
 
 function AccordionFiltersBase({
   search,
@@ -17,6 +18,8 @@ function AccordionFiltersBase({
   currentRole,
   allocationCres = [],
   onClear,
+  dateFilters,
+  onDateFilterChange,
 }) {
   const isDue = kind === 'due';
   const isFree = kind === 'free' || kind === 'followup-free';
@@ -110,10 +113,11 @@ function AccordionFiltersBase({
             <option value="notScheduled">Not scheduled</option>
           </select>
         </label>}
+        {dateFilters && <DateComponentFilters filters={dateFilters} onChange={onDateFilterChange} />}
         <button
           type="button"
           className="outline-btn master-list-clear-filters"
-          disabled={!search && !dueCategory && !repairType && atDefaults}
+          disabled={!search && !dueCategory && !repairType && atDefaults && !Object.values(dateFilters || {}).some(Boolean)}
           onClick={() => {
             onSearchChange('');
             if (isDue) {

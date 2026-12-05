@@ -28,6 +28,23 @@ test('follow-up consistent-read uses repeatable read and returns 503 on timeout'
     prisma.$transaction = originalTransaction;
   });
 
+  test('date-filtered follow-up response is not published until the read transaction commits', async (t) => {
+    const originalTransaction = prisma.$transaction;
+    t.after(() => { prisma.$transaction = originalTransaction; });
+    const res = response();
+    prisma.$transaction = async (work, options) => {
+      assert.equal(options.isolationLevel, 'RepeatableRead');
+      const result = await work({
+        $executeRaw: async () => 0,
+        followUp: { findMany: async () => [] },
+      });
+      assert.equal(res.body, undefined);
+      return result;
+    };
+    await listFollowUps({ user: { id: 'u', role: 'CRE', ccmId: 'c' }, query: { source: 'SERVICE', dateDay: '15', limit: '50' } }, res);
+    assert.deepEqual(res.body, { followUps: [], total: 0, limit: 50, offset: 0, hasMore: false });
+  });
+
   prisma.$transaction = async (work, options) => {
     assert.equal(options.isolationLevel, 'RepeatableRead');
     assert.equal(options.timeout, 60000);

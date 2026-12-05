@@ -1,0 +1,28 @@
+[Unit]
+Description=Experimental navigation authentication authority
+After=network.target
+
+[Service]
+Type=simple
+User=nav-auth
+Group=nav-auth
+WorkingDirectory=/opt/navigation-authentication-authority/server
+EnvironmentFile=/etc/navigation-lab/authority.conf
+LoadCredential=database-url:/etc/navigation-lab/credentials/authority-database-url
+LoadCredential=tls-key:/etc/navigation-lab/credentials/authority-tls-key
+LoadCredential=signing-key:/etc/navigation-lab/credentials/authority-signing-key
+ExecStart=/usr/bin/node /opt/navigation-authentication-authority/server/experimental/navigation-identity/startAuthenticationAuthority.js
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

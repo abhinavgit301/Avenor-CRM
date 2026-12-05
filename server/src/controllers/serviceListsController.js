@@ -96,7 +96,7 @@ function workflowVisibilityWhere(user) {
 
 export const getFreeServiceList = withCachedResponse('free-service', loadFreeServiceList, { kind: 'workflow' });
 
-async function loadFreeServiceList(req, res) {
+export async function loadFreeServiceList(req, res) {
   if (!canAccessServiceSource(req.user, 'FREE_SERVICE')) {
     return res.status(403).json({ message: 'You do not have permission to access Free Service.' });
   }
@@ -199,7 +199,7 @@ async function loadFreeServiceList(req, res) {
 
 export const getWarrantyList = withCachedResponse('warranty', loadWarrantyList, { kind: 'workflow' });
 
-async function loadWarrantyList(req, res) {
+export async function loadWarrantyList(req, res, db = prisma) {
   if (!canAccessServiceSource(req.user, 'WARRANTY')) {
     return res.status(403).json({ message: 'You do not have permission to access Warranty.' });
   }
@@ -219,6 +219,7 @@ async function loadWarrantyList(req, res) {
   };
   const records = await loadCallListRecords(warrantyScope, now, req.user, {
     includeUpcomingAppointments: false,
+    db,
   });
   const { dated, dataIssues } = splitBySaleDate(records, now);
   const workflowWhere = workflowVisibilityWhere(req.user);
@@ -232,10 +233,10 @@ async function loadWarrantyList(req, res) {
   const [statusCalls, statusFollowUps] = allVehicleIds.length
     ? await Promise.all([
       contactStatusRequested
-        ? readByIdBatches(allVehicleIds, (ids) => prisma.callLog.findMany({ where: { ...workflowWhere, vehicleId: { in: ids }, callSource: 'WARRANTY' }, orderBy: { createdAt: 'desc' }, select: { vehicleId: true, outcome: true, createdAt: true, callSource: true } }))
+        ? readByIdBatches(allVehicleIds, (ids) => db.callLog.findMany({ where: { ...workflowWhere, vehicleId: { in: ids }, callSource: 'WARRANTY' }, orderBy: { createdAt: 'desc' }, select: { vehicleId: true, outcome: true, createdAt: true, callSource: true } }))
         : Promise.resolve([]),
       followUpStatusRequested
-        ? readByIdBatches(allVehicleIds, (ids) => prisma.followUp.findMany({ where: { ...workflowWhere, vehicleId: { in: ids }, source: 'WARRANTY', status: 'pending' }, orderBy: { followUpAt: 'asc' }, select: { id: true, vehicleId: true, followUpAt: true } }))
+        ? readByIdBatches(allVehicleIds, (ids) => db.followUp.findMany({ where: { ...workflowWhere, vehicleId: { in: ids }, source: 'WARRANTY', status: 'pending' }, orderBy: { followUpAt: 'asc' }, select: { id: true, vehicleId: true, followUpAt: true } }))
         : Promise.resolve([]),
     ])
     : [[], []];
@@ -270,10 +271,10 @@ async function loadWarrantyList(req, res) {
     ? await Promise.all([
       contactStatusRequested
         ? Promise.resolve(statusCalls)
-        : readByIdBatches(pageVehicleIds, (ids) => prisma.callLog.findMany({ where: { ...workflowWhere, vehicleId: { in: ids }, callSource: 'WARRANTY' }, orderBy: { createdAt: 'desc' }, select: { vehicleId: true, outcome: true, createdAt: true, callSource: true } })),
+        : readByIdBatches(pageVehicleIds, (ids) => db.callLog.findMany({ where: { ...workflowWhere, vehicleId: { in: ids }, callSource: 'WARRANTY' }, orderBy: { createdAt: 'desc' }, select: { vehicleId: true, outcome: true, createdAt: true, callSource: true } })),
       followUpStatusRequested
         ? Promise.resolve(statusFollowUps)
-        : readByIdBatches(pageVehicleIds, (ids) => prisma.followUp.findMany({ where: { ...workflowWhere, vehicleId: { in: ids }, source: 'WARRANTY', status: 'pending' }, orderBy: { followUpAt: 'asc' }, select: { id: true, vehicleId: true, followUpAt: true } })),
+        : readByIdBatches(pageVehicleIds, (ids) => db.followUp.findMany({ where: { ...workflowWhere, vehicleId: { in: ids }, source: 'WARRANTY', status: 'pending' }, orderBy: { followUpAt: 'asc' }, select: { id: true, vehicleId: true, followUpAt: true } })),
     ])
     : [[], []];
   const pageCallsByVehicle = new Map();

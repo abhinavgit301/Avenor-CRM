@@ -645,13 +645,78 @@ export async function cleanupLegacyImport(batchId, adminId, confirmationToken, d
     let plan = cleanupPlan(report, batchId);
     if (plan.blockers.length) throw new LegacyImportReconciliationConflict('Legacy cleanup is blocked.', plan.blockers);
 
-    const records = plan.candidates.map(({ entityType, entityId }) => ({ entityType, entityId }));
+    const records = plan.candidates
+      .map(({ entityType, entityId }) => ({ entityType, entityId }))
+      .sort((left, right) => {
+        const leftKey = `${entities[left.entityType].table}:${left.entityId}`;
+        const rightKey = `${entities[right.entityType].table}:${right.entityId}`;
+        return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+      });
+    const visitIds = records
+      .filter(({ entityType }) => entityType === 'WorkshopVisit')
+      .map(({ entityId }) => entityId)
+      .sort();
+    const vehicleIds = records
+      .filter(({ entityType }) => entityType === 'Vehicle')
+      .map(({ entityId }) => entityId)
+      .sort();
+    const readVisitLinks = () => transaction.$queryRawUnsafe(
+      'SELECT "id", "physicalVehicleId" FROM "workshop_visits" WHERE "id" = ANY($1::text[]) ORDER BY "id" COLLATE "C"',
+      visitIds,
+    );
+    const readVehicleLinks = () => transaction.$queryRawUnsafe(
+      'SELECT "id", "physicalVehicleId" FROM "vehicles" WHERE "id" = ANY($1::text[]) ORDER BY "id" COLLATE "C"',
+      vehicleIds,
+    );
+    let plannedVisitLinks = [];
+    let plannedVehicleLinks = [];
+    if (visitIds.length) {
+      plannedVisitLinks = await readVisitLinks();
+      if (plannedVisitLinks.length !== visitIds.length || plannedVisitLinks.some(({ physicalVehicleId }) => !physicalVehicleId)) {
+        throw new LegacyImportReconciliationConflict('The legacy cleanup plan changed. Refresh the reconciliation preview.');
+      }
+    }
+    if (vehicleIds.length) {
+      plannedVehicleLinks = await readVehicleLinks();
+      if (plannedVehicleLinks.length !== vehicleIds.length || plannedVehicleLinks.some(({ physicalVehicleId }) => !physicalVehicleId)) {
+        throw new LegacyImportReconciliationConflict('The legacy cleanup plan changed. Refresh the reconciliation preview.');
+      }
+    }
+    const physicalIds = [...new Set([
+      ...plannedVisitLinks.map(({ physicalVehicleId }) => physicalVehicleId),
+      ...plannedVehicleLinks.map(({ physicalVehicleId }) => physicalVehicleId),
+    ])].sort();
+    if (physicalIds.length) {
+      const lockedPhysical = await transaction.$queryRawUnsafe(
+        'SELECT "id" FROM "physical_vehicles" WHERE "id" = ANY($1::text[]) ORDER BY "id" COLLATE "C" FOR UPDATE',
+        physicalIds,
+      );
+      if (lockedPhysical.length !== physicalIds.length) {
+        throw new LegacyImportReconciliationConflict('The legacy cleanup plan changed. Refresh the reconciliation preview.');
+      }
+    }
     for (const entry of records) {
       const config = entities[entry.entityType];
       await transaction.$queryRawUnsafe(
         `SELECT "id" FROM "${config.table}" WHERE "id" = $1 FOR UPDATE`,
         entry.entityId,
       );
+    }
+    if (visitIds.length) {
+      const currentVisitLinks = await readVisitLinks();
+      if (currentVisitLinks.length !== plannedVisitLinks.length || currentVisitLinks.some((link, index) => (
+        link.id !== plannedVisitLinks[index].id || link.physicalVehicleId !== plannedVisitLinks[index].physicalVehicleId
+      ))) {
+        throw new LegacyImportReconciliationConflict('The legacy cleanup plan changed. Refresh the reconciliation preview.');
+      }
+    }
+    if (vehicleIds.length) {
+      const currentVehicleLinks = await readVehicleLinks();
+      if (currentVehicleLinks.length !== plannedVehicleLinks.length || currentVehicleLinks.some((link, index) => (
+        link.id !== plannedVehicleLinks[index].id || link.physicalVehicleId !== plannedVehicleLinks[index].physicalVehicleId
+      ))) {
+        throw new LegacyImportReconciliationConflict('The legacy cleanup plan changed. Refresh the reconciliation preview.');
+      }
     }
     report = await loadReconciliation(transaction);
     plan = cleanupPlan(report, batchId);

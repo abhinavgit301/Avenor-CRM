@@ -1,5 +1,7 @@
 const approvedNewMigrations = new Set([
   '20261121000000_nullable_unlinked_assignment_history',
+  '20261205000000_customer_navigation_sequences',
+  '20261206000000_auth_sessions',
 ]);
 
 export function assertApprovedPendingMigrations(pendingMigrations, newlyCommittedMigrations) {
@@ -12,7 +14,7 @@ export function assertApprovedPendingMigrations(pendingMigrations, newlyCommitte
   const unexpectedPending = pendingMigrations
     .filter((name) => !approvedNewMigrations.has(name));
   if (unexpectedPending.length) {
-    throw new Error(`Refusing migrations: only the nullable assignment-history migration may be pending: ${unexpectedPending.join(', ')}.`);
+    throw new Error(`Refusing migrations: unapproved pending migrations: ${unexpectedPending.join(', ')}.`);
   }
 
   const notNew = pendingMigrations.filter((name) => !newlyCommittedMigrations.has(name));

@@ -49,6 +49,10 @@ Dedicated lists support One-Year Due, Six-Month Due, Free Service, Warranty, and
 
 Users can record calls and outcomes, track customer reach and appointment conversion, create follow-ups, and manage workshop appointments. Access to customers and service categories depends on the user's role and permissions.
 
+The Master Call List and the Service, Free Service, and Warranty follow-up queues support independent year, month, and date filters. Master filters use the displayed lifecycle-derived Due Date; follow-up filters use the scheduled Call On timestamp. Dates are matched and displayed in the workshop timezone. A specific year must be from 100 through 9998. An impossible combination returns no records. With all components unset, records without a due date remain visible.
+
+The `GET /call-list` and `GET /follow-ups` endpoints accept optional `dateYear`, `dateMonth`, and `dateDay` integer parameters, combined with AND. Filtered follow-up reads use bounded batches in a read-only repeatable-read transaction; broad recurring filters can take longer and may return 503 on read timeout. Filtered Master reads use the lifecycle-aware selection path. The standalone Free Service and Warranty customer lists do not use these date filters.
+
 ### Imports
 
 Repair-order and monthly customer-data import workflows provide validation, import history, error reporting, and rollback support. Use the application's supported workflows for import recovery and rollback rather than modifying production data directly.
@@ -169,10 +173,23 @@ Optional performance configuration:
 | `MASTER_CALL_LIST_DUE_CANDIDATES_ENABLED` | Enabled | Narrows due-list candidates before applying the existing lifecycle rules. Set to `false` or `0` to use the legacy loader. |
 | `DUE_CALL_LIST_CONSISTENT_READS_ENABLED` | `false` | Bypasses due caches and loads each cohort in a read-only repeatable-read transaction. This is experimental, not a read model, and is not a production rollout gate. |
 | `FOLLOW_UP_CONSISTENT_READS_ENABLED` | `false` | Runs follow-up list reads in a 60-second read-only repeatable-read transaction. Off until Free-Service/Warranty parity and concurrent-write gates pass. |
+| `EXPERIMENTAL_LEGACY_CLEANUP_PHYSICAL_LOCKS` | `false` | Experimental visit-physical-vehicle prelocking during legacy cleanup. Keep disabled: concurrent visit reassignment can still deadlock, and this does not fix navigation/permanent-deletion lock ordering. |
 | `DUE_CALL_LIST_CACHE_BYPASS` | `false` | Set to `true` to bypass both due-list caches and in-flight sharing. The live cohort run uses a 60-second read-only repeatable-read PostgreSQL transaction, so candidate and detail queries share one snapshot. This is not a read model or production freshness guarantee and does not cover concurrent writes after the snapshot; see the performance guide before enabling. |
 | `SERVICE_CONTACT_STATUS_ENABLED` | `false` | Enables cohort-specific statuses and ordering for regular-service due lists. Apply the service contact status migration before deploying this schema, even when disabled; see the deployment guide. |
 
 The client variable `VITE_API_BASE_URL` is used at build time. After changing hosting environment variables, restart or redeploy the relevant service.
+
+### Customer list navigation
+
+Customer profile navigation is disabled by default in both the server (`CUSTOMER_NAVIGATION_ENABLED`) and client build (`VITE_CUSTOMER_NAVIGATION_ENABLED`). Sequences expire after 15 minutes. Each navigation request rechecks the current CRM user, team, customer and vehicle access; a stored sequence does not grant authorization.
+
+The stored sequence preserves the identities and order selected at creation; eligibility, filters and order are not rebuilt on each click. Newly eligible customers do not appear in an existing sequence, and customers who become ineligible can remain navigable while their current access and identity remain valid. Missing or inaccessible customers and vehicles fail closed without skipping. Navigation constructs a bounded profile and rechecks CRM authorization under row locks in the same transaction as the sequence update; failures do not return the profile. Navigation and permanent import deletion retry whole operations up to three times for PostgreSQL errors with SQLSTATE `40P01` or `40001`; exhaustion returns HTTP 409. Other failures, including lock timeouts, are not retried. Time-based session expiry can occur after its last check. External personnel-authority writers do not participate in a common fence. Production-scale performance remains unverified.
+
+Date-filtered Master navigation is not supported: the client opens those profiles without navigation context, and sequence creation rejects Master date-component parameters instead of ignoring them. Successful Previous/Next and validation requests display the profile returned by the committed navigation transaction; call history is loaded separately. Authorization failures clear the displayed profile. An availability failure during initial sequence creation leaves an independently authorized profile visible, without navigation controls.
+
+The sequence migration is packaged for explicit migration approval; ordinary release rollback does not roll back database schema. The experimental navigation journal is excluded from the release. Navigation and permanent deletion can deadlock because vehicle and physical-vehicle locks are acquired in opposite orders; bounded retries mitigate, but do not remove, this risk.
+
+CRM session revocation is mandatory and independent of navigation. The packaged `20261206000000_auth_sessions` migration must be applied before this application version starts. Tokens issued before this change have no registered session and are rejected; users must sign in again.
 
 ## API overview
 
@@ -190,6 +207,22 @@ Protected API routes are grouped under `/api/v1`, including:
 - `/export` — server-generated PDF reports.
 
 Authentication uses JWT. Route middleware and controllers enforce role permissions.
+
+Every JWT is backed by an `auth_sessions` row. Logout revokes it for subsequent checks, but does
+not cancel requests that already passed authentication. Protected requests and logout fail closed
+with HTTP 503 if the session store is unavailable; login fails before issuing a cookie.
+
+Roll out the approved session migration before the application, verify the runtime database role
+can select, insert, update and delete session rows, and switch all application instances together.
+Older instances do not enforce revocation; do not serve traffic from mixed versions. Application
+rollback to an older version restores the old logout behavior and must not be used as a security
+rollback. A database with the experimental `auth_sessions` table already installed requires
+separate schema and migration-history reconciliation; the migration intentionally fails rather
+than silently accepting an unknown table. Expired session rows can be removed with the existing
+`cleanupExpiredAuthSessions` maintenance operation; arrange retention for the deployment.
+If a token may have been exposed, revoke its session with logout where session revocation is
+deployed. On an older deployment that does not enforce revocation, rotate `JWT_SECRET` across all
+instances to invalidate existing tokens; this requires all users to sign in again.
 
 ## Performance and data safeguards
 

@@ -2,7 +2,7 @@ import { prisma } from '../config/prisma.js';
 
 const DEALER_CODE_QUERY_CHUNK_SIZE = 500;
 
-export async function getOriginatingDealerCodeMap(ccmIds, database = prisma) {
+export async function getOriginatingDealerCodeMap(ccmIds, database = prisma, userIds = null) {
   const uniqueCcmIds = [...new Set(ccmIds.filter(Boolean))];
   if (!uniqueCcmIds.length) return new Map();
 
@@ -10,7 +10,7 @@ export async function getOriginatingDealerCodeMap(ccmIds, database = prisma) {
   for (let offset = 0; offset < uniqueCcmIds.length; offset += DEALER_CODE_QUERY_CHUNK_SIZE) {
     const chunk = uniqueCcmIds.slice(offset, offset + DEALER_CODE_QUERY_CHUNK_SIZE);
     const ccmUsers = await database.user.findMany({
-      where: { role: 'CCM', ccmId: { in: chunk } },
+      where: { role: 'CCM', ccmId: { in: chunk }, ...(userIds ? { id: { in: userIds } } : {}) },
       select: { ccmId: true, dealerCode: true },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
@@ -24,10 +24,11 @@ export async function getOriginatingDealerCodeMap(ccmIds, database = prisma) {
   return dealerCodeByCcmId;
 }
 
-export async function addOriginatingDealerCodes(visits, database = prisma) {
+export async function addOriginatingDealerCodes(visits, database = prisma, userIds = null) {
   const dealerCodeByCcmId = await getOriginatingDealerCodeMap(
     visits.map(({ ccmId }) => ccmId),
     database,
+    userIds,
   );
   return visits.map((visit) => ({
     ...visit,

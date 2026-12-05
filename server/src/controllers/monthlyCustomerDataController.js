@@ -10,8 +10,9 @@ import {
 } from '../utils/monthlyCustomerDataRules.js';
 import { parseMonthlyCustomerDataFile } from '../utils/monthlyCustomerDataParser.js';
 import { allocateUnassignedMasterCallListEntries, lockCcmAllocationTeam } from '../utils/customerAllocation.js';
-import { findCanonicalMasterCallListEntry } from '../utils/masterCallList.js';
+import { findCanonicalMasterCallListEntry, lockMasterCallListsByVin } from '../utils/masterCallList.js';
 import { findOrCreatePhysicalVehicle } from '../utils/physicalVehicle.js';
+import { lockPhysicalVehicles } from '../utils/physicalVehicleMilestones.js';
 import { importSnapshot, recordImportChange } from '../utils/importChangeLog.js';
 import { collectImportBatchStats, importRollbackCompleteness } from '../utils/importBatchStats.js';
 import { invalidateSnapshotSourceWrite } from '../utils/performanceSnapshotState.js';
@@ -117,6 +118,10 @@ async function loadMonthContext(req, res) {
 
 async function persistLinkedEntities(transaction, ccmId, row, trackCreate, trackUpdate) {
   const physicalVehicle = row.vin ? await findOrCreatePhysicalVehicle(transaction, row.vin) : null;
+  if (physicalVehicle) {
+    await lockPhysicalVehicles(transaction, [physicalVehicle.id]);
+    await lockMasterCallListsByVin(transaction, ccmId, row.vin);
+  }
   let vehicle = row.vin
     ? await transaction.vehicle.findUnique({
       where: { physicalVehicleId_ccmId: { physicalVehicleId: physicalVehicle.id, ccmId } },

@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import { PhoneCall } from 'lucide-react';
-import { formatDate, formatOutcome, isPastDueDate } from '../utils/crmHelpers.js';
+import { formatDate, formatOutcome, formatWorkshopDate, isPastDueDate } from '../utils/crmHelpers.js';
 import SpacerRow from './SpacerRow.jsx';
 import { useWindowRows } from '../hooks/useWindowRows.js';
 
@@ -13,6 +13,7 @@ const ServiceListRow = memo(function ServiceListRow({
   onChangeFollowUpStatus,
   measureRef,
   index,
+  workshopTimeZone,
 }) {
   const graceLabel = record.graceStatus === 'grace' ? 'Grace period' : record.graceStatus === 'expired' ? 'Expired' : 'Upcoming';
   return (
@@ -43,7 +44,7 @@ const ServiceListRow = memo(function ServiceListRow({
           <td><span className={`badge ${record.contactStatus === 'Contacted' ? 'badge-blue' : 'badge-neutral'}`}>{record.contactStatus}</span></td>
         </>
       )}
-      <td>{record.followUp ? `Scheduled ${new Date(record.followUp.followUpAt).toLocaleString()}` : '—'}</td>
+      <td>{record.followUp ? `Scheduled ${followUpQueue ? formatWorkshopDate(record.followUp.followUpAt, workshopTimeZone, true) : new Date(record.followUp.followUpAt).toLocaleString()}` : '—'}</td>
       <td>
         {isCcm ? record.assigneeName || 'Unassigned' : (
           <button type="button" className="icon-btn call-icon-btn" aria-label={`Call ${record.name}`} title="Call customer" disabled={!record.customerId} onClick={() => onOpenCustomer({ ...record, callSource: isFree ? 'FREE_SERVICE' : 'WARRANTY' }, 'call')}>
@@ -71,6 +72,7 @@ function ServiceListTableBase({
   currentRole,
   onOpenCustomer,
   onChangeFollowUpStatus,
+  workshopTimeZone,
 }) {
   const isFree = kind === 'free';
   const isCcm = currentRole === 'CCM';
@@ -87,6 +89,7 @@ function ServiceListTableBase({
       followUpQueue={followUpQueue}
       onOpenCustomer={onOpenCustomer}
       onChangeFollowUpStatus={onChangeFollowUpStatus}
+      workshopTimeZone={workshopTimeZone}
     />
   );
   return (
@@ -115,7 +118,7 @@ function ServiceListTableBase({
                 <th>Contact status</th>
               </>
             )}
-            <th>Follow-up</th>
+            <th>{followUpQueue ? 'Call On' : 'Follow-up'}</th>
             <th>{isCcm ? 'Allocated CRE' : 'Call'}</th>
             {followUpQueue && <th>Action</th>}
           </tr>

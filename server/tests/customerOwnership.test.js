@@ -53,6 +53,7 @@ test('Admin can create one customer with vehicles owned by different CCMs', asyn
     '$transaction': async (callback) => callback({
       ...snapshotInvalidationMock(invalidation),
       $queryRaw: async () => [],
+      $queryRawUnsafe: async () => [{ key: 1n }, { key: 2n }],
       physicalVehicle: {
         findUnique: async ({ where }) => physicalVehicles.get(where.vin) || null,
         create: async ({ data }) => {

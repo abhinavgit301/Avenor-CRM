@@ -7,7 +7,7 @@ import { parseRepairOrderCsv, parseRepairOrderDate } from '../utils/repairOrderC
 import { normalizeSaleDate } from '../utils/serviceCalendar.js';
 import { prisma } from '../config/prisma.js';
 import { allocateUnassignedMasterCallListEntries, lockCcmAllocationTeam } from '../utils/customerAllocation.js';
-import { findCanonicalMasterCallListEntry } from '../utils/masterCallList.js';
+import { findCanonicalMasterCallListEntry, lockMasterCallListsByVin } from '../utils/masterCallList.js';
 import { findOrCreatePhysicalVehicle } from '../utils/physicalVehicle.js';
 import { lockPhysicalVehicles, reconcilePhysicalVehicleMilestones } from '../utils/physicalVehicleMilestones.js';
 import { importSnapshot, recordImportChange } from '../utils/importChangeLog.js';
@@ -35,6 +35,7 @@ import { completeImportRow } from '../utils/importRowProgress.js';
 import { invalidateSnapshotSourceWrite } from '../utils/performanceSnapshotState.js';
 import { signalSnapshotRefresh } from '../utils/performanceRefreshSignal.js';
 import { noteCreOwnershipChange } from '../utils/creCallAggregates.js';
+import { TransactionConflictExhausted } from '../utils/transactionConflictRetry.js';
 
 const IMPORT_FINALIZATION_TRANSACTION_TIMEOUT_MS = 30_000;
 const IMPORT_ROW_TRANSACTION_TIMEOUT_MS = 30_000;
@@ -433,6 +434,8 @@ export async function importRepairOrders(req, res) {
             });
             if (existingVisit && normalizeVin(existingVisit.physicalVehicle.vin) === vin) {
               const physicalVehicle = existingVisit.physicalVehicle;
+              await lockPhysicalVehicles(transaction, [physicalVehicle.id]);
+              await lockMasterCallListsByVin(transaction, ccmId, vin);
               const vehicle = await transaction.vehicle.findUnique({
                 where: { physicalVehicleId_ccmId: { physicalVehicleId: physicalVehicle.id, ccmId } },
               });
@@ -549,6 +552,11 @@ export async function importRepairOrders(req, res) {
           });
           const wasExistingVehicle = Boolean(vehicle);
           let customer = vehicle?.customer;
+          if (customer) {
+            await transaction.$queryRaw`SELECT "id" FROM "customers" WHERE "id" = ${customer.id} FOR UPDATE`;
+            customer = await transaction.customer.findUnique({ where: { id: customer.id } });
+          }
+          await lockMasterCallListsByVin(transaction, ccmId, vin);
 
           if (!customer) {
             customer = await createTrackedRecord(transaction, rowProgressId, {
@@ -1002,9 +1010,11 @@ export async function permanentlyDeleteImport(req, res) {
         details: JSON.stringify({
           reason: error instanceof PermanentImportDeletionConflict
             ? error.message
-            : isSerializationConflict(error)
-              ? 'Serialization conflict.'
-              : 'Unexpected permanent-deletion failure.',
+            : error instanceof TransactionConflictExhausted
+              ? 'Transaction conflict retry limit exceeded.'
+              : isSerializationConflict(error)
+                ? 'Serialization conflict.'
+                : 'Unexpected permanent-deletion failure.',
           blockers: error instanceof PermanentImportDeletionConflict ? error.blockers || [] : [],
         }),
       },
@@ -1014,6 +1024,9 @@ export async function permanentlyDeleteImport(req, res) {
         message: error.message,
         blockers: error.blockers || [],
       });
+    }
+    if (error instanceof TransactionConflictExhausted) {
+      return res.status(409).json({ message: 'Permanent deletion encountered a concurrent change. Refresh the preview and retry.' });
     }
     if (isSerializationConflict(error)) {
       return res.status(409).json({ message: 'The import changed during permanent deletion. Refresh the preview and try again.' });

@@ -1,0 +1,24 @@
+[Unit]
+Description=Experimental CRM isolation fixture
+After=network.target
+
+[Service]
+Type=simple
+User=nav-crm
+Group=nav-crm
+WorkingDirectory=/opt/navigation-authentication-authority/server
+EnvironmentFile=/etc/navigation-lab/crm.conf
+ExecStart=/usr/bin/node /opt/navigation-authentication-authority/server/src/server.js
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

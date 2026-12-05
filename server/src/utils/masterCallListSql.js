@@ -11,6 +11,7 @@
 // are ONLY passed as bind parameters. Interpolated fragments are constants chosen from validated enums.
 
 import { canonicalWorkshopTimezone, getWorkshopTimezone } from './workshopTime.js';
+import { validateMasterCallListFilters } from './masterCallListFilters.js';
 
 // The SQL $tz defaults to the shared workshop timezone (the same value the startup guard requires of the process).
 // Callers may still pass options.timeZone explicitly; the timezone parity harnesses rely on that.
@@ -89,7 +90,36 @@ function normaliseOptions(options = {}) {
   };
 }
 
-export function buildMasterCallListPageSql({
+export function buildMasterCallListPageSql(params) {
+  return buildMasterCallListSql(params, null);
+}
+
+// Selection only: callers must independently establish current identity, authorization and freshness.
+export function buildMasterCallListNeighborsSql(params) {
+  const { user, anchorId, filters = {}, requestedCcmId = '', options = {} } = params || {};
+  const role = upper(user?.role);
+  if (!filters || typeof filters !== 'object' || Array.isArray(filters)
+    || !options || typeof options !== 'object' || Array.isArray(options) || options.fixture != null
+    || Object.keys(filters).some((key) => !['creId', 'dueCategory', 'repairType', 'search'].includes(key))) {
+    throw new Error('Unsupported master list navigation request.');
+  }
+  const validated = validateMasterCallListFilters(filters);
+  if (!['ADMIN', 'GM', 'CCM', 'CRE'].includes(role) || typeof user?.id !== 'string' || !user.id
+    || (['CCM', 'CRE'].includes(role) && (typeof user.ccmId !== 'string' || !user.ccmId))
+    || typeof anchorId !== 'string' || !anchorId || !anchorId.isWellFormed()
+    || anchorId.includes('\u0000') || Buffer.byteLength(anchorId, 'utf8') > 1024
+    || validated.error || validated.filters.dueCategory) {
+    throw new Error('Unsupported master list navigation request.');
+  }
+  return buildMasterCallListSql({
+    ...params,
+    filters: validated.filters,
+    requestedCcmId: ['ADMIN', 'GM'].includes(role) ? String(requestedCcmId || '').trim() : '',
+    options: { ...options, idCollation: 'icu' },
+  }, anchorId);
+}
+
+function buildMasterCallListSql({
   user,
   filters = {},
   pagination = { limit: 50, offset: 0 },
@@ -97,7 +127,7 @@ export function buildMasterCallListPageSql({
   now = new Date(),
   today = new Date(),
   options = {},
-}) {
+}, neighborAnchor) {
   const opts = normaliseOptions(options);
   const role = upper(user?.role);
   const values = [];
@@ -291,8 +321,10 @@ export function buildMasterCallListPageSql({
     ? `UNION ALL SELECT id, ${EPOCH} AS sort_ts, true AS is_queue FROM queue_filtered`
     : '';
 
-  const limit = bind(String(pagination.limit), 'bigint');
-  const offset = bind(String(pagination.offset), 'bigint');
+  const limit = neighborAnchor === null ? bind(String(pagination.limit), 'bigint') : null;
+  const offset = neighborAnchor === null ? bind(String(pagination.offset), 'bigint') : null;
+  const anchor = neighborAnchor === null ? null : bind(neighborAnchor);
+  const order = `sort_ts DESC, id ${collate} ASC`;
 
   const text = `WITH ${[
     ...fixtureCtes,
@@ -316,12 +348,24 @@ export function buildMasterCallListPageSql({
     `matching AS (SELECT e.id, COALESCE(e.created_at, ${EPOCH}) AS sort_ts, false AS is_queue FROM enriched e ${masterWhere})`,
     queueSql,
     `final AS (SELECT id, sort_ts, is_queue FROM matching ${queueUnion})`,
-    `page AS (SELECT id, is_queue, row_number() OVER (ORDER BY sort_ts DESC, id ${collate} ASC) AS rn
-       FROM final ORDER BY sort_ts DESC, id ${collate} ASC LIMIT ${limit} OFFSET ${offset})`,
+    neighborAnchor === null
+      ? `page AS (SELECT id, is_queue, row_number() OVER (ORDER BY ${order}) AS rn
+       FROM final ORDER BY ${order} LIMIT ${limit} OFFSET ${offset})`
+      : `ordered_neighbors AS (
+       SELECT id, lag(id) OVER (ORDER BY ${order}) AS previous_id,
+         lag(is_queue) OVER (ORDER BY ${order}) AS previous_is_queue,
+         lead(id) OVER (ORDER BY ${order}) AS next_id,
+         lead(is_queue) OVER (ORDER BY ${order}) AS next_is_queue
+       FROM final
+     ), anchor_rows AS (SELECT * FROM ordered_neighbors WHERE id = ${anchor})`,
   ].filter(Boolean).join(',\n')}
-  SELECT (SELECT count(*) FROM final)::int AS total, ${forbiddenSql} AS forbidden, page.id, page.is_queue
+  ${neighborAnchor === null ? `SELECT (SELECT count(*) FROM final)::int AS total, ${forbiddenSql} AS forbidden, page.id, page.is_queue
   FROM (SELECT 1) one LEFT JOIN page ON true
-  ORDER BY page.rn`;
+  ORDER BY page.rn` : `SELECT ${forbiddenSql} AS forbidden, (SELECT count(*) FROM anchor_rows)::int AS anchor_count,
+    CASE WHEN (SELECT count(*) FROM anchor_rows) = 1 THEN (SELECT previous_id FROM anchor_rows LIMIT 1) END AS previous_id,
+    CASE WHEN (SELECT count(*) FROM anchor_rows) = 1 THEN (SELECT previous_is_queue FROM anchor_rows LIMIT 1) END AS previous_is_queue,
+    CASE WHEN (SELECT count(*) FROM anchor_rows) = 1 THEN (SELECT next_id FROM anchor_rows LIMIT 1) END AS next_id,
+    CASE WHEN (SELECT count(*) FROM anchor_rows) = 1 THEN (SELECT next_is_queue FROM anchor_rows LIMIT 1) END AS next_is_queue`}`;
 
   return compactParameters(text, values);
 }

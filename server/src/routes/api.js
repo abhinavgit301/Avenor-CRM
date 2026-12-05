@@ -66,8 +66,16 @@ import {
 } from '../controllers/userController.js';
 import { authMiddleware, requireRole } from '../middleware/authMiddleware.js';
 import { listAuditLogs } from '../controllers/auditLogController.js';
+import { createCustomerNavigation, invalidateCustomerNavigation, navigateCustomer } from '../controllers/customerNavigationController.js';
 
 const router = express.Router();
+
+function customerNavigationEnabled(_req, res, next) {
+  if (process.env.CUSTOMER_NAVIGATION_ENABLED !== 'true') {
+    return res.status(404).json({ message: 'Customer navigation is unavailable.' });
+  }
+  return next();
+}
 
 router.get('/health', async (_req, res) => {
   const result = await getReadiness(prisma);
@@ -106,6 +114,9 @@ router.get('/call-list/due', authMiddleware, requireRole('CRE', 'CCM'), getDueCa
 router.post('/call-list', authMiddleware, requireRole('Admin', 'GM', 'CCM'), createManualCallListEntry);
 router.get('/customers', authMiddleware, getCustomers);
 router.get('/customers/:id', authMiddleware, getCustomerById);
+router.post('/customer-navigation', customerNavigationEnabled, authMiddleware, createCustomerNavigation);
+router.post('/customer-navigation/:direction', customerNavigationEnabled, authMiddleware, navigateCustomer);
+router.delete('/customer-navigation', customerNavigationEnabled, authMiddleware, invalidateCustomerNavigation);
 router.post('/customers', authMiddleware, requireRole('Admin', 'GM', 'CCM'), createCustomer);
 router.patch('/customers/:id/profile', authMiddleware, requireRole('CRE'), updateCreCustomerProfile);
 router.get('/appointments', authMiddleware, requireRole('Admin', 'GM', 'CCM', 'CRE', 'Free-Service CRE'), getAppointments);

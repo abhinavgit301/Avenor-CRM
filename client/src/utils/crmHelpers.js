@@ -21,6 +21,13 @@ export function formatDate(value) {
   return value ? new Date(value).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
 }
 
+export function formatWorkshopDate(value, timeZone, withTime = false) {
+  return value ? new Date(value).toLocaleString('en-IN', {
+    timeZone, day: '2-digit', month: 'short', year: 'numeric',
+    ...(withTime ? { hour: '2-digit', minute: '2-digit' } : {}),
+  }) : '—';
+}
+
 export function sortRepairOrderVisits(visits = []) {
   return [...visits].sort((left, right) => {
     const leftDate = new Date(left.visitDate || left.importedDetails?.visitDate || left.importedDetails?.roDate || '').getTime();
@@ -157,6 +164,9 @@ export function masterListQuery(filters) {
   if (filters.creId) params.set('creId', filters.creId);
   if (filters.dueCategory) params.set('dueCategory', filters.dueCategory);
   if (filters.repairType) params.set('repairType', filters.repairType);
+  for (const key of ['dateYear', 'dateMonth', 'dateDay']) {
+    if (filters[key]) params.set(key, filters[key]);
+  }
   const query = params.toString();
   return query ? `?${query}` : '';
 }

@@ -25,6 +25,7 @@ function fixture({
   rollbackStatus = 'permanently_deleted',
   rollbackSupported = true,
   batchRollback = {},
+  rawQueryHook,
 } = {}) {
   const record = {
     id: recordId,
@@ -72,6 +73,7 @@ function fixture({
   const vehicle = {
     id: 'created-vehicle',
     vin: 'LEGACY-VIN',
+    physicalVehicleId: 'physical-1',
     registrationNumber: null,
     make: 'Hyundai',
     model: 'i20',
@@ -168,11 +170,29 @@ function fixture({
     if (expected && typeof expected === 'object' && 'in' in expected) return expected.in.includes(row[field]);
     return row[field] === expected;
   });
+  const rawQueries = [];
   const createTransaction = (transactionState) => {
     const tx = {
       ...snapshotInvalidationMock(transactionState.invalidation),
       $queryRaw: async () => [],
-      $queryRawUnsafe: async () => [],
+      $queryRawUnsafe: async (sql, ...args) => {
+        rawQueries.push({ sql, args });
+        let rows = [];
+        if (sql.includes('SELECT "id", "physicalVehicleId" FROM "workshop_visits"')) {
+          rows = transactionState.tables.workshopVisit
+            .filter(({ id }) => args[0].includes(id))
+            .map(({ id, physicalVehicleId }) => ({ id, physicalVehicleId }))
+            .sort((left, right) => left.id.localeCompare(right.id));
+        } else if (sql.includes('SELECT "id", "physicalVehicleId" FROM "vehicles"')) {
+          rows = transactionState.tables.vehicle
+            .filter(({ id }) => args[0].includes(id))
+            .map(({ id, physicalVehicleId }) => ({ id, physicalVehicleId }))
+            .sort((left, right) => left.id.localeCompare(right.id));
+        } else if (sql.includes('FROM "physical_vehicles"')) {
+          rows = args[0].map((id) => ({ id }));
+        }
+        return rawQueryHook?.({ sql, args, rows, rawQueries }) ?? rows;
+      },
       importBatch: {
         findMany: async () => structuredClone(transactionState.batches),
         findUnique: async ({ where }) => structuredClone(transactionState.batches.find(({ id }) => id === where.id) || null),
@@ -224,8 +244,71 @@ function fixture({
       return result;
     },
   };
-  return { database, state };
+  return { database, state, rawQueries };
 }
+
+test('cleanup locks physical vehicles before visits', async () => {
+  const { database, state, rawQueries } = fixture({
+    batchStatus: 'completed', rollbackStatus: 'pending', rollbackSupported: false,
+  });
+  const preview = await previewLegacyImportCleanup(batchId, database);
+  await cleanupLegacyImport(batchId, 'admin-1', preview.confirmationToken, database);
+  const physical = rawQueries.findIndex(({ sql }) => sql.includes('FROM "physical_vehicles"'));
+  const visit = rawQueries.findIndex(({ sql }) => sql.includes('FROM "workshop_visits"') && sql.includes('FOR UPDATE'));
+  assert.ok(visit >= 0);
+  assert.ok(physical >= 0 && physical < visit);
+  assert.match(rawQueries[physical].sql, /ORDER BY "id" COLLATE "C" FOR UPDATE/);
+  assert.deepEqual(rawQueries[physical].args, [['physical-1']]);
+  assert.equal(state.tables.workshopVisit.length, 0);
+});
+
+test('cleanup rejects changed visit relationships without deleting or auditing', async () => {
+  let linkReads = 0;
+  const { database, state } = fixture({
+    batchStatus: 'completed', rollbackStatus: 'pending', rollbackSupported: false,
+    rawQueryHook: ({ sql, rows }) => {
+      if (sql.includes('SELECT "id", "physicalVehicleId" FROM "workshop_visits"') && ++linkReads === 2) {
+        return rows.map((row) => ({ ...row, physicalVehicleId: 'physical-2' }));
+      }
+      return rows;
+    },
+  });
+  const preview = await previewLegacyImportCleanup(batchId, database);
+  await assert.rejects(
+    cleanupLegacyImport(batchId, 'admin-1', preview.confirmationToken, database),
+    LegacyImportReconciliationConflict,
+  );
+  assert.equal(state.tables.workshopVisit.length, 1);
+  assert.equal(state.auditLogs.length, 0);
+});
+
+test('cleanup rejects a missing physical vehicle lock', async () => {
+  const { database, state } = fixture({
+    batchStatus: 'completed', rollbackStatus: 'pending', rollbackSupported: false,
+    rawQueryHook: ({ sql, rows }) => sql.includes('FROM "physical_vehicles"') ? [] : rows,
+  });
+  const preview = await previewLegacyImportCleanup(batchId, database);
+  await assert.rejects(
+    cleanupLegacyImport(batchId, 'admin-1', preview.confirmationToken, database),
+    LegacyImportReconciliationConflict,
+  );
+  assert.equal(state.tables.workshopVisit.length, 1);
+  assert.equal(state.auditLogs.length, 0);
+});
+
+test('cleanup rolls back visit deletion when a later deletion fails', async () => {
+  const { database, state } = fixture({
+    createParents: true, failDelete: 'vehicle',
+    batchStatus: 'completed', rollbackStatus: 'pending', rollbackSupported: false,
+  });
+  const preview = await previewLegacyImportCleanup(batchId, database);
+  await assert.rejects(
+    cleanupLegacyImport(batchId, 'admin-1', preview.confirmationToken, database),
+    /Injected transactional delete failure for vehicle/,
+  );
+  assert.equal(state.tables.workshopVisit.length, 1);
+  assert.equal(state.auditLogs.length, 0);
+});
 
 test('reports historical evidence and exactly cleans an eligible retained CREATE record', async () => {
   const { database, state } = fixture({

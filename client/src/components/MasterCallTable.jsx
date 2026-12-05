@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import { PhoneCall } from 'lucide-react';
-import { formatVehicleAge, isPastDueDate } from '../utils/crmHelpers.js';
+import { formatVehicleAge, formatWorkshopDate, isPastDueDate } from '../utils/crmHelpers.js';
 import { RepairTypeBadge, RepairTypeLegend } from './RepairTypeParts.jsx';
 import SpacerRow from './SpacerRow.jsx';
 import { useWindowRows } from '../hooks/useWindowRows.js';
@@ -20,13 +20,14 @@ const MasterCallRow = memo(function MasterCallRow({
   onChangeAssignee,
   measureRef,
   index,
+  dateDisplayTimeZone,
 }) {
   const name = record.name || record.customerName;
   const dueDate = record.dueDate ? new Date(record.dueDate) : null;
   return (
     <tr ref={measureRef} data-index={index}>
       <td><RepairTypeBadge type={record.type} /></td>
-      <td className={isPastDueDate(dueDate) ? 'due-overdue' : undefined}>{record.dueDate ? dueDate.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : '—'}</td>
+      <td className={isPastDueDate(dueDate) ? 'due-overdue' : undefined}>{dateDisplayTimeZone ? formatWorkshopDate(record.dueDate, dateDisplayTimeZone) : record.dueDate ? dueDate.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : '—'}</td>
       <td>{canOpenProfile ? (
         <button type="button" className="text-link" onClick={() => onOpenProfile(record)}>
           {name || '—'}
@@ -84,6 +85,7 @@ function MasterCallTableBase({
   onOpenProfile,
   onStartCall,
   onChangeAssignee,
+  dateDisplayTimeZone,
 }) {
   const showCallColumn = dueMode || (currentRole === 'CRE' && activeView === 'Master list' && !assignable);
   const canOpenProfile = dueMode || ['CCM', 'CRE'].includes(currentRole);
@@ -105,6 +107,7 @@ function MasterCallTableBase({
       onOpenProfile={onOpenProfile}
       onStartCall={onStartCall}
       onChangeAssignee={onChangeAssignee}
+      dateDisplayTimeZone={dateDisplayTimeZone}
     />
   );
   return (

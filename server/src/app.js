@@ -4,6 +4,7 @@ import apiRoutes from './routes/api.js';
 import { createSecurityMiddleware, getAllowedOrigins } from './middleware/securityMiddleware.js';
 import { callListCacheMiddleware } from './utils/callListCache.js';
 import { performanceDirtyMiddleware } from './utils/performanceDirty.js';
+import { getWorkshopTimezone } from './utils/workshopTime.js';
 
 const app = express();
 const securityMiddleware = createSecurityMiddleware(getAllowedOrigins());
@@ -28,6 +29,13 @@ app.use((req, res, next) => {
 });
 
 app.use(securityMiddleware);
+app.use((req, res, next) => {
+  if (req.path === '/api/v1/call-list' || req.path === '/api/v1/follow-ups') {
+    res.set('X-Workshop-Timezone', getWorkshopTimezone());
+    res.set('Access-Control-Expose-Headers', 'X-Workshop-Timezone');
+  }
+  next();
+});
 
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));

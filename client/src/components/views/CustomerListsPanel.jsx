@@ -1,5 +1,5 @@
 import { PhoneCall, Plus, Trash2 } from 'lucide-react';
-import { dueViews, followUpViews, formatVehicleAge, isPastDueDate } from '../../utils/crmHelpers.js';
+import { dueViews, followUpViews, formatVehicleAge, formatWorkshopDate, isPastDueDate } from '../../utils/crmHelpers.js';
 
 export default function CustomerListsPanel(props) {
   const {
@@ -55,6 +55,7 @@ export default function CustomerListsPanel(props) {
     visibleDueRecords,
     visibleFollowUpTableRecords,
     visibleFollowUps,
+    workshopTimeZone,
   } = props;
   return (
     <>
@@ -132,7 +133,7 @@ export default function CustomerListsPanel(props) {
                         <th>Status</th>
                         <th>Scheduled apt</th>
                         <th>Allocated CRE</th>
-                        <th>Call on</th>
+                        <th>Call On</th>
                         <th>Action</th>
                       </tr>
                     </thead>
@@ -155,7 +156,7 @@ export default function CustomerListsPanel(props) {
                             <td><span className="badge badge-neutral">{record?.status || 'pending'}</span></td>
                             <td>{record?.scheduledAppointment ? new Date(record.scheduledAppointment.scheduledAt).toLocaleString() : '—'}</td>
                             <td>{followUp.cre?.name || record?.assigneeName || 'Unassigned'}</td>
-                            <td>{new Date(followUp.followUpAt).toLocaleString()}</td>
+                            <td>{formatWorkshopDate(followUp.followUpAt, workshopTimeZone, true)}</td>
                             <td>
                               <div className="inline-actions">
                                 {currentRole === 'CRE' && (

@@ -40,6 +40,8 @@ export const requiredFiles = [
   ['server/prisma/migrations/20261027000000_free_service_warranty_followup_categories/migration.sql', 'SELECT 1;\n'],
   ['server/prisma/migrations/20261121000000_nullable_unlinked_assignment_history/migration.sql',
     'ALTER TABLE "cre_assignment_history" ALTER COLUMN "vehicleId" DROP NOT NULL;\n'],
+  ['server/prisma/migrations/20261205000000_customer_navigation_sequences/migration.sql', 'SELECT 1;\n'],
+  ['server/prisma/migrations/20261206000000_auth_sessions/migration.sql', 'SELECT 1;\n'],
   ['server/src/server.js', 'console.log("test server");\n'],
   ['client/index.html', '<html><body><script type="module" src="/src/main.jsx"></script></body></html>\n'],
   ['client/package.json', '{"name":"test-client"}\n'],

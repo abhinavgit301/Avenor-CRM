@@ -76,8 +76,40 @@ model User {
   followUps              FollowUp[]                  @relation("FollowUpCre")
   gm                     User?                       @relation("GmCcmTeam", fields: [gmId], references: [id], onDelete: SetNull)
   managedCcms            User[]                      @relation("GmCcmTeam")
+  customerNavigationSequences CustomerNavigationSequence[]
+  authSessions           AuthSession[]
 
   @@map("users")
+}
+
+model AuthSession {
+  id        String    @id @db.Uuid
+  userId    String
+  expiresAt DateTime  @db.Timestamptz(6)
+  revokedAt DateTime? @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt], map: "auth_sessions_expiry_idx")
+  @@map("auth_sessions")
+}
+
+model CustomerNavigationSequence {
+  tokenHash String   @id
+  ownerId   String
+  list      String
+  scope     Json
+  filters   Json
+  entries   Json
+  position  Int
+  version   BigInt   @default(0)
+  expiresAt DateTime @db.Timestamptz(6)
+
+  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt], map: "customer_navigation_sequences_expiry_idx")
+  @@index([ownerId], map: "customer_navigation_sequences_owner_idx")
+  @@map("customer_navigation_sequences")
 }
 
 model DeletedUserIdentity {

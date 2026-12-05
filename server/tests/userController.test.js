@@ -2,6 +2,7 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
+import { randomUUID } from 'node:crypto';
 
 process.env.DATABASE_URL ||= 'postgresql://test-only.invalid/test';
 process.env.JWT_SECRET ||= 'user-controller-test-secret-with-at-least-32-characters';
@@ -150,6 +151,7 @@ test('GM team picker returns only teams in that GM scope and CREs within those t
 
 test('Admin can create an ADMIN account that can log in; response omits password hash', async (t) => {
   const users = setupUserStore(t);
+  replaceMethod(t, prisma, '$executeRaw', async () => 1);
   const newAdmin = {
     name: 'New Administrator',
     username: 'new.admin',
@@ -250,6 +252,8 @@ test('username uniqueness race returns a conflict instead of a server error', as
 
 test('database-backed login and JWT authorization preserve every supported user role', async (t) => {
   const users = setupUserStore(t);
+  replaceMethod(t, prisma, '$executeRaw', async () => 1);
+  replaceMethod(t, prisma, '$queryRaw', async () => [{ active: 1 }]);
   const password = 'a-strong-password';
   const passwordHash = await bcrypt.hash(password, 10);
   const roles = ['ADMIN', 'GM', 'CCM', 'CRE', 'FREE_SERVICE_CRE'];
@@ -477,7 +481,8 @@ test('deactivating a CRE unassigns active work, and permanent deletion archives 
   });
   assert.equal(users.some(({ id }) => id === 'cre-to-deactivate'), false);
 
-  const token = jwt.sign({ sub: 'cre-to-deactivate' }, process.env.JWT_SECRET);
+  replaceMethod(t, prisma, '$queryRaw', async () => [{ active: 1 }]);
+  const token = jwt.sign({ sub: 'cre-to-deactivate' }, process.env.JWT_SECRET, { expiresIn: '5m', jwtid: randomUUID() });
   let continued = false;
   const authResponse = responseRecorder();
   await authMiddleware({

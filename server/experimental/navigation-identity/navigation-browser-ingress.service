@@ -1,0 +1,26 @@
+[Unit]
+Description=Experimental navigation browser credential ingress
+After=network.target
+
+[Service]
+Type=simple
+User=nav-browser
+Group=nav-browser
+WorkingDirectory=/opt/navigation-authentication-authority/server
+EnvironmentFile=/etc/navigation-lab/browser.conf
+LoadCredential=database-url:/etc/navigation-lab/credentials/browser-database-url
+LoadCredential=tls-key:/etc/navigation-lab/credentials/browser-tls-key
+ExecStart=/usr/bin/node /opt/navigation-authentication-authority/server/experimental/navigation-identity/startBrowserIngress.js
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

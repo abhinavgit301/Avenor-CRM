@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { prisma } from '../src/config/prisma.js';
 import { authMiddleware } from '../src/middleware/authMiddleware.js';
@@ -8,7 +9,7 @@ import { evictAllAuthUsers, getAuthCacheStats, loadAuthUser, resetAuthCacheForTe
 
 process.env.JWT_SECRET ||= 'auth-cache-test-secret-with-at-least-32-characters';
 const SECRET = process.env.JWT_SECRET;
-const token = (sub) => jwt.sign({ sub }, SECRET, { expiresIn: '5m' });
+const token = (sub) => jwt.sign({ sub }, SECRET, { expiresIn: '5m', jwtid: randomUUID() });
 
 function makeRes() {
   return {
@@ -29,16 +30,19 @@ async function authenticate(sub) {
 
 async function withUserTable(initial, fn) {
   const original = prisma.user.findUnique;
+  const originalQuery = prisma.$queryRaw;
   const state = { row: initial, lookups: 0 };
   prisma.user.findUnique = async ({ where } = {}) => {
     state.lookups += 1;
     return state.row && (!where?.id || where.id === state.row.id) ? { ...state.row } : null;
   };
+  prisma.$queryRaw = async () => [{ active: 1 }];
   resetAuthCacheForTests();
   try {
     await fn(state);
   } finally {
     prisma.user.findUnique = original;
+    prisma.$queryRaw = originalQuery;
     delete process.env.AUTH_CACHE_TTL_SECONDS;
     resetAuthCacheForTests();
   }

@@ -293,9 +293,11 @@ async function lockRollbackRecords(transaction, changes) {
   const records = [...new Map(changes.map(({ entityType, entityId }) => [
     `${entityType}:${entityId}`,
     { entityType, entityId },
-  ])).values()].sort((left, right) => (
-    `${entityTables[left.entityType]}:${left.entityId}`.localeCompare(`${entityTables[right.entityType]}:${right.entityId}`)
-  ));
+  ])).values()].sort((left, right) => {
+    const leftKey = `${entityTables[left.entityType]}:${left.entityId}`;
+    const rightKey = `${entityTables[right.entityType]}:${right.entityId}`;
+    return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+  });
   for (const { entityType, entityId } of records) {
     const table = entityTables[entityType];
     if (!table) throw new ImportRollbackConflict(`Unsupported recorded entity type: ${entityType}.`);
@@ -351,12 +353,57 @@ export async function rollbackImportBatch(importBatchId, adminId, database = pri
 
     const ccmIds = [...new Set(batch.changes.map(({ ccmId }) => ccmId).filter(Boolean))].sort();
     for (const ccmId of ccmIds) await lockCcmAllocationTeam(transaction, ccmId);
-    const physicalVehicleIds = [...new Set(batch.changes
-      .filter(({ entityType }) => entityType === 'WorkshopVisit' || entityType === 'Vehicle')
-      .map((change) => change.after?.physicalVehicleId)
-      .filter(Boolean))].sort();
+    const visitIds = [...new Set(batch.changes
+      .filter(({ entityType }) => entityType === 'WorkshopVisit')
+      .map(({ entityId }) => entityId))];
+    const vehicleIds = [...new Set(batch.changes
+      .filter(({ entityType }) => entityType === 'Vehicle')
+      .map(({ entityId }) => entityId))];
+    const [visitLinks, vehicleLinks] = await Promise.all([
+      visitIds.length && typeof transaction.workshopVisit.findMany === 'function'
+        ? transaction.workshopVisit.findMany({
+          where: { id: { in: visitIds } },
+          select: { id: true, physicalVehicleId: true },
+        })
+        : [],
+      vehicleIds.length && typeof transaction.vehicle.findMany === 'function'
+        ? transaction.vehicle.findMany({
+          where: { id: { in: vehicleIds } },
+          select: { id: true, physicalVehicleId: true },
+        })
+        : [],
+    ]);
+    const physicalVehicleIds = [...new Set([
+      ...batch.changes
+        .filter(({ entityType }) => entityType === 'WorkshopVisit' || entityType === 'Vehicle')
+        .flatMap((change) => [change.before?.physicalVehicleId, change.after?.physicalVehicleId]),
+      ...visitLinks.map(({ physicalVehicleId }) => physicalVehicleId),
+      ...vehicleLinks.map(({ physicalVehicleId }) => physicalVehicleId),
+    ].filter(Boolean))].sort();
     await lockPhysicalVehicles(transaction, physicalVehicleIds);
     await lockRollbackRecords(transaction, batch.changes);
+    if (visitIds.length || vehicleIds.length) {
+      const lockedPhysicalSet = new Set(physicalVehicleIds);
+      const [currentVisitLinks, currentVehicleLinks] = await Promise.all([
+        visitIds.length && typeof transaction.workshopVisit.findMany === 'function'
+          ? transaction.workshopVisit.findMany({
+            where: { id: { in: visitIds } },
+            select: { id: true, physicalVehicleId: true },
+          })
+          : [],
+        vehicleIds.length && typeof transaction.vehicle.findMany === 'function'
+          ? transaction.vehicle.findMany({
+            where: { id: { in: vehicleIds } },
+            select: { id: true, physicalVehicleId: true },
+          })
+          : [],
+      ]);
+      if ([...currentVisitLinks, ...currentVehicleLinks].some(({ physicalVehicleId }) => (
+        physicalVehicleId && !lockedPhysicalSet.has(physicalVehicleId)
+      ))) {
+        throw new ImportRollbackConflict('A vehicle or repair order physical identity changed during rollback. Retry the rollback.');
+      }
+    }
     batch = await transaction.importBatch.findUnique({
       where: { id: importBatchId },
       include: { changes: { orderBy: { sequence: 'desc' } } },
