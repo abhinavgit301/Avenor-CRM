@@ -56,11 +56,23 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
       if (month === '1') await slowRequest;
       const impossible = month === '4' && url.searchParams.get('dateDay') === '31';
       body = {
-        records: impossible ? [] : [{
-          id: 'master', customerId: 'customer', vehicleId: 'vehicle', name: month ? `Month ${month}` : 'Master',
-          vin: 'VIN', ccmId: 'team', dueDate: '2024-11-14T18:30:00Z',
-        }],
-        total: impossible ? 0 : 1, offset: Number(url.searchParams.get('offset') || 0), hasMore: !month,
+        records: impossible ? [] : [
+          {
+            id: 'master', customerId: 'customer', vehicleId: 'vehicle', name: month ? `Month ${month}` : 'Master',
+            vin: 'VIN', ccmId: 'team', dueDate: '2024-11-14T18:30:00Z',
+          },
+          {
+            id: 'free-projection', customerId: 'customer', vehicleId: 'vehicle-free', name: 'Free Projection',
+            vin: 'VIN-FREE', ccmId: 'team', dueDate: null, dueCategory: null,
+            freeServiceNextDueDate: '2027-01-31T18:30:00Z',
+          },
+          {
+            id: 'no-projection', customerId: 'customer', vehicleId: 'vehicle-empty', name: 'No Projection',
+            vin: 'VIN-EMPTY', ccmId: 'team', dueDate: null, dueCategory: null,
+            freeServiceNextDueDate: null,
+          },
+        ],
+        total: impossible ? 0 : 3, offset: Number(url.searchParams.get('offset') || 0), hasMore: !month,
       };
     } else if (path === '/follow-ups') {
       const source = url.searchParams.get('source');
@@ -83,6 +95,18 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
       const filters = page.locator('[aria-label="Master Call List filters"]');
       await filters.getByLabel('Month', { exact: true }).waitFor();
       await page.getByText('15 Nov 2024', { exact: true }).first().waitFor();
+      const rowForName = (name) => page.getByRole('row').filter({
+        has: page.getByRole('button', { name, exact: true }),
+      });
+      const freeProjectionRow = rowForName('Free Projection');
+      const freeProjectionDueCell = freeProjectionRow.locator('td').nth(1);
+      assert.equal((await freeProjectionDueCell.textContent()).trim(), 'Feb 2027');
+      assert.equal(await freeProjectionDueCell.getAttribute('class'), null);
+      const normalDueCell = rowForName('Master').locator('td').nth(1);
+      assert.match((await normalDueCell.textContent()).trim(), /15 Nov 2024/);
+      assert.match(await normalDueCell.getAttribute('class'), /due-overdue/);
+      const noProjectionDueCell = rowForName('No Projection').locator('td').nth(1);
+      assert.equal((await noProjectionDueCell.textContent()).trim(), '—');
       const dayResponse = page.waitForResponse((response) => response.url().includes('dateDay=15') && response.url().includes('/call-list'));
       await filters.getByLabel('Date', { exact: true }).selectOption('15');
       await dayResponse;

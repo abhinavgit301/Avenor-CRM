@@ -139,8 +139,9 @@ export default function CustomerListsPanel(props) {
                     </thead>
                     <tbody>
                       {visibleFollowUps.map((followUp) => {
-                        const record = (followUp.vehicleId && calls.find((entry) => entry.vehicleId === followUp.vehicleId))
-                          || calls.find((entry) => entry.customerId === followUp.customer.id);
+                        const record = followUp.serviceRecord
+                          || (followUp.vehicleId && calls.find((entry) => entry.vehicleId === followUp.vehicleId))
+                          || (!followUp.vehicleId && calls.find((entry) => entry.customerId === followUp.customer.id));
                         const dueValue = followUp.source === 'FREE_SERVICE' ? followUp.milestone?.dueDate : followUp.source === 'WARRANTY' ? null : record?.dueDate;
                         const typeLabel = followUp.source === 'FREE_SERVICE' ? `Free service ${followUp.milestone?.milestone ?? ''}`.trim() : followUp.source === 'WARRANTY' ? 'Warranty' : record?.type;
                         return (

@@ -102,6 +102,42 @@ test('candidate loading matches full-scan cohorts and preserves canonical rows a
       ] },
       allocations: [], monthlyDataEntries: [], appointments: [], customer: { appointments: [] },
     } }),
+    makeRow('expired-exact', 'expired-exact', [], { vehicle: {
+      id: 'vehicle-expired-exact', customerId: 'customer-expired-exact', model: null,
+      saleDate: new Date(2023, 7, 4), registrationNumber: null,
+      physicalVehicleId: 'physical-expired-exact',
+      physicalVehicle: { workshopVisits: [] },
+      allocations: [], monthlyDataEntries: [], appointments: [], customer: { appointments: [] },
+    } }),
+    makeRow('expired-six', 'expired-six', [], { vehicle: {
+      id: 'vehicle-expired-six', customerId: 'customer-expired-six', model: null,
+      saleDate: new Date(2024, 1, 4), registrationNumber: null,
+      physicalVehicleId: 'physical-expired-six',
+      physicalVehicle: { workshopVisits: [] },
+      allocations: [], monthlyDataEntries: [], appointments: [], customer: { appointments: [] },
+    } }),
+    makeRow('expired-fallback', 'expired-fallback', [{
+      id: 'expired-fallback-sale',
+      visitDate: null,
+      importedDetails: { saleDate: '2023-08-04T00:00:00.000Z', workType: 'Unknown' },
+    }], { vehicle: {
+      id: 'vehicle-expired-fallback', customerId: 'customer-expired-fallback', model: null,
+      saleDate: null, registrationNumber: null,
+      physicalVehicleId: 'physical-expired-fallback',
+      physicalVehicle: { workshopVisits: [{
+        id: 'expired-fallback-sale',
+        visitDate: null,
+        importedDetails: { saleDate: '2023-08-04T00:00:00.000Z', workType: 'Unknown' },
+      }] },
+      allocations: [], monthlyDataEntries: [], appointments: [], customer: { appointments: [] },
+    } }),
+    makeRow('expired-outside', 'expired-outside', [], { vehicle: {
+      id: 'vehicle-expired-outside', customerId: 'customer-expired-outside', model: null,
+      saleDate: new Date(2022, 7, 4), registrationNumber: null,
+      physicalVehicleId: 'physical-expired-outside',
+      physicalVehicle: { workshopVisits: [] },
+      allocations: [], monthlyDataEntries: [], appointments: [], customer: { appointments: [] },
+    } }),
     makeRow('outside', 'outside', [visit('2023-02-01', 'Paid Service')]),
     makeRow('duplicate-candidate', 'duplicate', [visit('2025-11-10', 'Paid Service')]),
     makeRow('duplicate-canonical', 'duplicate', [], { ownerUserId: 'owner', vehicle: null }),
@@ -110,28 +146,37 @@ test('candidate loading matches full-scan cohorts and preserves canonical rows a
   const originalMaster = prisma.masterCallList.findMany;
   const originalUser = prisma.user.findMany;
   const calls = [];
+  function matches(row, condition) {
+    if (condition.AND) return condition.AND.every((entry) => matches(row, entry));
+    if (condition.OR) return condition.OR.some((entry) => matches(row, entry));
+    if (condition.ccmId && row.ccmId !== condition.ccmId) return false;
+    if (condition.id?.gt && !(row.id > condition.id.gt)) return false;
+    if (condition.vin?.in && !condition.vin.in.includes(row.vin)) return false;
+    const vehicle = condition.vehicle?.is;
+    if (vehicle && Object.hasOwn(vehicle, 'saleDate')) {
+      if (vehicle.saleDate === null) {
+        if (row.vehicle?.saleDate != null) return false;
+      } else {
+        const saleDate = row.vehicle?.saleDate;
+        if (!saleDate
+          || (vehicle.saleDate.gte && saleDate < vehicle.saleDate.gte)
+          || (vehicle.saleDate.lt && saleDate >= vehicle.saleDate.lt)) return false;
+      }
+    }
+    const some = vehicle?.physicalVehicle?.is?.workshopVisits?.some;
+    if (some) {
+      const visits = row.vehicle?.physicalVehicle?.workshopVisits || [];
+      if (some.importedDetails) return visits.some(({ importedDetails }) => importedDetails?.saleDate != null);
+      const ranges = some.OR ? some.OR.map(({ visitDate }) => visitDate) : [some.visitDate];
+      return visits.some(({ visitDate }) => visitDate
+        && ranges.some(({ gte, lt }) => (!gte || visitDate >= gte) && (!lt || visitDate < lt)));
+    }
+    return true;
+  }
   prisma.user.findMany = async () => [];
   prisma.masterCallList.findMany = async (args) => {
     calls.push(args);
-    const conditions = args.where.AND || [args.where];
-    let matching = rows.filter((row) => row.ccmId === 'ccm-a');
-    const candidate = conditions.find((condition) => condition.vehicle?.is?.physicalVehicle);
-    const vinCondition = conditions.find((condition) => condition.vin?.in);
-    const idCondition = conditions.find((condition) => condition.id?.gt);
-    const cursorCondition = conditions.find((condition) => condition.OR?.[0]?.createdAt);
-    if (candidate) {
-      const ranges = candidate.vehicle.is.physicalVehicle.is.workshopVisits.some.OR.map(({ visitDate }) => visitDate);
-      matching = matching.filter((row) => row.vehicle?.physicalVehicle.workshopVisits.some(
-        ({ visitDate }) => ranges.some(({ gte, lt }) => visitDate >= gte && visitDate < lt),
-      ));
-    }
-    if (vinCondition) matching = matching.filter((row) => vinCondition.vin.in.includes(row.vin));
-    if (idCondition) matching = matching.filter((row) => row.id > idCondition.id.gt);
-    if (cursorCondition) {
-      const { createdAt, id } = cursorCondition.OR[1];
-      matching = matching.filter((row) => row.createdAt < createdAt
-        || (row.createdAt.getTime() === createdAt.getTime() && row.id < id.lt));
-    }
+    const matching = rows.filter((row) => matches(row, args.where));
     matching.sort(args.orderBy.id === 'asc'
       ? (a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0
       : (a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1));
@@ -150,11 +195,12 @@ test('candidate loading matches full-scan cohorts and preserves canonical rows a
     calls.length = 0;
     const narrowed = await loadDueCohorts(where, now, user);
     assert.deepEqual(narrowed, full);
-    assert.deepEqual(narrowed.oneYear.map(({ id }) => id), ['paid', 'post-free']);
-    assert.deepEqual(narrowed.sixMonth.map(({ id }) => id), ['six']);
+    assert.deepEqual(narrowed.oneYear.map(({ id }) => id), ['expired-exact', 'expired-fallback', 'paid', 'post-free']);
+    assert.deepEqual(narrowed.sixMonth.map(({ id }) => id), ['expired-six', 'six']);
     assert.deepEqual(calls[0].select, { id: true, vin: true });
     assert.ok(calls[1].where.AND[1].vin.in.includes('duplicate'));
     assert.ok(!calls[1].where.AND[1].vin.in.includes('outside'));
+    assert.ok(!calls[1].where.AND[1].vin.in.includes('expired-outside'));
     assert.ok(!calls[1].where.AND[1].vin.in.includes('other-team'));
   } finally {
     prisma.masterCallList.findMany = originalMaster;

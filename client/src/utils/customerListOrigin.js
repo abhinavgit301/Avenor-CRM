@@ -3,6 +3,8 @@ const LISTS = {
   'Due 1-Year': 'due_1_year',
   Warranty: 'warranty',
   'Free Service': 'free_service',
+  'Follow-up Warranty': 'follow_up_warranty',
+  'Follow-up Free Service': 'follow_up_free_service',
   'Master list': 'master',
 };
 

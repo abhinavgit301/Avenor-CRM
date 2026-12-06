@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma.js';
 import { hasDateComponents } from '../utils/dateComponents.js';
 import { appointmentVisibilityWhere } from '../utils/appointmentAccess.js';
@@ -11,6 +12,9 @@ import {
   countRemainingFreeServiceMilestones,
   DAILY_TARGETS,
   freeServiceCustomerIdsForMonth,
+  freeServiceExpirySaleDateBefore,
+  freeServiceExpirySaleDateRanges,
+  getNextFreeServiceDueDate,
   getServiceLifecycle,
   buildQuotaRows,
   buildQuotaNotifications,
@@ -173,6 +177,15 @@ function usableMobileNumber(value) {
   return mobile && mobile !== '-' && mobile !== '—' ? mobile : null;
 }
 
+function linkedVehicleCcmWhere(ccmId) {
+  return {
+    OR: [
+      { vehicleId: null },
+      { vehicle: { is: { ccmId } } },
+    ],
+  };
+}
+
 export function getVisibilityWhere(user) {
   const role = normalizeRole(user?.role);
 
@@ -180,14 +193,17 @@ export function getVisibilityWhere(user) {
     return {};
   }
 
+  const ccmId = user?.ccmId || 'no-access';
+
   if (role === 'CCM') {
-    return { ccmId: user?.ccmId || 'no-access' };
+    return { ccmId, ...linkedVehicleCcmWhere(ccmId) };
   }
 
   if (role === 'CRE') {
     return {
-      ccmId: user?.ccmId || 'no-access',
+      ccmId,
       ownerUserId: user?.id || 'no-access',
+      ...linkedVehicleCcmWhere(ccmId),
     };
   }
 
@@ -997,10 +1013,11 @@ export async function loadCallListRecords(
     const previousRows = processedRows;
     for (const row of page) {
       const visits = row.vehicle?.physicalVehicle?.workshopVisits || [];
-      const serviceLifecycle = getServiceLifecycle({
+      const serviceRecord = {
         saleDate: row.vehicle?.saleDate,
         workshopVisits: visits,
-      }, now);
+      };
+      const serviceLifecycle = getServiceLifecycle(serviceRecord, now);
       const record = {
         id: row.id,
         createdAt: row.createdAt,
@@ -1025,6 +1042,7 @@ export async function loadCallListRecords(
         dueDate: serviceLifecycle.referenceDate
           ? getYearlyDueDate([{ visitDate: serviceLifecycle.referenceDate }])
           : null,
+        freeServiceNextDueDate: getNextFreeServiceDueDate(serviceRecord, now, serviceLifecycle),
         scheduledAppointment: [
           ...(row.vehicle?.appointments || []),
           ...(row.vehicle?.customer?.appointments || []),
@@ -1276,7 +1294,7 @@ export async function loadCallListPageTwoPhase({
     const ccmId = user?.ccmId || 'no-access';
     const selectedMasters = masterIds.length
       ? await db.masterCallList.findMany({
-        where: { ccmId, id: { in: masterIds } },
+        where: { AND: [getVisibilityWhere(user), { id: { in: masterIds } }] },
         select: { vin: true },
       })
       : [];
@@ -1408,21 +1426,31 @@ export function isMasterCallListDueCandidateEnabled(env = process.env) {
 export function masterDueCandidateWhere(category, now) {
   const { oneYear, sixMonth } = dueCohortServiceDateRanges(now);
   let visitDate;
+  let expirySaleDateRanges;
   if (category === 'pastDue') {
     // The yearly due date uses calendar-year arithmetic. The margin covers leap days and
     // the local-day boundary; the lifecycle classifier remains the authoritative filter.
     visitDate = { lt: new Date(now.getFullYear() - 1, now.getMonth(), now.getDate() + 3) };
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const referenceDateExclusive = addMonths(today, -12);
+    referenceDateExclusive.setDate(referenceDateExclusive.getDate() + 2);
+    expirySaleDateRanges = [freeServiceExpirySaleDateBefore(referenceDateExclusive)];
   } else if (category === '1y') {
     visitDate = oneYear;
+    expirySaleDateRanges = freeServiceExpirySaleDateRanges([oneYear]);
   } else if (category === '6m') {
     visitDate = sixMonth;
+    expirySaleDateRanges = freeServiceExpirySaleDateRanges([sixMonth]);
   } else if (category === 'allDue') {
     return dueCohortCandidateWhere(now);
   } else {
     throw new Error(`Unsupported master due category: ${category}`);
   }
   return {
-    vehicle: { is: { physicalVehicle: { is: { workshopVisits: { some: { visitDate } } } } } },
+    OR: [
+      { vehicle: { is: { physicalVehicle: { is: { workshopVisits: { some: { visitDate } } } } } } },
+      ...expiredFreeServiceSaleDateCandidates(expirySaleDateRanges),
+    ],
   };
 }
 
@@ -1509,12 +1537,14 @@ export async function loadMasterDueCandidatePage({
 // The MasterCallList scope for one CRE's own due-list and performance figures: vehicles they
 // directly own on the master list, or that are actively allocated to them.
 export function creDueWhere(creId, ccmId) {
+  const authorizedCcmId = ccmId || 'no-access';
   return {
-    ccmId: ccmId || 'no-access',
+    ccmId: authorizedCcmId,
     OR: [
       { ownerUserId: creId || 'no-access' },
-      { vehicle: { is: { allocations: { some: { creId: creId || 'no-access', ccmId: ccmId || 'no-access', status: 'assigned' } } } } },
+      { vehicle: { is: { allocations: { some: { creId: creId || 'no-access', ccmId: authorizedCcmId, status: 'assigned' } } } } },
     ],
+    AND: [linkedVehicleCcmWhere(authorizedCcmId)],
   };
 }
 
@@ -1528,22 +1558,52 @@ export async function loadDueRecords(where, dueWindow, asOf = new Date(), user =
 export function dueCohortCandidateWhere(asOf) {
   const { oneYear, sixMonth } = dueCohortServiceDateRanges(asOf);
   return {
-    vehicle: {
-      is: {
-        physicalVehicle: {
+    OR: [
+      {
+        vehicle: {
           is: {
-            workshopVisits: {
-              some: { OR: [{ visitDate: oneYear }, { visitDate: sixMonth }] },
+            physicalVehicle: {
+              is: {
+                workshopVisits: {
+                  some: { OR: [{ visitDate: oneYear }, { visitDate: sixMonth }] },
+                },
+              },
+            },
+          },
+        },
+      },
+      ...expiredFreeServiceSaleDateCandidates(
+        freeServiceExpirySaleDateRanges([oneYear, sixMonth]),
+      ),
+    ],
+  };
+}
+
+function expiredFreeServiceSaleDateCandidates(saleDateRanges) {
+  // The range is only a superset; lifecycle classification enforces the exact cohort window.
+  return [
+    ...saleDateRanges.map((range) => ({
+      vehicle: { is: { saleDate: range } },
+    })),
+    {
+      vehicle: {
+        is: {
+          saleDate: null,
+          physicalVehicle: {
+            is: {
+              workshopVisits: {
+                some: { importedDetails: { path: ['saleDate'], not: Prisma.DbNull } },
+              },
             },
           },
         },
       },
     },
-  };
+  ];
 }
 
-// Any lifecycle reference in a due cohort must be a visit in one of these ranges. Include
-// all scoped rows for each candidate VIN so canonical selection remains unchanged.
+// Candidate windows include physical visits and sale dates whose third Free Service expiry can
+// fall in an exact cohort month. Lifecycle classification remains authoritative after loading.
 export async function loadDueCohorts(where, asOf = new Date(), user = null, {
   db = prisma, trace = null, maxCandidateVins = null, maxCandidateRows = null,
   maxDetailRowsPerChunk = null, maxVisitsPerVehicle = null, maxVisitsPerChunk = null, maxDueRecords = null,
@@ -1692,7 +1752,7 @@ async function loadDueCallListResponse(req, res) {
 
   const role = normalizeRole(req.user?.role);
   const where = role === 'CCM'
-    ? { ccmId: req.user?.ccmId || 'no-access' }
+    ? getVisibilityWhere(req.user)
     : creDueWhere(req.user?.id, req.user?.ccmId);
   const asOf = req[DUE_AS_OF];
   const cohortKey = `due-cohorts|${req.user?.id}|${role}|${req.user?.ccmId || ''}|${dueMonthKey(asOf)}`;
@@ -2299,7 +2359,7 @@ export async function discoverNavigationCustomerProfile(database, user, entry) {
   };
   const visitLinks = await database.workshopVisit.findMany({
     where: { id: { in: bounds.visitIds } },
-    select: { id: true, customerId: true, vehicleId: true, physicalVehicleId: true },
+    select: { id: true, customerId: true, vehicleId: true, physicalVehicleId: true, ccmId: true },
   });
   if (visitLinks.length !== bounds.visitIds.length) return null;
   const physicalIds = [...new Set([
@@ -2348,6 +2408,7 @@ export async function discoverNavigationCustomerProfile(database, user, entry) {
     witnessMasterIds,
     dealerUserIds,
     personnelIds,
+    ccmIds: [...new Set(linkedVehicles.map(({ ccmId }) => ccmId).filter(Boolean))],
   };
 }
 
@@ -2382,13 +2443,14 @@ export async function revalidateNavigationCustomerProfile(database, user, plan) 
   });
   const currentVisitLinks = await database.workshopVisit.findMany({
     where: { id: { in: bounds.visitIds } },
-    select: { id: true, customerId: true, vehicleId: true, physicalVehicleId: true },
+  select: { id: true, customerId: true, vehicleId: true, physicalVehicleId: true, ccmId: true },
   });
   const linksById = new Map(currentVisitLinks.map((visit) => [visit.id, visit]));
   if (visitLinks.some((visit) => {
     const current = linksById.get(visit.id);
     return !current || current.customerId !== visit.customerId
-      || current.vehicleId !== visit.vehicleId || current.physicalVehicleId !== visit.physicalVehicleId;
+      || current.vehicleId !== visit.vehicleId || current.physicalVehicleId !== visit.physicalVehicleId
+      || current.ccmId !== visit.ccmId;
   })) return null;
 
   const [customer] = await createCustomerBatchLoader(user, database, bounds)([entry.customerId]);

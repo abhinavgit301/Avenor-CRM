@@ -13,18 +13,22 @@ import {
   warrantyExpiryDate,
   warrantySaleDateRange,
 } from '../utils/serviceCalendar.js';
-import { filterMilestoneCompletionByVisits, syncFreeServiceMilestones } from '../utils/serviceLists.js';
+import {
+  filterMilestoneCompletionByVisits,
+  readFreeServiceMilestones,
+  syncFreeServiceMilestones,
+} from '../utils/serviceLists.js';
 import { getWorkshopTimezone, workshopToday, zonedDateKey } from '../utils/workshopTime.js';
 import { canAccessServiceSource } from '../utils/creServicePermissions.js';
 import { creCustomerWhere, creVehicleWhere } from '../utils/creAccess.js';
 import { filterServiceListRecords, paginateRecords, parsePagination } from '../utils/pagination.js';
 import { withCachedResponse } from '../utils/callListCache.js';
 import { readByIdBatches } from '../utils/readByIdBatches.js';
-import { creDueWhere, loadCallListRecords } from './recordsController.js';
+import { creDueWhere, getVisibilityWhere, loadCallListRecords } from './recordsController.js';
 
 function scopeFor(user) {
   return String(user?.role || '').toUpperCase() === 'CCM'
-    ? { ccmId: user?.ccmId || 'no-access' }
+    ? getVisibilityWhere(user)
     : creDueWhere(user?.id, user?.ccmId);
 }
 
@@ -96,7 +100,7 @@ function workflowVisibilityWhere(user) {
 
 export const getFreeServiceList = withCachedResponse('free-service', loadFreeServiceList, { kind: 'workflow' });
 
-export async function loadFreeServiceList(req, res) {
+export async function loadFreeServiceList(req, res, { readOnly = false, db = prisma } = {}) {
   if (!canAccessServiceSource(req.user, 'FREE_SERVICE')) {
     return res.status(403).json({ message: 'You do not have permission to access Free Service.' });
   }
@@ -115,17 +119,21 @@ export async function loadFreeServiceList(req, res) {
   };
   const records = await loadCallListRecords(freeServiceScope, now, req.user, {
     includeUpcomingAppointments: false,
+    db,
   });
   const { dated, dataIssues } = splitBySaleDate(records, now);
   const freePhaseVehicles = dated.filter(({ record }) => getServiceLifecycle(record, now).phase === 'free');
   const workflowWhere = workflowVisibilityWhere(req.user);
 
-  const syncedMilestones = await syncFreeServiceMilestones(freePhaseVehicles.map(({ record, saleDate }) => ({
+  const milestoneVehicles = freePhaseVehicles.map(({ record, saleDate }) => ({
     id: record.vehicleId,
     physicalVehicleId: record.physicalVehicleId,
     saleDate,
     workshopVisits: record.workshopVisits,
-  })));
+  }));
+  const syncedMilestones = readOnly
+    ? await readFreeServiceMilestones(milestoneVehicles, db, now)
+    : await syncFreeServiceMilestones(milestoneVehicles, db);
   const milestones = filterMilestoneCompletionByVisits(
     syncedMilestones,
     freePhaseVehicles.map(({ record, saleDate }) => ({ ...record, saleDate })),
@@ -133,7 +141,7 @@ export async function loadFreeServiceList(req, res) {
   const visibleMilestones = milestones.filter((milestone) => milestone.status === 'pending'
     && isFreeServiceListVisible(milestone.dueDate, today));
   const allOpenFollowUps = req.query.followUpStatus
-    ? await readByIdBatches(visibleMilestones.map(({ id }) => id), (ids) => prisma.followUp.findMany({
+    ? await readByIdBatches(visibleMilestones.map(({ id }) => id), (ids) => db.followUp.findMany({
       where: { ...workflowWhere, source: 'FREE_SERVICE', status: 'pending', milestoneId: { in: ids } },
       orderBy: { followUpAt: 'asc' },
       select: { id: true, milestoneId: true, followUpAt: true },
@@ -166,16 +174,16 @@ export async function loadFreeServiceList(req, res) {
   const ids = page.records.map((record) => record.milestoneId);
   // Preserve the legacy page-detail fallback when no pending Free Service follow-up exists anywhere in scope.
   const hasOpenFreeServiceFollowUps = allOpenFollowUps.length > 0
-    || Boolean(ids.length && req.query.followUpStatus && await prisma.followUp.findFirst({
+    || Boolean(ids.length && req.query.followUpStatus && await db.followUp.findFirst({
       where: { ...workflowWhere, source: 'FREE_SERVICE', status: 'pending' },
       select: { id: true },
     }));
   const [calls, followUps] = ids.length
     ? await Promise.all([
-      readByIdBatches(ids, (batch) => prisma.callLog.findMany({ where: { ...workflowWhere, milestoneId: { in: batch } }, orderBy: { createdAt: 'desc' }, select: { milestoneId: true, outcome: true, createdAt: true } })),
+      readByIdBatches(ids, (batch) => db.callLog.findMany({ where: { ...workflowWhere, milestoneId: { in: batch } }, orderBy: { createdAt: 'desc' }, select: { milestoneId: true, outcome: true, createdAt: true } })),
       hasOpenFreeServiceFollowUps
         ? Promise.resolve(allOpenFollowUps)
-        : readByIdBatches(ids, (batch) => prisma.followUp.findMany({ where: { ...workflowWhere, milestoneId: { in: batch }, status: 'pending' }, orderBy: { followUpAt: 'asc' }, select: { id: true, milestoneId: true, followUpAt: true } })),
+        : readByIdBatches(ids, (batch) => db.followUp.findMany({ where: { ...workflowWhere, milestoneId: { in: batch }, status: 'pending' }, orderBy: { followUpAt: 'asc' }, select: { id: true, milestoneId: true, followUpAt: true } })),
     ])
     : [[], []];
   const lastCall = latestBy(calls, 'milestoneId');

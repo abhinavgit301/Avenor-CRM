@@ -45,6 +45,30 @@ test('streamed snapshots classify historical cohorts separately from current ove
   assert.equal(summary.dueServicesCount, 0);
 });
 
+test('snapshot cohort summaries use the expired-incomplete lifecycle reference date', async () => {
+  const now = new Date(2026, 10, 4, 12);
+  const saleDate = new Date(2023, 7, 4);
+  const db = {
+    masterCallList: { findMany: async () => [{
+      id: 'expired', ccmId: 'team', vin: 'expired-vin', ownerUserId: 'cre',
+      createdAt: now,
+      vehicle: { customerId: 'customer-expired', saleDate, physicalVehicleId: 'physical-expired' },
+    }] },
+    workshopVisit: { findMany: async () => [] },
+  };
+
+  const summary = await summarizeSnapshotCallList({}, now, {
+    role: 'CRE', id: 'cre', ccmId: 'team',
+  }, {
+    db, year: 2026, month: 11, includeFreeService: true, asOf: now,
+  });
+
+  assert.equal(summary.oneYear, 1);
+  assert.equal(summary.sixMonth, 0);
+  assert.equal(summary.oneYearCustomers, 1);
+  assert.equal(summary.freeService, 0);
+});
+
 test('lifecycle reuse is scoped to a record and identical evaluation time', () => {
   let calls = 0;
   const resolve = createSnapshotLifecycleResolver((record, time) => ({ id: record.id, time: time.getTime(), call: ++calls }));

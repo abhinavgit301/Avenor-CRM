@@ -335,6 +335,10 @@ test('regular CRE Master Call List visibility includes only records assigned to 
   assert.deepEqual(getVisibilityWhere({ role: 'CRE', id: 'cre-1', ccmId: 'ccm-1' }), {
     ccmId: 'ccm-1',
     ownerUserId: 'cre-1',
+    OR: [
+      { vehicleId: null },
+      { vehicle: { is: { ccmId: 'ccm-1' } } },
+    ],
   });
 
   test('customer-specific call history retains authenticated CRE and CCM visibility scopes', () => {
@@ -524,6 +528,10 @@ test('regular CRE Master Call List visibility includes only records assigned to 
     assert.deepEqual(getVisibilityWhere({ role: 'CRE', id: 'cre-1', ccmId: 'ccm-1' }), {
       ccmId: 'ccm-1',
       ownerUserId: 'cre-1',
+      OR: [
+        { vehicleId: null },
+        { vehicle: { is: { ccmId: 'ccm-1' } } },
+      ],
     });
   });
 
@@ -535,6 +543,10 @@ test('regular CRE Master Call List visibility includes only records assigned to 
   assert.deepEqual(getVisibilityWhere({ role: 'CRE', id: 'cre-1' }), {
     ccmId: 'no-access',
     ownerUserId: 'cre-1',
+    OR: [
+      { vehicleId: null },
+      { vehicle: { is: { ccmId: 'no-access' } } },
+    ],
   });
 });
 

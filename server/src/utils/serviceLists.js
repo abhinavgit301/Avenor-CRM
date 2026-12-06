@@ -16,6 +16,7 @@ import { invalidateSnapshotSourceWrite, isPerformanceAggregateMaintenanceEnabled
 import { signalSnapshotRefresh } from './performanceRefreshSignal.js';
 import { reconcilePhysicalVehicleMilestones } from './physicalVehicleMilestones.js';
 import { iterateByIdBatches } from './readByIdBatches.js';
+import { planFreeServiceReconciliation } from './reconcileFreeServiceMilestones.js';
 
 export function isStreamedFollowUpEligibilityEnabled(env = process.env) {
   return ['true', '1'].includes(String(env.FREE_SERVICE_FOLLOW_UP_STREAMED_ELIGIBILITY_ENABLED || '').trim().toLowerCase());
@@ -127,6 +128,46 @@ export function filterMilestoneCompletionByVisits(milestones, records) {
         completedByWorkshopVisitId: null,
       };
   });
+}
+
+export async function readFreeServiceMilestones(vehicles, db = prisma, now = new Date()) {
+  const usable = vehicles.filter(({ saleDate, physicalVehicleId }) => saleDate && physicalVehicleId);
+  if (!usable.length) return [];
+  const existing = await db.freeServiceMilestone.findMany({
+    where: { vehicleId: { in: usable.map(({ id }) => id) } },
+    orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
+  });
+  const byVehicle = new Map(usable.map(({ id }) => [id, []]));
+  for (const milestone of existing) byVehicle.get(milestone.vehicleId)?.push(milestone);
+  const rows = [...existing];
+  for (const { id, physicalVehicleId, saleDate, workshopVisits } of usable) {
+    const stored = byVehicle.get(id);
+    const plan = planFreeServiceReconciliation({
+      saleDate,
+      physicalVehicle: { workshopVisits },
+      freeServiceMilestones: stored,
+    }, now);
+    if (plan.error) throw new Error(`Cannot read Free Service milestones for vehicle ${id}: ${plan.error}.`);
+    const present = new Set(stored.map(({ milestone }) => milestone));
+    const completions = freeServiceVisitsByMilestone(saleDate, workshopVisits, now);
+    for (const { milestone } of FREE_SERVICE_MILESTONES) {
+      if (present.has(milestone)) continue;
+      const completed = completions.get(milestone);
+      rows.push({
+        id: `navigation:${id}:${milestone}`,
+        vehicleId: id,
+        physicalVehicleId,
+        milestone,
+        dueDate: freeServiceDueDate(saleDate, milestone),
+        status: completed ? 'completed' : 'pending',
+        completedAt: completed?.visitDate ?? null,
+        completedByRepairOrderNo: completed?.repairOrderNo ?? null,
+        completedByWorkshopVisitId: completed?.id ?? null,
+      });
+    }
+  }
+  return rows.sort((left, right) => new Date(left.dueDate) - new Date(right.dueDate)
+    || String(left.id).localeCompare(String(right.id)));
 }
 
 // Creates missing milestones from the original sale date and never rebases existing milestone dates.

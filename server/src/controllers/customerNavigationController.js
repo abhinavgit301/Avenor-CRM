@@ -8,16 +8,23 @@ import {
   revalidateNavigationCustomerProfile,
   withNavigationListSnapshot,
 } from './recordsController.js';
+import { followUpVisibility, getNavigationFollowUps } from './callWorkflowController.js';
 import { loadFreeServiceList, loadWarrantyList } from './serviceListsController.js';
 import { lockActiveAuthSession } from '../utils/authSessions.js';
 import { lockNavigationRows } from '../utils/navigationRowLocks.js';
 import { retryTransactionConflict, TransactionConflictExhausted } from '../utils/transactionConflictRetry.js';
+import { lockCcmAllocationTeams } from '../utils/customerAllocation.js';
+import { canAccessServiceSource } from '../utils/creServicePermissions.js';
 
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const MAX_ROWS = 100000;
 const SERVICE_FILTERS = [
   'milestone', 'graceStatus', 'contactStatus', 'assigneeId', 'followUpStatus',
   'saleFrom', 'saleTo', 'dueFrom', 'dueTo', 'expiryFrom', 'expiryTo',
+];
+const FOLLOW_UP_DATE_FILTERS = [
+  'dateYear', 'dateMonth', 'dateDay', 'saleFrom', 'saleTo', 'dueFrom', 'dueTo',
+  'expiryFrom', 'expiryTo', 'followUpFrom', 'followUpTo',
 ];
 
 function scope(user) {
@@ -58,6 +65,21 @@ function listQuery(list, filters) {
     if (!add('creId', filters.creId) || !add('ccmId', filters.ccmId)) return null;
     return query;
   }
+  if (['follow_up_free_service', 'follow_up_warranty'].includes(list)) {
+    const source = list === 'follow_up_free_service' ? 'FREE_SERVICE' : 'WARRANTY';
+    const serviceFilters = filters.serviceListFilters || {};
+    const dateFilters = filters.followUpDateFilters || {};
+    if (typeof serviceFilters !== 'object' || Array.isArray(serviceFilters)
+      || typeof dateFilters !== 'object' || Array.isArray(dateFilters)) return null;
+    for (const key of source === 'FREE_SERVICE'
+      ? ['milestone', 'graceStatus', 'assigneeId']
+      : ['contactStatus', 'assigneeId']) {
+      if (!add(key, serviceFilters[key])) return null;
+    }
+    for (const key of FOLLOW_UP_DATE_FILTERS) if (!add(key, dateFilters[key])) return null;
+    query.source = source;
+    return query;
+  }
   if (!['due_6_month', 'due_1_year', 'free_service', 'warranty'].includes(list)) return null;
   const serviceFilters = filters.serviceListFilters || {};
   if (typeof serviceFilters !== 'object' || Array.isArray(serviceFilters)) return null;
@@ -82,14 +104,20 @@ async function capture(handler, req) {
 async function readList(user, list, filters) {
   const query = listQuery(list, filters);
   if (!query) return { error: 'Invalid navigation list or filters.', status: 400 };
+  const isFollowUpList = ['follow_up_free_service', 'follow_up_warranty'].includes(list);
   if (list !== 'master' && !['CCM', 'CRE'].includes(String(user.role).toUpperCase())) {
     return { error: 'You do not have permission to access this list.', status: 403 };
   }
+  if (isFollowUpList && !canAccessServiceSource(user, query.source)) {
+    return { error: 'You do not have permission to access this list.', status: 403 };
+  }
   const handler = list === 'master' ? getNavigationMasterList
-    : list === 'free_service' ? loadFreeServiceList
+    : list === 'free_service' ? (req, res) => withNavigationListSnapshot(
+      (transaction) => loadFreeServiceList(req, res, { readOnly: true, db: transaction }), res,
+    )
       : list === 'warranty' ? (req, res) => withNavigationListSnapshot(
         (transaction) => loadWarrantyList(req, res, transaction), res,
-      ) : getNavigationDueCallList;
+      ) : isFollowUpList ? getNavigationFollowUps : getNavigationDueCallList;
   const result = await capture(handler, { user, query });
   if (result.status !== 200) return { error: result.body?.message || 'List unavailable.', status: result.status };
   if (!Array.isArray(result.body?.records)) throw new Error('Navigation list response is invalid.');
@@ -99,16 +127,19 @@ async function readList(user, list, filters) {
   const seen = new Set();
   const entries = [];
   for (const row of result.body.records) {
-    if (typeof row.id !== 'string' || !row.id || seen.has(row.id)) {
+    const rowId = row.id;
+    const customerId = isFollowUpList ? row.customer?.id : row.customerId;
+    if (typeof rowId !== 'string' || !rowId || seen.has(rowId)) {
       throw new Error('Navigation list contains an invalid or duplicate row.');
     }
-    seen.add(row.id);
-    if (typeof row.customerId !== 'string' || !row.customerId) continue;
+    seen.add(rowId);
+    if (typeof customerId !== 'string' || !customerId) continue;
+    if (!isFollowUpList && (typeof row.vehicleId !== 'string' || !row.vehicleId)) continue;
     entries.push({
-      rowId: row.id,
-      customerId: row.customerId,
+      rowId,
+      customerId,
       vehicleId: row.vehicleId || null,
-      milestoneId: row.milestoneId || null,
+      milestoneId: row.milestoneId || row.milestone?.id || null,
     });
   }
   return { entries };
@@ -116,8 +147,10 @@ async function readList(user, list, filters) {
 
 function validEntry(entry) {
   return Boolean(entry && typeof entry === 'object' && !Array.isArray(entry)
-    && ['rowId', 'customerId', 'vehicleId'].every((key) =>
+    && ['rowId', 'customerId'].every((key) =>
       typeof entry[key] === 'string' && entry[key].length > 0 && entry[key].length <= 1024)
+    && (entry.vehicleId === null
+      || (typeof entry.vehicleId === 'string' && entry.vehicleId.length > 0 && entry.vehicleId.length <= 1024))
     && (entry.milestoneId === null
       || (typeof entry.milestoneId === 'string' && entry.milestoneId.length > 0 && entry.milestoneId.length <= 1024)));
 }
@@ -125,22 +158,36 @@ function validEntry(entry) {
 async function discoverListAccess(transaction, user, list, entries) {
   if (!entries.every(validEntry)) return null;
   const role = String(user.role).toUpperCase();
-  if (!['master', 'due_6_month', 'due_1_year', 'free_service', 'warranty'].includes(list)
+  const isFollowUpList = ['follow_up_free_service', 'follow_up_warranty'].includes(list);
+  if (!isFollowUpList && entries.some(({ vehicleId }) => !vehicleId)) return null;
+  if (!['master', 'due_6_month', 'due_1_year', 'free_service', 'warranty',
+    'follow_up_free_service', 'follow_up_warranty'].includes(list)
     || (list === 'master' ? !['ADMIN', 'GM', 'CCM', 'CRE'].includes(role) : !['CCM', 'CRE'].includes(role))) return null;
   if (['CCM', 'CRE'].includes(role) && !user.ccmId) return null;
-  const vehicleIds = [...new Set(entries.map(({ vehicleId }) => vehicleId))];
+  if (isFollowUpList && !canAccessServiceSource(user, list === 'follow_up_free_service' ? 'FREE_SERVICE' : 'WARRANTY')) {
+    return null;
+  }
+  const vehicleIds = [...new Set(entries.map(({ vehicleId }) => vehicleId).filter(Boolean))];
   const ccmId = user.ccmId || 'no-access';
   const vehicles = await transaction.vehicle.findMany({
     where: { id: { in: vehicleIds } },
     select: { id: true, customerId: true, ccmId: true, physicalVehicleId: true },
   });
-  const creMasters = role === 'CRE'
+  const followUpRows = isFollowUpList ? await transaction.followUp.findMany({
+    where: {
+      id: { in: entries.map(({ rowId }) => rowId) },
+      source: list === 'follow_up_free_service' ? 'FREE_SERVICE' : 'WARRANTY',
+      ...followUpVisibility(user),
+    },
+    select: { id: true, customerId: true, vehicleId: true, ccmId: true },
+  }) : [];
+  const creMasters = role === 'CRE' && !isFollowUpList
     ? await transaction.masterCallList.findMany({
       where: { vehicleId: { in: vehicleIds }, ccmId, ownerUserId: user.id },
       select: { id: true },
     })
     : [];
-  const creAllocations = role === 'CRE' && list !== 'master'
+  const creAllocations = role === 'CRE' && list !== 'master' && !isFollowUpList
     ? await transaction.allocation.findMany({
       where: { vehicleId: { in: vehicleIds }, ccmId, creId: user.id, status: 'assigned' },
       select: { id: true },
@@ -157,6 +204,11 @@ async function discoverListAccess(transaction, user, list, entries) {
     : [];
   return {
     vehicleIds,
+    followUpIds: followUpRows.map(({ id }) => id),
+    ccmIds: [...new Set([
+      ...vehicles.map(({ ccmId }) => ccmId),
+      ...followUpRows.map(({ ccmId }) => ccmId),
+    ].filter(Boolean))],
     physicalVehicleIds: vehicles.map(({ physicalVehicleId }) => physicalVehicleId).filter(Boolean),
     creMasterIds: creMasters.map(({ id }) => id),
     creAllocationIds: creAllocations.map(({ id }) => id),
@@ -166,6 +218,23 @@ async function discoverListAccess(transaction, user, list, entries) {
 
 async function revalidateListAccess(transaction, user, list, entries, plan) {
   if (!plan) return false;
+  if (['follow_up_free_service', 'follow_up_warranty'].includes(list)) {
+    if (!canAccessServiceSource(user, list === 'follow_up_free_service' ? 'FREE_SERVICE' : 'WARRANTY')) return false;
+    const currentFollowUps = await transaction.followUp.findMany({
+      where: {
+        id: { in: plan.followUpIds },
+        source: list === 'follow_up_free_service' ? 'FREE_SERVICE' : 'WARRANTY',
+        ...followUpVisibility(user),
+      },
+      select: { id: true, customerId: true, vehicleId: true },
+    });
+    const byId = new Map(currentFollowUps.map((followUp) => [followUp.id, followUp]));
+    return entries.every((entry) => {
+      const followUp = byId.get(entry.rowId);
+      return followUp && followUp.customerId === entry.customerId
+        && (followUp.vehicleId || null) === entry.vehicleId;
+    });
+  }
   const role = String(user.role).toUpperCase();
   const ccmId = user.ccmId || 'no-access';
   const { vehicleIds, physicalVehicleIds, creMasterIds, creAllocationIds, teamIds } = plan;
@@ -235,7 +304,12 @@ export async function createCustomerNavigation(req, res) {
   if (!user) return res.status(401).json({ message: 'Account is unavailable.' });
   const result = await readList(user, origin.list, origin.filters);
   if (result.error) return response(res, result);
-  const position = result.entries.findIndex((entry) => entry.rowId === origin.rowId && entry.customerId === customerId);
+  let position = result.entries.findIndex((entry) => entry.rowId === origin.rowId && entry.customerId === customerId);
+  if (position < 0 && origin.list === 'free_service'
+    && typeof origin.vehicleId === 'string' && typeof origin.milestoneId === 'string') {
+    position = result.entries.findIndex((entry) => entry.customerId === customerId
+      && entry.vehicleId === origin.vehicleId && entry.milestoneId === origin.milestoneId);
+  }
   if (position < 0 || !await readProfile(user, result.entries[position])) {
     return res.status(404).json({ message: 'This list record is no longer available.' });
   }
@@ -275,7 +349,13 @@ export async function createCustomerNavigation(req, res) {
     return true;
   });
   if (!inserted) return res.status(429).json({ message: 'Too many active navigation contexts. Try again later.' });
-  return res.json({ token, hasPrevious: position > 0, hasNext: position + 1 < result.entries.length });
+  return res.json({
+    token,
+    position,
+    version: '0',
+    hasPrevious: position > 0,
+    hasNext: position + 1 < result.entries.length,
+  });
 }
 
 export async function navigateCustomer(req, res) {
@@ -283,6 +363,17 @@ export async function navigateCustomer(req, res) {
   const direction = req.params.direction;
   if (!hash || !['next', 'previous', 'validate'].includes(direction)) {
     return res.status(400).json({ message: 'Invalid navigation request.' });
+  }
+  const body = req.body || {};
+  const addressableValidation = direction === 'validate' && Object.hasOwn(body, 'position');
+  const addressableStep = ['next', 'previous'].includes(direction)
+    && ['fromPosition', 'fromCustomerId', 'expectedVersion'].some((key) => Object.hasOwn(body, key));
+  if ((addressableValidation && (!Number.isSafeInteger(body.position) || body.position < 0
+    || typeof body.customerId !== 'string' || !body.customerId || body.customerId.length > 1024))
+    || (addressableStep && (!Number.isSafeInteger(body.fromPosition) || body.fromPosition < 0
+      || typeof body.fromCustomerId !== 'string' || !body.fromCustomerId || body.fromCustomerId.length > 1024
+      || typeof body.expectedVersion !== 'string' || !/^[0-9]+$/.test(body.expectedVersion)))) {
+    return res.status(400).json({ message: 'Invalid navigation position.' });
   }
   let expectedSequence;
   const attemptNavigation = async () => {
@@ -300,59 +391,114 @@ export async function navigateCustomer(req, res) {
       || typeof sequence.version !== 'string' || !/^[0-9]+$/.test(sequence.version)) {
       throw new Error('Stored navigation sequence is invalid.');
     }
-    if (expectedSequence && (sequence.version !== expectedSequence.version
-      || sequence.position !== expectedSequence.position)) {
-      return { error: 'Navigation context changed or expired. Reload the list.', status: 409 };
-    }
-    expectedSequence ||= { version: sequence.version, position: sequence.position };
-    const invalidate = () => prisma.$executeRaw`
-      DELETE FROM "customer_navigation_sequences"
-      WHERE "tokenHash" = ${hash} AND "ownerId" = ${user.id} AND "version" = ${sequence.version}::bigint
-    `;
     if (!sameScope(sequence.scope, scope(user))) {
-      await invalidate();
-      return { error: 'Your access changed. Reload the list.', status: 403 };
+      return prisma.$executeRaw`
+        DELETE FROM "customer_navigation_sequences"
+        WHERE "tokenHash" = ${hash} AND "ownerId" = ${user.id} AND "version" = ${sequence.version}::bigint
+      `.then(() => ({ error: 'Your access changed. Reload the list.', status: 403 }));
     }
-    const position = sequence.position + (direction === 'next' ? 1 : direction === 'previous' ? -1 : 0);
+
+    let fromPosition = sequence.position;
+    let position = sequence.position;
+    if (addressableValidation) {
+      position = body.position;
+    } else if (addressableStep) {
+      fromPosition = body.fromPosition;
+      if (sequence.version !== body.expectedVersion || sequence.position !== fromPosition) {
+        return { error: 'Navigation context changed. Reload the current customer and retry.', status: 409 };
+      }
+      position = fromPosition + (direction === 'next' ? 1 : -1);
+    } else if (direction === 'next' || direction === 'previous') {
+      position += direction === 'next' ? 1 : -1;
+    } else if (typeof body.customerId === 'string'
+      && sequence.entries[sequence.position]?.customerId !== body.customerId) {
+      const matchingPosition = sequence.entries.findIndex(({ customerId }) => customerId === body.customerId);
+      if (matchingPosition < 0) {
+        return { error: 'Navigation context does not match this customer.', status: 409 };
+      }
+      position = matchingPosition;
+    }
+
     if (position < 0 || position >= sequence.entries.length) {
       return { error: 'There are no more customers in this direction.', status: 409 };
     }
-    const current = sequence.entries[sequence.position];
+    if (addressableStep && sequence.entries[fromPosition]?.customerId !== body.fromCustomerId) {
+      return { error: 'Navigation context does not match the current customer.', status: 409 };
+    }
+    if (addressableValidation && sequence.entries[position]?.customerId !== body.customerId) {
+      return { error: 'Navigation context does not match this customer.', status: 409 };
+    }
+    if (!addressableValidation && !expectedSequence) {
+      expectedSequence = { version: sequence.version, position: sequence.position };
+    } else if (!addressableValidation && expectedSequence
+      && (sequence.version !== expectedSequence.version || sequence.position !== expectedSequence.position)) {
+      return { error: 'Navigation context changed or expired. Reload the list.', status: 409 };
+    }
+    const current = sequence.entries[fromPosition];
     const target = sequence.entries[position];
+
     return prisma.$transaction(async (transaction) => {
-      const locked = await transaction.$queryRaw`
-        SELECT "version"::text AS "version", "position"
-        FROM "customer_navigation_sequences"
-        WHERE "tokenHash" = ${hash} AND "ownerId" = ${user.id} AND "expiresAt" > clock_timestamp()
-        FOR UPDATE
-      `;
-      if (locked.length !== 1 || locked[0].version !== sequence.version || locked[0].position !== sequence.position) {
-        return { error: 'Navigation context changed or expired. Reload the list.', status: 409 };
-      }
-      const invalidateLocked = () => transaction.$executeRaw`
-        DELETE FROM "customer_navigation_sequences"
-        WHERE "tokenHash" = ${hash} AND "ownerId" = ${user.id} AND "version" = ${sequence.version}::bigint
-      `;
-      await lockNavigationRows(transaction, 'users', [user.id]);
+      const accessEntries = addressableValidation ? [target] : [current, target];
+      const accessPlan = await discoverListAccess(transaction, user, sequence.list, accessEntries);
+      if (!accessPlan) return { error: 'This list changed. Reload it to continue navigation.', status: 410 };
+      const profilePlan = await discoverNavigationCustomerProfile(transaction, user, target);
+      await lockCcmAllocationTeams(transaction, [
+        user.ccmId,
+        ...accessPlan.ccmIds,
+        ...(profilePlan?.ccmIds || []),
+      ]);
+      await lockNavigationRows(transaction, 'users', [
+        user.id,
+        ...accessPlan.teamIds,
+        ...(profilePlan?.dealerUserIds || []),
+        ...(profilePlan?.personnelIds || []),
+      ]);
       const finalUser = await currentUser(user.id, transaction);
       if (!finalUser || !sameScope(scope(user), scope(finalUser))) {
-        await invalidateLocked();
         return { error: 'Customer or account access is no longer available.', status: 403 };
       }
       if (req.authClaims?.sub !== finalUser.id || !await lockActiveAuthSession(transaction, req.authClaims)) {
         return { error: 'Session is invalid or expired.', status: 401 };
       }
-      const accessPlan = await discoverListAccess(transaction, finalUser, sequence.list, [current, target]);
-      if (!accessPlan) {
-        await invalidateLocked();
-        return { error: 'This list changed. Reload it to continue navigation.', status: 410 };
+      const locked = await transaction.$queryRaw`
+        SELECT "list", "scope", "entries", "version"::text AS "version", "position"
+        FROM "customer_navigation_sequences"
+        WHERE "tokenHash" = ${hash} AND "ownerId" = ${user.id} AND "expiresAt" > clock_timestamp()
+        FOR UPDATE
+      `;
+      if (locked.length !== 1) {
+        return { error: 'Navigation context is invalid or expired.', status: 404 };
       }
-      const profilePlan = await discoverNavigationCustomerProfile(transaction, finalUser, target);
-      await lockNavigationRows(transaction, 'users', [
-        ...accessPlan.teamIds,
-        ...(profilePlan?.dealerUserIds || []),
-        ...(profilePlan?.personnelIds || []),
-      ]);
+      const lockedSequence = locked[0];
+      if (!Array.isArray(lockedSequence.entries)
+        || lockedSequence.list !== sequence.list
+        || !sameScope(lockedSequence.scope, sequence.scope)) {
+        throw new Error('Stored navigation sequence changed unexpectedly.');
+      }
+      if (addressableStep) {
+        if (lockedSequence.version !== body.expectedVersion || lockedSequence.position !== fromPosition) {
+          return { error: 'Navigation context changed. Reload the current customer and retry.', status: 409 };
+        }
+      } else if (!addressableValidation
+        && (lockedSequence.version !== sequence.version || lockedSequence.position !== sequence.position)) {
+        return { error: 'Navigation context changed or expired. Reload the list.', status: 409 };
+      }
+      const lockedCurrent = addressableValidation ? null : lockedSequence.entries[fromPosition];
+      const lockedTarget = lockedSequence.entries[position];
+      if (!validEntry(lockedTarget) || (lockedCurrent && !validEntry(lockedCurrent))
+        || (addressableStep && lockedCurrent.customerId !== body.fromCustomerId)
+        || (addressableValidation && lockedTarget.customerId !== body.customerId)) {
+        return { error: 'Navigation context does not match this customer.', status: 409 };
+      }
+      const invalidateLocked = () => transaction.$executeRaw`
+        DELETE FROM "customer_navigation_sequences"
+        WHERE "tokenHash" = ${hash} AND "ownerId" = ${user.id}
+          AND "version" = ${lockedSequence.version}::bigint
+      `;
+      if (!sameScope(lockedSequence.scope, scope(finalUser))) {
+        await invalidateLocked();
+        return { error: 'Your access changed. Reload the list.', status: 403 };
+      }
       await lockNavigationRows(transaction, 'physical_vehicles', [
         ...accessPlan.physicalVehicleIds,
         ...(profilePlan?.physicalIds || []),
@@ -372,7 +518,7 @@ export async function navigateCustomer(req, res) {
         ...(profilePlan?.linkedVehicles.map(({ id }) => id) || []),
       ]);
       await lockNavigationRows(transaction, 'workshop_visits', profilePlan ? profilePlan.bounds.visitIds : []);
-      if (!await revalidateListAccess(transaction, finalUser, sequence.list, [current, target], accessPlan)) {
+      if (!await revalidateListAccess(transaction, finalUser, sequence.list, accessEntries, accessPlan)) {
         await invalidateLocked();
         return { error: 'This list changed. Reload it to continue navigation.', status: 410 };
       }
@@ -381,17 +527,21 @@ export async function navigateCustomer(req, res) {
         await invalidateLocked();
         return { error: 'Customer or account access is no longer available.', status: 403 };
       }
-      const updated = await transaction.$executeRaw`
+      const updated = await transaction.$queryRaw`
         UPDATE "customer_navigation_sequences" SET "position" = ${position}, "version" = "version" + 1
-        WHERE "tokenHash" = ${hash} AND "ownerId" = ${user.id} AND "version" = ${sequence.version}::bigint
+        WHERE "tokenHash" = ${hash} AND "ownerId" = ${user.id}
+          AND "version" = ${lockedSequence.version}::bigint
           AND "expiresAt" > clock_timestamp()
+        RETURNING "version"::text AS "version"
       `;
-      if (updated !== 1) return { error: 'Navigation context changed or expired. Reload the list.', status: 409 };
+      if (updated.length !== 1) return { error: 'Navigation context changed or expired. Reload the list.', status: 409 };
       return {
         customer,
         vehicleId: target.vehicleId,
+        position,
+        version: updated[0].version,
         hasPrevious: position > 0,
-        hasNext: position + 1 < sequence.entries.length,
+        hasNext: position + 1 < lockedSequence.entries.length,
       };
     }, { isolationLevel: 'ReadCommitted', timeout: 30000, maxWait: 5000 });
   };

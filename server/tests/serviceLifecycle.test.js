@@ -7,29 +7,57 @@ import {
   freeServiceVisitsByMilestone,
   freeServiceCustomerIdsForMonth,
   getServiceLifecycle,
+  thirdFreeServiceExpiryDate,
 } from '../src/utils/serviceCalendar.js';
 
 const asOf = new Date(2026, 10, 13, 12);
 const saleDate = new Date(2023, 10, 10);
+const activeSaleDate = new Date(2024, 9, 10);
 const completedFreeVisits = [
   { id: 'free-1', visitDate: new Date(2024, 0, 12), importedDetails: { workType: 'Free Service' } },
   { id: 'free-2', visitDate: new Date(2024, 10, 12), importedDetails: { workType: 'FOC Service' } },
   { id: 'free-3', visitDate: new Date(2025, 10, 12), importedDetails: { workType: 'Free Service' } },
 ];
+const activeFreeVisits = [
+  { id: 'active-free-1', visitDate: new Date(2024, 11, 12), importedDetails: { workType: 'Free Service' } },
+  { id: 'active-free-2', visitDate: new Date(2025, 9, 12), importedDetails: { workType: 'FOC Service' } },
+];
 
-test('vehicles in the free phase do not get a regular service reference', () => {
-  const noHistory = getServiceLifecycle({ saleDate, workshopVisits: [] }, asOf);
+test('active Free Service vehicles do not get a regular service reference', () => {
+  const noHistory = getServiceLifecycle({ saleDate: activeSaleDate, workshopVisits: [] }, asOf);
   assert.equal(noHistory.phase, 'free');
   assert.equal(noHistory.referenceDate, null);
 
   const lifecycle = getServiceLifecycle({
-    saleDate,
-    workshopVisits: completedFreeVisits.slice(0, 2),
+    saleDate: activeSaleDate,
+    workshopVisits: activeFreeVisits,
   }, asOf);
 
   assert.equal(lifecycle.phase, 'free');
   assert.deepEqual(lifecycle.completedMilestones, [1, 2]);
   assert.equal(lifecycle.referenceDate, null);
+});
+
+test('expired incomplete cycles use the third expiry date for exact due-cohort classification', () => {
+  const now = new Date(2026, 10, 4, 10);
+  const expiredSaleDate = new Date(2023, 7, 4);
+  const record = { id: 'expired-incomplete', saleDate: expiredSaleDate, workshopVisits: [] };
+  const expiryDate = thirdFreeServiceExpiryDate(expiredSaleDate);
+  const lifecycle = getServiceLifecycle(record, now);
+  assert.equal(lifecycle.phase, 'post-free');
+  assert.deepEqual(lifecycle.completedMilestones, []);
+  assert.equal(lifecycle.referenceDate.getTime(), expiryDate.getTime());
+
+  const cohorts = classifyDueCohorts([record], now);
+  assert.equal(cohorts.oneYear.length, 1);
+  assert.equal(cohorts.oneYear[0].lastServiceDate.getTime(), expiryDate.getTime());
+  assert.equal(cohorts.sixMonth.length, 0);
+
+  const olderSaleDate = new Date(2022, 7, 4);
+  const older = { id: 'expired-outside', saleDate: olderSaleDate, workshopVisits: [] };
+  assert.equal(getServiceLifecycle(older, now).phase, 'post-free');
+  assert.equal(classifyDueCohorts([older], now).oneYear.length, 0);
+  assert.equal(classifyDueCohorts([older], now).sixMonth.length, 0);
 });
 
 test('all three free milestones enable regular due dates based on the latest free visit', () => {
@@ -87,7 +115,7 @@ test('multiple paid visits use the latest dated paid visit and ignore future dat
 
 test('a future-dated paid visit does not end free-service eligibility before its visit date', () => {
   const lifecycle = getServiceLifecycle({
-    saleDate,
+    saleDate: activeSaleDate,
     workshopVisits: [{
       visitDate: new Date(2027, 4, 20),
       importedDetails: { workType: 'Paid Service' },
@@ -108,10 +136,10 @@ test('an individual free visit completes only its matching milestone', () => {
 });
 
 test('future free visits do not complete milestones or cause entry into the post-free phase', () => {
-  const futureThirdVisit = { visitDate: new Date(2026, 10, 20), importedDetails: { workType: 'Free Service' } };
+  const futureThirdVisit = { visitDate: new Date(2027, 4, 20), importedDetails: { workType: 'Free Service' } };
   const lifecycle = getServiceLifecycle({
-    saleDate,
-    workshopVisits: [...completedFreeVisits.slice(0, 2), futureThirdVisit],
+    saleDate: activeSaleDate,
+    workshopVisits: [...activeFreeVisits, futureThirdVisit],
   }, asOf);
   assert.equal(lifecycle.phase, 'free');
   assert.deepEqual(lifecycle.completedMilestones, [1, 2]);

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { prisma } from '../src/config/prisma.js';
 import { getCallList, getVisibilityWhere } from '../src/controllers/recordsController.js';
+import { thirdFreeServiceExpiryDate } from '../src/utils/serviceCalendar.js';
+import { classifyServiceDue, getYearlyDueDate } from '../src/utils/serviceDue.js';
 
 // Behavioural contract of the paginated Master Call List (GET /call-list), recorded against the current in-memory
 // implementation so that a SQL-backed replacement can be held to exactly the same observable behaviour.
@@ -287,4 +289,58 @@ test('page records are enriched from visit history: due category, due date, repa
   assert.deepEqual(ids(await run({ repairType: 'Free' })), ['m-1y']);
   assert.deepEqual(ids(await run({ search: 'imported-ro-9' })), ['m-1y']);
   assert.deepEqual(ids(await run({ search: '9876543210' })), ['m-1y']);
+});
+
+test('active Free Service projection is returned for scoped CCM and CRE rows without changing normal due fields', async () => {
+  const now = new Date();
+  const saleDate = new Date(now.getFullYear(), now.getMonth() - 1, 1, 12, 0, 0);
+  const expectedDueDate = new Date(saleDate.getFullYear(), saleDate.getMonth() + 2, 1);
+  const row = makeRow('m-free', 'VIN-FREE', {
+    ownerUserId: 'cre-free',
+    vehicle: makeVehicle('v-free', [], { saleDate }),
+  });
+  const cre = { role: 'CRE', id: 'cre-free', ccmId: 'ccm-a' };
+  const ccm = { role: 'CCM', id: 'ccm-a-user', ccmId: 'ccm-a' };
+
+  const creResponse = await requestCallList({ user: cre, rows: [row] });
+  const creRecord = creResponse.body.records[0];
+  assert.equal(creResponse.status, 200);
+  assert.deepEqual(creResponse.calls.master[0].where, getVisibilityWhere(cre));
+  assert.equal(new Date(creRecord.freeServiceNextDueDate).getTime(), expectedDueDate.getTime());
+  assert.equal(creRecord.dueDate, null);
+  assert.equal(creRecord.dueCategory, null);
+
+  const ccmResponse = await requestCallList({ user: ccm, rows: [row] });
+  assert.equal(ccmResponse.calls.master[0].where.ccmId, 'ccm-a');
+  assert.equal(new Date(ccmResponse.body.records[0].freeServiceNextDueDate).getTime(), expectedDueDate.getTime());
+
+  const dueFiltered = await requestCallList({
+    user: cre,
+    rows: [row],
+    query: { dueCategory: 'allDue' },
+  });
+  assert.deepEqual(ids(dueFiltered), []);
+
+  const freeServiceCre = await requestCallList({
+    user: { role: 'FREE_SERVICE_CRE', ccmId: 'ccm-a' },
+    rows: [row],
+  });
+  assert.equal(freeServiceCre.status, 403);
+  assert.equal(freeServiceCre.calls.master.length, 0);
+});
+
+test('expired incomplete cycles receive the expiry-based normal due date in the ordinary Master Call List path', async () => {
+  const now = new Date();
+  const saleDate = new Date(now.getFullYear(), now.getMonth() - 39, 1);
+  const expiryDate = thirdFreeServiceExpiryDate(saleDate);
+  const row = makeRow('m-expired-free', 'VIN-EXPIRED-FREE', {
+    vehicle: makeVehicle('v-expired-free', [], { saleDate }),
+  });
+  const response = await requestCallList({ user: { role: 'ADMIN' }, rows: [row] });
+  const record = response.body.records[0];
+
+  assert.equal(response.status, 200);
+  assert.equal(record.dueDate.getTime(), getYearlyDueDate([{ visitDate: expiryDate }]).getTime());
+  assert.equal(record.dueCategory, classifyServiceDue(expiryDate, now));
+  assert.equal(record.freeServiceNextDueDate, null);
 });

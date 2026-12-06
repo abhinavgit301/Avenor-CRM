@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { prisma } from '../src/config/prisma.js';
-import { getCallList } from '../src/controllers/recordsController.js';
+import { getCallList, getVisibilityWhere } from '../src/controllers/recordsController.js';
 import { getCallListCacheStats, invalidateCallListCache } from '../src/utils/callListCache.js';
 import { buildMasterCallListPageSql, isMasterCallListSqlEnabled, resetPostgresTimeZoneCache, runMasterCallListPagePrisma } from '../src/utils/masterCallListSql.js';
 import { canonicalWorkshopTimezone } from '../src/utils/workshopTime.js';
@@ -24,9 +24,21 @@ function row(id, vin, overrides = {}) {
     vin,
     status: 'pending',
     registrationNumber: null,
+    vehicleId: null,
     vehicle: null,
     ...overrides,
   };
+}
+
+function matchesTestScope(row, where) {
+  if (where.ccmId && row.ccmId !== where.ccmId) return false;
+  if (where.ownerUserId && row.ownerUserId !== where.ownerUserId) return false;
+  if (where.vehicleId === null && row.vehicleId !== null) return false;
+  if (where.id?.in && !where.id.in.includes(row.id)) return false;
+  if (where.OR && !where.OR.some((condition) => matchesTestScope(row, condition))) return false;
+  if (where.AND && !where.AND.every((condition) => matchesTestScope(row, condition))) return false;
+  if (where.vehicle?.is?.ccmId && row.vehicle?.ccmId !== where.vehicle.is.ccmId) return false;
+  return true;
 }
 
 async function withFlag(value, fn) {
@@ -57,12 +69,12 @@ async function request({ user, query = {}, page, rows = [], allocations = [], te
   };
   prisma.masterCallList.findMany = async (args) => {
     calls.master.push(args);
-    if (args.select?.vin && args.where?.id?.in) {
-      return rows.filter((r) => args.where.id.in.includes(r.id) && r.ccmId === args.where.ccmId)
+    const hasSelectedIdFilter = args.where?.AND?.some((condition) => Array.isArray(condition.id?.in));
+    if (args.select?.vin && !args.select?.vehicle && hasSelectedIdFilter) {
+      return rows.filter((r) => matchesTestScope(r, args.where))
         .map(({ vin }) => ({ vin }));
     }
-    const wanted = args.where?.AND?.[1]?.id?.in;
-    return rows.filter((r) => !wanted || wanted.includes(r.id)).slice(0, args.take);
+    return rows.filter((r) => matchesTestScope(r, args.where)).slice(0, args.take);
   };
   prisma.user.findMany = async (args) => (args?.where?.role === 'CCM' ? teams : []);
   prisma.allocation.findMany = async (args) => {
@@ -258,7 +270,7 @@ test('flag ON: role scope is re-applied when records are loaded, and CRE/CCM sco
     rows: [row('m-1', 'VIN-1', { ownerUserId: 'cre-scope' })],
     page: { total: 1, ids: ['m-1'] },
   }));
-  assert.deepEqual(cre.calls.master[0].where.AND[0], { ccmId: 'ccm-a', ownerUserId: 'cre-scope' });
+  assert.deepEqual(cre.calls.master[0].where.AND[0], getVisibilityWhere({ role: 'CRE', id: 'cre-scope', ccmId: 'ccm-a' }));
   assert.ok(cre.calls.sql[0].values.includes('cre-scope'));
 
   const ccm = await withFlag('true', () => request({
@@ -266,8 +278,8 @@ test('flag ON: role scope is re-applied when records are loaded, and CRE/CCM sco
     rows: [row('m-1', 'VIN-1')],
     page: { total: 1, ids: ['m-1'] },
   }));
-  assert.deepEqual(ccm.calls.master[0].where, { ccmId: 'ccm-a', id: { in: ['m-1'] } });
-  assert.deepEqual(ccm.calls.master[1].where.AND[0], { ccmId: 'ccm-a' });
+  assert.deepEqual(ccm.calls.master[0].where.AND[0], getVisibilityWhere({ role: 'CCM', ccmId: 'ccm-a' }));
+  assert.deepEqual(ccm.calls.master[1].where.AND[0], getVisibilityWhere({ role: 'CCM', ccmId: 'ccm-a' }));
 
   const admin = await withFlag('true', () => request({
     user: { role: 'ADMIN' },
@@ -275,6 +287,25 @@ test('flag ON: role scope is re-applied when records are loaded, and CRE/CCM sco
     page: { total: 1, ids: ['m-1'] },
   }));
   assert.deepEqual(admin.calls.master[0].where.AND[0], {});
+});
+
+test('SQL CCM/CRE ownership filters run before canonicalization, while Admin/GM remain unchanged', () => {
+  for (const user of [
+    { role: 'CCM', ccmId: 'ccm-sql' },
+    { role: 'CRE', id: 'cre-sql', ccmId: 'ccm-sql' },
+  ]) {
+    const { text } = buildFor(user);
+    const ownershipFilter = text.indexOf('ownership_vehicle');
+    const canonicalization = text.indexOf('canonical AS');
+    assert.ok(ownershipFilter >= 0);
+    assert.ok(text.includes('m."vehicleId" IS NULL'));
+    assert.ok(text.includes('ownership_vehicle."ccmId" = m."ccmId"'));
+    assert.ok(ownershipFilter < canonicalization);
+  }
+
+  for (const user of [{ role: 'ADMIN' }, { role: 'GM', id: 'gm-sql' }]) {
+    assert.ok(!buildFor(user).text.includes('ownership_vehicle'));
+  }
 });
 
 test('flag ON: forbidden GM team and Free-Service CRE are refused and the refusal is not cached', async () => {

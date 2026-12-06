@@ -172,6 +172,10 @@ function buildMasterCallListSql({
   const requested = requestedCcmId ? bind(requestedCcmId) : null;
   const gmAllowed = `SELECT u."ccmId" FROM ${T.users} u WHERE u.role = 'CCM' AND u.status = 'active'
       AND (u."gmId" = ${userParam} OR u."gmId" IS NULL) AND u."ccmId" IS NOT NULL`;
+  const linkedVehicleCcm = `(m."vehicleId" IS NULL OR EXISTS (
+      SELECT 1 FROM ${T.vehicles} ownership_vehicle
+      WHERE ownership_vehicle.id = m."vehicleId" AND ownership_vehicle."ccmId" = m."ccmId"
+    ))`;
   let scopeSql;
   let forbiddenSql = 'false';
   if (role === 'ADMIN') {
@@ -180,9 +184,9 @@ function buildMasterCallListSql({
     scopeSql = `m."ccmId" IN (${gmAllowed})${requested ? ` AND m."ccmId" = ${requested}` : ''}`;
     if (requested) forbiddenSql = `${requested} NOT IN (${gmAllowed})`;
   } else if (role === 'CCM') {
-    scopeSql = `m."ccmId" = ${ccmParam}`;
+    scopeSql = `m."ccmId" = ${ccmParam} AND ${linkedVehicleCcm}`;
   } else if (role === 'CRE') {
-    scopeSql = `m."ccmId" = ${ccmParam} AND m."ownerUserId" = ${userParam}`;
+    scopeSql = `m."ccmId" = ${ccmParam} AND m."ownerUserId" = ${userParam} AND ${linkedVehicleCcm}`;
   } else {
     scopeSql = 'false';
   }

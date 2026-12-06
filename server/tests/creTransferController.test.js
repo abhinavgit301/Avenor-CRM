@@ -59,7 +59,18 @@ function setupTransfer(t, { assignment = null, activeTarget = true, initialTarge
       : null
   ));
   replaceMethod(t, prisma, '$transaction', async (callback) => callback({
-    $queryRaw: async (_strings, lockName) => { locks.push(lockName); },
+    $queryRaw: async (strings, lockName) => {
+      const query = strings.join('');
+      if (query.includes('pg_advisory_xact_lock')) {
+        locks.push(`team:${lockName}`);
+        return [{ locked: 1 }];
+      }
+      if (query.includes('FROM "users"') && query.includes('FOR UPDATE')) {
+        locks.push(`user:${lockName}`);
+        return [{ id: lockName }];
+      }
+      throw new Error(`Unexpected raw query in transfer test: ${query}`);
+    },
     user: {
       findUnique: async () => ({ ...existing }),
       findFirst: async ({ where }) => (
@@ -75,14 +86,14 @@ function setupTransfer(t, { assignment = null, activeTarget = true, initialTarge
     allocation: {
       findFirst: async () => assignment?.kind === 'allocation' ? { id: 'allocation-1' } : null,
       findMany: async () => assignment?.kind === 'allocation'
-        ? [{ id: 'allocation-1', vehicleId: 'vehicle-1', vehicle: { vin: 'VIN-1' } }]
+        ? [{ id: 'allocation-1', ccmId: 'ccm-old', vehicleId: 'vehicle-1', vehicle: { vin: 'VIN-1' } }]
         : [],
       update: async ({ where, data }) => { pendingUpdates.push({ model: 'allocation', where, data }); },
     },
     masterCallList: {
       findFirst: async () => assignment?.kind === 'mcl' ? { id: 'mcl-1' } : null,
       findMany: async () => assignment?.kind === 'mcl'
-        ? [{ id: 'mcl-1', vin: 'VIN-1', vehicle: { id: 'vehicle-1' } }]
+        ? [{ id: 'mcl-1', ccmId: 'ccm-old', vin: 'VIN-1', vehicle: { id: 'vehicle-1' } }]
         : [],
       update: async ({ where, data }) => { pendingUpdates.push({ model: 'masterCallList', where, data }); },
     },
@@ -105,7 +116,15 @@ test('managed-user CRE transfer locks both CCM scopes in deterministic order and
   assert.equal(response.statusCode, 200);
   assert.equal(response.body.user.ccmId, 'ccm-new');
   assert.equal(response.body.pendingCustomers, 0);
-  assert.deepEqual(state.locks, ['customer-allocation:ccm-new', 'customer-allocation:ccm-old', 'customer-allocation:ccm-old']);
+  assert.deepEqual(state.locks, [
+    'team:customer-allocation:ccm-new',
+    'team:customer-allocation:ccm-old',
+    'user:cre-1',
+    'team:customer-allocation:ccm-new',
+    'team:customer-allocation:ccm-old',
+    'user:cre-1',
+    'team:customer-allocation:ccm-old',
+  ]);
   assert.equal(state.getUpdated().ccmId, 'ccm-new');
 });
 
@@ -122,7 +141,15 @@ test('direct CRE-to-CCM assignment uses the same locking and validation transact
   assert.equal(response.statusCode, 200);
   assert.equal(response.body.user.ccmId, 'ccm-new');
   assert.equal(response.body.pendingCustomers, 0);
-  assert.deepEqual(state.locks, ['customer-allocation:ccm-new', 'customer-allocation:ccm-old', 'customer-allocation:ccm-old']);
+  assert.deepEqual(state.locks, [
+    'team:customer-allocation:ccm-new',
+    'team:customer-allocation:ccm-old',
+    'user:cre-1',
+    'team:customer-allocation:ccm-new',
+    'team:customer-allocation:ccm-old',
+    'user:cre-1',
+    'team:customer-allocation:ccm-old',
+  ]);
 });
 
 test('CRE transfer unassigns its source work to the pending queue without redistributing', async (t) => {

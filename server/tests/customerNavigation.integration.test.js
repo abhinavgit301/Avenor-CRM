@@ -55,6 +55,8 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
     });
     await admin.query('DROP TABLE public.customer_navigation_sequences');
     await admin.query(sequenceMigration);
+    const followUpListMigration = await readFile(new URL('../prisma/migrations/20261207000000_customer_navigation_followup_lists/migration.sql', import.meta.url), 'utf8');
+    await admin.query(followUpListMigration);
 
     process.env.JWT_SECRET = 'synthetic-navigation-secret-with-more-than-32-characters';
     process.env.CUSTOMER_NAVIGATION_ENABLED = 'true';
@@ -140,7 +142,9 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         const created = await request(ccm, 'POST', '/customer-navigation', { origin, customerId: first.customerId });
         assert.equal(created.status, 200, JSON.stringify(created.body));
         assert.deepEqual({ previous: created.body.hasPrevious, next: created.body.hasNext }, { previous: false, next: true });
-        assert.equal(Object.keys(created.body).sort().join(','), 'hasNext,hasPrevious,token');
+        assert.equal(Object.keys(created.body).sort().join(','), 'hasNext,hasPrevious,position,token,version');
+        assert.equal(created.body.position, 0);
+        assert.equal(created.body.version, '0');
         const token = created.body.token;
         assert.equal((await request(other, 'POST', '/customer-navigation/next', { token })).status, 404);
         assert.equal((await request(cre, 'POST', '/customer-navigation/next', { token })).status, 404);
@@ -158,6 +162,156 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         assert.equal((await request(ccm, 'POST', '/customer-navigation/validate', { token })).status, 404);
       });
     }
+    await t.test('position-addressed navigation rejects stale actions and validates history entries', async () => {
+      const list = await request(ccm, 'GET', '/call-list?search=due6&limit=50');
+      const [first, second] = list.body.records;
+      const created = await request(ccm, 'POST', '/customer-navigation', {
+        origin: { list: 'master', rowId: first.id, filters: { search: 'due6' } },
+        customerId: first.customerId,
+      });
+      assert.equal(created.status, 200);
+      const step = {
+        token: created.body.token,
+        fromPosition: 0,
+        fromCustomerId: first.customerId,
+        expectedVersion: '0',
+      };
+      const next = await request(ccm, 'POST', '/customer-navigation/next', step);
+      assert.equal(next.status, 200, JSON.stringify(next.body));
+      assert.equal(next.body.customer.id, second.customerId);
+      assert.equal(next.body.position, 1);
+      assert.equal(next.body.version, '1');
+      const stale = await request(ccm, 'POST', '/customer-navigation/next', step);
+      assert.equal(stale.status, 409);
+      assert.equal(stale.body.customer, undefined);
+      assert.equal(await sequencePosition(created.body.token), 1);
+      const back = await request(ccm, 'POST', '/customer-navigation/validate', {
+        token: created.body.token,
+        customerId: first.customerId,
+        position: 0,
+      });
+      assert.equal(back.status, 200, JSON.stringify(back.body));
+      assert.equal(back.body.customer.id, first.customerId);
+      assert.equal(back.body.position, 0);
+      assert.equal(back.body.version, '2');
+      const mismatch = await request(ccm, 'POST', '/customer-navigation/validate', {
+        token: created.body.token,
+        customerId: second.customerId,
+        position: 0,
+      });
+      assert.equal(mismatch.status, 409);
+      assert.equal(mismatch.body.customer, undefined);
+      assert.equal(await sequencePosition(created.body.token), 0);
+      await request(ccm, 'DELETE', '/customer-navigation', { token: created.body.token });
+    });
+    const followUpCases = [
+      { list: 'follow_up_free_service', source: 'FREE_SERVICE', search: 'nav-followup-free' },
+      { list: 'follow_up_warranty', source: 'WARRANTY', search: 'nav-followup-warranty' },
+    ];
+    for (const item of followUpCases) {
+      for (const index of [0, 1]) {
+        const id = `${item.search}-${index + 1}`;
+        const customer = await prisma.customer.create({ data: {
+          id, customerCode: id, fullName: id, ccmId: 'team',
+        } });
+        const physical = await prisma.physicalVehicle.create({ data: {
+          id: `physical-${id}`, vin: `VIN-${id}`,
+        } });
+        const vehicle = await prisma.vehicle.create({ data: {
+          id: `vehicle-${id}`,
+          vin: physical.vin,
+          physicalVehicleId: physical.id,
+          customerId: customer.id,
+          ccmId: 'team',
+          saleDate: calendarDate(item.source === 'FREE_SERVICE' ? -2 : -35),
+        } });
+        let milestoneId = null;
+        if (item.source === 'FREE_SERVICE') {
+          milestoneId = `milestone-${id}`;
+          await prisma.freeServiceMilestone.create({ data: {
+            id: milestoneId,
+            vehicleId: vehicle.id,
+            physicalVehicleId: physical.id,
+            milestone: 1,
+            dueDate: calendarDate(0),
+            status: 'pending',
+          } });
+        }
+        const created = await request(ccm, 'POST', '/follow-ups', {
+          customerId: customer.id,
+          vehicleId: vehicle.id,
+          ...(milestoneId ? { milestoneId } : {}),
+          source: item.source,
+          category: 'navigation test',
+          followUpAt: new Date(Date.now() + (index + 1) * 86400000).toISOString(),
+        });
+        assert.equal(created.status, 201, JSON.stringify(created.body));
+      }
+      const list = await request(ccm, 'GET', `/follow-ups?source=${item.source}&search=${item.search}`);
+      assert.equal(list.status, 200);
+      assert.equal(list.body.followUps.length, 2);
+      const [first, second] = list.body.followUps;
+      const origin = {
+        list: item.list,
+        rowId: first.id,
+        filters: { search: item.search, serviceListFilters: {}, followUpDateFilters: {} },
+      };
+      const created = await request(ccm, 'POST', '/customer-navigation', {
+        origin,
+        customerId: first.customer.id,
+      });
+      assert.equal(created.status, 200, JSON.stringify(created.body));
+      const next = await request(ccm, 'POST', '/customer-navigation/next', { token: created.body.token });
+      assert.equal(next.status, 200, JSON.stringify(next.body));
+      assert.equal(next.body.customer.id, second.customer.id);
+      const previous = await request(ccm, 'POST', '/customer-navigation/previous', { token: created.body.token });
+      assert.equal(previous.status, 200, JSON.stringify(previous.body));
+      assert.equal(previous.body.customer.id, first.customer.id);
+      await request(ccm, 'DELETE', '/customer-navigation', { token: created.body.token });
+    }
+    await t.test('Free Service navigation reads missing milestones without persisting them', async () => {
+      const customer = await prisma.customer.create({ data: {
+        id: 'navigation-readonly-free-service',
+        customerCode: 'navigation-readonly-free-service',
+        fullName: 'navigation-readonly-free-service',
+        ccmId: 'team',
+      } });
+      const physical = await prisma.physicalVehicle.create({
+        data: { id: 'navigation-readonly-physical', vin: 'NAVIGATION-READONLY-VIN' },
+      });
+      const vehicle = await prisma.vehicle.create({ data: {
+        id: 'navigation-readonly-vehicle',
+        vin: physical.vin,
+        physicalVehicleId: physical.id,
+        customerId: customer.id,
+        ccmId: 'team',
+        saleDate: calendarDate(-24),
+      } });
+      await prisma.masterCallList.create({ data: {
+        id: 'navigation-readonly-row',
+        customerName: customer.fullName,
+        mobileNumber: '1234567890',
+        vin: vehicle.vin,
+        ccmId: 'team',
+        ownerUserId: cre.id,
+        vehicleId: vehicle.id,
+      } });
+      assert.equal(await prisma.freeServiceMilestone.count({ where: { vehicleId: vehicle.id } }), 0);
+      const syntheticId = `navigation:${vehicle.id}:3`;
+      const created = await request(ccm, 'POST', '/customer-navigation', {
+        origin: {
+          list: 'free_service',
+          rowId: syntheticId,
+          vehicleId: vehicle.id,
+          milestoneId: syntheticId,
+          filters: { search: 'navigation-readonly-free-service' },
+        },
+        customerId: customer.id,
+      });
+      assert.equal(created.status, 200, JSON.stringify(created.body));
+      assert.equal(await prisma.freeServiceMilestone.count({ where: { vehicleId: vehicle.id } }), 0);
+      await request(ccm, 'DELETE', '/customer-navigation', { token: created.body.token });
+    });
     await t.test('unsupported Master date components are rejected instead of ignored', async () => {
       for (const [key, value] of [['dateYear', '2026'], ['dateMonth', '11'], ['dateDay', '15'], ['dateDay', '']]) {
         const result = await request(ccm, 'POST', '/customer-navigation', {
@@ -572,6 +726,11 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         await navigation.getByRole('button', { name: 'Next' }).click();
         await page.getByRole('heading', { name: second.name, exact: true, level: 3 }).waitFor({ timeout: 20000 });
         await page.locator('nav[aria-label="Customer list navigation"] button:has-text("Previous"):not([disabled])').waitFor({ timeout: 20000 });
+        await page.goBack();
+        await page.getByRole('heading', { name: first.name, exact: true, level: 3 }).waitFor({ timeout: 20000 });
+        await navigation.getByRole('button', { name: 'Next' }).waitFor({ state: 'visible', timeout: 20000 });
+        await page.goForward();
+        await page.getByRole('heading', { name: second.name, exact: true, level: 3 }).waitFor({ timeout: 20000 });
         await page.reload();
         await page.getByRole('heading', { name: second.name, exact: true, level: 3 }).waitFor({ timeout: 20000 });
         await page.locator('nav[aria-label="Customer list navigation"] button:has-text("Previous"):not([disabled])').waitFor({ timeout: 20000 });
@@ -580,6 +739,33 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         }
         await navigation.getByRole('button', { name: 'Previous' }).click();
         await page.getByRole('heading', { name: first.name, exact: true, level: 3 }).waitFor({ timeout: 20000 });
+      }
+      for (const item of followUpCases) {
+        const list = await request(ccm, 'GET', `/follow-ups?source=${item.source}&search=${item.search}`);
+        const [first, second] = list.body.followUps;
+        const path = item.source === 'FREE_SERVICE' ? '/follow-ups/free-service' : '/follow-ups/warranty';
+        await page.goto(`${base.replace('/api/v1', '')}${path}`);
+        await Promise.all([
+          page.waitForResponse((response) => {
+            const requested = new URL(response.url());
+            return requested.pathname === '/api/v1/follow-ups'
+              && requested.searchParams.get('source') === item.source
+              && requested.searchParams.get('search') === item.search
+              && response.status() === 200;
+          }, { timeout: 20000 }),
+          page.getByRole('searchbox').first().fill(item.search),
+        ]);
+        await page.getByRole('button', { name: first.customer.fullName, exact: true }).waitFor({ timeout: 20000 });
+        await page.getByRole('button', { name: first.customer.fullName, exact: true }).click();
+        await page.getByRole('heading', { name: first.customer.fullName, exact: true, level: 3 }).waitFor({ timeout: 20000 });
+        const navigation = page.getByRole('navigation', { name: 'Customer list navigation' });
+        await navigation.waitFor({ timeout: 20000 });
+        await navigation.getByRole('button', { name: 'Next' }).click();
+        await page.getByRole('heading', { name: second.customer.fullName, exact: true, level: 3 }).waitFor({ timeout: 20000 });
+        await page.goBack();
+        await page.getByRole('heading', { name: first.customer.fullName, exact: true, level: 3 }).waitFor({ timeout: 20000 });
+        await page.goForward();
+        await page.getByRole('heading', { name: second.customer.fullName, exact: true, level: 3 }).waitFor({ timeout: 20000 });
       }
       const dueListForWitness = await request(ccm, 'GET', '/call-list/due?window=6m&search=due6');
       const [witnessFirst, witnessSecond] = dueListForWitness.body.records;
@@ -884,6 +1070,193 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
       const result = await admin.query('SELECT position FROM customer_navigation_sequences WHERE "tokenHash" = $1', [hash]);
       return result.rows[0]?.position ?? null;
     }
+    async function createWriterRaceFixture(prefix, includeAllocation = false) {
+      const team = `${prefix}-team`;
+      const owner = await prisma.user.create({
+        data: { id: `${prefix}-ccm`, name: 'CCM', password: 'unused', role: 'CCM', ccmId: team },
+      });
+      const administrator = await prisma.user.create({
+        data: { id: `${prefix}-admin`, name: 'Admin', password: 'unused', role: 'ADMIN' },
+      });
+      const cre = await prisma.user.create({
+        data: { id: `${prefix}-cre`, name: 'CRE', password: 'unused', role: 'CRE', ccmId: team },
+      });
+      const replacement = await prisma.user.create({
+        data: { id: `${prefix}-replacement`, name: 'Replacement', password: 'unused', role: 'CRE', ccmId: team },
+      });
+      const targetCcm = await prisma.user.create({
+        data: { id: `${prefix}-target-ccm`, name: 'Target CCM', password: 'unused', role: 'CCM', ccmId: `${team}-new` },
+      });
+      for (const suffix of ['a', 'b']) {
+        const id = `${prefix}-${suffix}`;
+        const customer = await prisma.customer.create({
+          data: { id, customerCode: id, fullName: id, ccmId: team },
+        });
+        const physical = await prisma.physicalVehicle.create({
+          data: { id: `physical-${id}`, vin: `VIN-${id}` },
+        });
+        const vehicle = await prisma.vehicle.create({ data: {
+          id: `vehicle-${id}`,
+          vin: physical.vin,
+          physicalVehicleId: physical.id,
+          customerId: customer.id,
+          ccmId: team,
+        } });
+        const record = await prisma.masterCallList.create({ data: {
+          id: `row-${id}`,
+          customerName: id,
+          mobileNumber: '1234567890',
+          vin: vehicle.vin,
+          ccmId: team,
+          ownerUserId: cre.id,
+          vehicleId: vehicle.id,
+        } });
+        if (includeAllocation) {
+          await prisma.allocation.create({ data: {
+            id: `allocation-${id}`,
+            vehicleId: vehicle.id,
+            creId: cre.id,
+            ccmId: team,
+            serviceType: 'service',
+          } });
+        }
+      }
+      const list = await request(owner, 'GET', `/call-list?search=${prefix}&limit=50`);
+      assert.equal(list.status, 200, JSON.stringify(list.body));
+      assert.equal(list.body.records.length, 2);
+      const created = await request(owner, 'POST', '/customer-navigation', {
+        origin: { list: 'master', rowId: list.body.records[0].id, filters: { search: prefix } },
+        customerId: list.body.records[0].customerId,
+      });
+      assert.equal(created.status, 200, JSON.stringify(created.body));
+      const target = list.body.records[1];
+      return {
+        owner,
+        administrator,
+        cre,
+        replacement,
+        targetCcm,
+        records: list.body.records,
+        target,
+        token: created.body.token,
+        physicalVehicleId: (await prisma.vehicle.findUniqueOrThrow({
+          where: { id: target.vehicleId }, select: { physicalVehicleId: true },
+        })).physicalVehicleId,
+      };
+    }
+
+    await t.test('creating a navigation context removes expired sequences', async () => {
+      const list = await request(ccm, 'GET', '/call-list?search=due6&limit=50');
+      const first = list.body.records[0];
+      const origin = { list: 'master', rowId: first.id, filters: { search: 'due6' } };
+      const expired = await request(ccm, 'POST', '/customer-navigation', {
+        origin, customerId: first.customerId,
+      });
+      assert.equal(expired.status, 200);
+      const expiredHash = createHash('sha256').update(expired.body.token, 'ascii').digest('hex');
+      await admin.query(`UPDATE customer_navigation_sequences
+        SET "expiresAt" = clock_timestamp() - interval '1 second' WHERE "tokenHash" = $1`, [expiredHash]);
+      const replacement = await request(ccm, 'POST', '/customer-navigation', {
+        origin, customerId: first.customerId,
+      });
+      assert.equal(replacement.status, 200, JSON.stringify(replacement.body));
+      assert.equal(await sequencePosition(expired.body.token), null);
+      await request(ccm, 'DELETE', '/customer-navigation', { token: replacement.body.token });
+    });
+
+    for (const operation of ['deactivation', 'transfer', 'deletion', 'allocation-reassignment']) {
+      for (const order of ['writer-first', 'navigation-first']) {
+        await t.test(`application ${operation} and navigation serialize in ${order} order`, async () => {
+          const fixture = await createWriterRaceFixture(
+            `navigation-${operation}-${order}`,
+            operation === 'allocation-reassignment',
+          );
+          const writerRequest = () => {
+            if (operation === 'deactivation') {
+              return request(fixture.administrator, 'PATCH', `/users/${fixture.cre.id}/status`, {
+                status: 'inactive', reason: 'navigation concurrency test',
+              });
+            }
+            if (operation === 'transfer') {
+              return request(fixture.administrator, 'PATCH', `/users/${fixture.cre.id}/ccm`, {
+                ccmId: fixture.targetCcm.ccmId,
+              });
+            }
+            if (operation === 'deletion') {
+              return request(fixture.administrator, 'DELETE', `/users/${fixture.cre.id}`);
+            }
+            return request(fixture.owner, 'PATCH',
+              `/allocations/master-call-list/${fixture.target.id}/assignee`, {
+                assigneeId: fixture.replacement.id,
+                reason: 'navigation concurrency test',
+              });
+          };
+          let navigation;
+          let writer;
+          try {
+            await admin.query('BEGIN');
+            if (order === 'writer-first') {
+              if (operation === 'allocation-reassignment') {
+                await admin.query('SELECT id FROM master_call_lists WHERE id = $1 FOR UPDATE', [fixture.target.id]);
+                writer = writerRequest();
+                await waitForLock(`query ILIKE '%master_call_lists%'`);
+              } else {
+                await admin.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [fixture.cre.id]);
+                writer = writerRequest();
+                await waitForLock(`query LIKE '%FROM "users"%FOR UPDATE%'`);
+              }
+              navigation = request(fixture.owner, 'POST', '/customer-navigation/next', {
+                token: fixture.token,
+              });
+              const returnedBeforeWriter = await Promise.race([
+                navigation.then(() => true),
+                new Promise((resolve) => setTimeout(() => resolve(false), 100)),
+              ]);
+              assert.equal(returnedBeforeWriter, false);
+              assert.equal(await sequencePosition(fixture.token), 0);
+              await admin.query('COMMIT');
+            } else {
+              await admin.query('SELECT id FROM physical_vehicles WHERE id = $1 FOR UPDATE', [fixture.physicalVehicleId]);
+              navigation = request(fixture.owner, 'POST', '/customer-navigation/next', {
+                token: fixture.token,
+              });
+              await waitForLock(`query LIKE '%FROM "physical_vehicles"%FOR SHARE%'`);
+              writer = writerRequest();
+              await waitForLock(`query LIKE '%pg_advisory_xact_lock%'`);
+              await admin.query('COMMIT');
+            }
+            const [navigationResult, writerResult] = await Promise.all([navigation, writer]);
+            const reassignmentCompletedFirst = operation === 'allocation-reassignment' && order === 'writer-first';
+            assert.equal(navigationResult.status, reassignmentCompletedFirst ? 403 : 200, JSON.stringify(navigationResult.body));
+            if (reassignmentCompletedFirst) {
+              assert.equal(navigationResult.body.customer, undefined);
+            } else {
+              assert.equal(navigationResult.body.customer.id, fixture.target.customerId);
+            }
+            assert.equal(writerResult.status, 200, JSON.stringify(writerResult.body));
+            assert.equal(await sequencePosition(fixture.token), reassignmentCompletedFirst ? null : 1);
+            if (operation === 'deactivation') {
+              assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: fixture.cre.id } })).status, 'inactive');
+              assert.equal((await prisma.masterCallList.findUnique({ where: { id: fixture.target.id } })).ownerUserId, null);
+            } else if (operation === 'transfer') {
+              assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: fixture.cre.id } })).ccmId, fixture.targetCcm.ccmId);
+              assert.equal((await prisma.masterCallList.findUnique({ where: { id: fixture.target.id } })).ownerUserId, null);
+            } else if (operation === 'deletion') {
+              assert.equal(await prisma.user.findUnique({ where: { id: fixture.cre.id } }), null);
+              assert.ok(await prisma.deletedUserIdentity.findUnique({ where: { id: fixture.cre.id } }));
+              assert.equal((await prisma.masterCallList.findUnique({ where: { id: fixture.target.id } })).ownerUserId, null);
+            } else {
+              assert.equal((await prisma.masterCallList.findUnique({ where: { id: fixture.target.id } })).ownerUserId, fixture.replacement.id);
+              assert.equal((await prisma.allocation.findUnique({ where: { id: `allocation-${fixture.target.customerId}` } })).creId, fixture.replacement.id);
+            }
+          } finally {
+            await admin.query('ROLLBACK');
+            if (writer) await writer;
+            if (navigation) await navigation;
+          }
+        });
+      }
+    }
     await t.test('stale versions and malformed tokens do not publish or advance', async () => {
       assert.equal((await request(ccm, 'POST', '/customer-navigation/next', { token: 'invalid' })).status, 400);
       const list = await request(ccm, 'GET', '/call-list?search=due6&limit=50');
@@ -922,8 +1295,9 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         await admin.query('DELETE FROM customer_navigation_sequences WHERE "tokenHash" = $1', [hash]);
         await admin.query('COMMIT');
         const result = await pending;
-        assert.equal(result.status, 409);
+        assert.equal(result.status, 404);
         assert.equal(result.body.customer, undefined);
+        assert.equal(await sequencePosition(created.body.token), null);
       } finally {
         await admin.query('ROLLBACK');
         if (pending) await pending;
@@ -959,18 +1333,17 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
       const origin = { list: 'master', rowId: first.id, filters: { search: 'due6' } };
       const created = await request(cre, 'POST', '/customer-navigation', { origin, customerId: first.customerId });
       assert.equal(created.status, 200);
-      await lockSequence(created.body.token);
       let pending;
       try {
+        await admin.query('BEGIN');
+        await admin.query(`UPDATE users SET status = 'inactive' WHERE id = $1`, [cre.id]);
         pending = request(cre, 'POST', '/customer-navigation/next', { token: created.body.token });
-        await waitForSequenceUpdate();
-        await prisma.user.update({ where: { id: cre.id }, data: { status: 'inactive' } });
-        assert.equal((await request(cre, 'GET', `/customers/${first.customerId}`)).status, 401);
+        await waitForLock(`query LIKE '%FROM "users"%FOR SHARE%'`);
         await admin.query('COMMIT');
         const result = await pending;
-        assert.ok([401, 403, 404, 409, 410].includes(result.status), `Unexpected status ${result.status}`);
+        assert.equal(result.status, 403, JSON.stringify(result.body));
         assert.equal(result.body.customer, undefined);
-        assert.equal(await sequencePosition(created.body.token), null);
+        assert.equal(await sequencePosition(created.body.token), 0);
       } finally {
         await admin.query('ROLLBACK');
         if (pending) await pending;
@@ -1174,9 +1547,10 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
           });
           return { status: response.status, body: await response.json() };
         };
-        await lockSequence(firstContext.body.token);
+        await admin.query('BEGIN');
+        await admin.query('SELECT id FROM auth_sessions WHERE id = $1 FOR UPDATE', [sessionId]);
         pending = navigate(firstContext.body.token);
-        await waitForSequenceUpdate();
+        await waitForLock(`query LIKE '%FROM public.auth_sessions%FOR SHARE%'`);
         await admin.query('UPDATE auth_sessions SET "revokedAt" = clock_timestamp() WHERE id = $1', [sessionId]);
         await admin.query('COMMIT');
         const revoked = await pending;
@@ -1308,10 +1682,10 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         const lockedContext = await create();
         assert.equal(revokedContext.status, 200);
         assert.equal(lockedContext.status, 200);
-        await lockSequence(revokedContext.body.token);
+        await admin.query('BEGIN');
+        await admin.query('UPDATE users SET "gmId" = $1 WHERE id = $2', [otherGm.id, ccm.id]);
         pending = request(gm, 'POST', '/customer-navigation/next', { token: revokedContext.body.token });
-        await waitForSequenceUpdate();
-        await prisma.user.update({ where: { id: ccm.id }, data: { gmId: otherGm.id } });
+        await waitForLock(`query LIKE '%FROM "users"%FOR SHARE%'`);
         await admin.query('COMMIT');
         const denied = await pending;
         assert.ok([403, 410].includes(denied.status), JSON.stringify(denied.body));
@@ -1378,11 +1752,8 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         assert.equal(revokedContext.status, 200);
         assert.equal(lockedContext.status, 200);
         const allocationId = second.id.slice('allocation:'.length);
-        await lockSequence(revokedContext.body.token);
-        pending = request(ccm, 'POST', '/customer-navigation/next', { token: revokedContext.body.token });
-        await waitForSequenceUpdate();
         await prisma.allocation.update({ where: { id: allocationId }, data: { creId: cre.id } });
-        await admin.query('COMMIT');
+        pending = request(ccm, 'POST', '/customer-navigation/next', { token: revokedContext.body.token });
         const allowedAfterAssignment = await pending;
         assert.equal(allowedAfterAssignment.status, 200, JSON.stringify(allowedAfterAssignment.body));
         assert.equal(allowedAfterAssignment.body.customer.id, second.customerId);
@@ -2079,32 +2450,32 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
             deleteRequest = remove();
             ({ pid: deletePid, at: deleteStart } = await wait(deletionGate.reached, 'deletion locks'));
             navRequest = navigate();
-            const blocked = await waitForBlockedBy(deletePid, /vehicles.*FOR SHARE/is);
+            const blocked = await waitForBlockedBy(deletePid, /pg_advisory_xact_lock/i);
             navPid = blocked.pid;
             navStart = performance.now();
             assert.deepEqual((await admin.query('SELECT pg_blocking_pids($1) AS blockers', [deletePid])).rows[0].blockers, []);
-            edges.push({ waiter: 'navigation', blocker: 'deletion', table: 'vehicles' });
+            edges.push({ waiter: 'navigation', blocker: 'deletion', table: 'ccm-advisory-lock' });
             deletionGate.release();
           } else if (scenario === 'deletion-holds-physical-navigation-waits') {
             deleteRequest = remove();
             ({ pid: deletePid, at: deleteStart } = await wait(deletionGate.reached, 'deletion physical lock'));
             navRequest = navigate();
-            const blocked = await waitForBlockedBy(deletePid, /physical_vehicles.*FOR SHARE/is);
+            const blocked = await waitForBlockedBy(deletePid, /pg_advisory_xact_lock/i);
             navPid = blocked.pid;
             navStart = performance.now();
             assert.deepEqual((await admin.query('SELECT pg_blocking_pids($1) AS blockers', [deletePid])).rows[0].blockers, []);
-            edges.push({ waiter: 'navigation', blocker: 'deletion', table: 'physical_vehicles' });
+            edges.push({ waiter: 'navigation', blocker: 'deletion', table: 'ccm-advisory-lock' });
             deletionGate.release();
           } else {
             navRequest = navigate();
             navRequest.then(() => { navPublished = true; });
             ({ pid: navPid, at: navStart } = await wait(navigationGate.reached, 'navigation physical lock'));
             deleteRequest = remove();
-            const blocked = await waitForBlockedBy(navPid, /physical_vehicles.*FOR UPDATE/is);
+            const blocked = await waitForBlockedBy(navPid, /pg_advisory_xact_lock/i);
             deletePid = blocked.pid;
             deleteStart = performance.now();
             assert.deepEqual((await admin.query('SELECT pg_blocking_pids($1) AS blockers', [navPid])).rows[0].blockers, []);
-            edges.push({ waiter: 'deletion', blocker: 'navigation', table: 'physical_vehicles' });
+            edges.push({ waiter: 'deletion', blocker: 'navigation', table: 'ccm-advisory-lock' });
             assert.equal(navPublished, false);
             assert.deepEqual(await readSequence(), beforeSequence);
             navigationGate.release();
@@ -2378,14 +2749,11 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
       let deletion;
       try {
         if (ordering === 'writer-first') {
-          await lockSequence(created.body.token);
-          pending = request(ccm, 'POST', '/customer-navigation/next', { token: created.body.token });
-          await waitForSequenceUpdate();
           const removed = await request(administrator, 'DELETE', `/imports/${batchId}/permanent-deletion`, {
             confirmationToken: preview.body.confirmationToken,
           });
           assert.equal(removed.status, 200, JSON.stringify(removed.body));
-          await admin.query('COMMIT');
+          pending = request(ccm, 'POST', '/customer-navigation/next', { token: created.body.token });
           const denied = await pending;
           assert.ok([403, 410].includes(denied.status), JSON.stringify(denied.body));
           assert.equal(denied.body.customer, undefined);
@@ -2398,7 +2766,7 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
           deletion = request(administrator, 'DELETE', `/imports/${batchId}/permanent-deletion`, {
             confirmationToken: preview.body.confirmationToken,
           });
-          await waitForLock(`query LIKE '%FROM "physical_vehicles"%FOR UPDATE%'`);
+          await waitForLock(`query LIKE '%pg_advisory_xact_lock%'`);
           assert.equal(await sequencePosition(created.body.token), 0);
           await admin.query('COMMIT');
           const navigated = await pending;
@@ -2485,11 +2853,8 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         let rollback;
         try {
           if (ordering === 'writer-first') {
-            await lockSequence(created.body.token);
-            pending = request(cre, 'POST', '/customer-navigation/next', { token: created.body.token });
-            await waitForSequenceUpdate();
             await rollbackImportBatch(batchId, ccm.id);
-            await admin.query('COMMIT');
+            pending = request(cre, 'POST', '/customer-navigation/next', { token: created.body.token });
             const denied = await pending;
             assert.ok([403, 410].includes(denied.status), JSON.stringify(denied.body));
             assert.equal(denied.body.customer, undefined);
@@ -2502,7 +2867,7 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
             rollback = rollbackImportBatch(batchId, ccm.id).then(
               () => ({ error: null }), (error) => ({ error }),
             );
-            await waitForLock(`query LIKE '%FROM "physical_vehicles"%FOR UPDATE%'`);
+            await waitForLock(`query LIKE '%pg_advisory_xact_lock%'`);
             assert.equal(await sequencePosition(created.body.token), 0);
             await admin.query('COMMIT');
             const allowed = await pending;
@@ -2561,24 +2926,27 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         'LATE-IMPORT-RO,LATEEXTRAPHYS1234,Other Name,9000000000,Hyundai,Test,100,50,2026-01-15',
       ].join('\n');
       let pending;
+      let imported;
       try {
         await admin.query('BEGIN');
         await admin.query('SELECT id FROM physical_vehicles WHERE id = $1 FOR UPDATE', [target.physicalVehicleId]);
         pending = request(owner, 'POST', '/customer-navigation/next', { token: created.body.token });
         await waitForLock(`query LIKE '%FROM "physical_vehicles"%FOR SHARE%'`);
-        const imported = await request(owner, 'POST', '/imports/repair-orders', {
+        imported = request(owner, 'POST', '/imports/repair-orders', {
           fileName: 'late-import.csv', content,
         });
-        assert.equal(imported.status, 201, JSON.stringify(imported.body));
-        assert.equal(imported.body.batch.status, 'completed', JSON.stringify(imported.body));
-        const visit = await prisma.workshopVisit.findFirst({
-          where: { normalizedRepairOrderNo: 'LATE-IMPORT-RO', ccmId: owner.ccmId },
-        });
-        assert.ok(visit);
+        await waitForLock(`query LIKE '%pg_advisory_xact_lock%'`);
         assert.equal(await sequencePosition(created.body.token), 0);
         await admin.query('COMMIT');
         const result = await pending;
         assert.equal(result.status, 200, JSON.stringify(result.body));
+        const importResult = await imported;
+        assert.equal(importResult.status, 201, JSON.stringify(importResult.body));
+        assert.equal(importResult.body.batch.status, 'completed', JSON.stringify(importResult.body));
+        const visit = await prisma.workshopVisit.findFirst({
+          where: { normalizedRepairOrderNo: 'LATE-IMPORT-RO', ccmId: owner.ccmId },
+        });
+        assert.ok(visit);
         assert.equal(result.body.customer.visits.some(({ id }) => id === visit.id), false);
         assert.equal(await sequencePosition(created.body.token), 1);
         const direct = await request(owner, 'GET', `/customers/${second.customerId}`);
@@ -2587,6 +2955,7 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
       } finally {
         await admin.query('ROLLBACK');
         if (pending) await pending;
+        if (imported) await imported;
       }
     });
     for (const ordering of ['writer-first', 'navigation-first']) {
@@ -2639,15 +3008,12 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         let imported;
         try {
           if (ordering === 'writer-first') {
-            await lockSequence(created.body.token);
-            pending = request(assignee, 'POST', `/customer-navigation/${direction}`, { token: created.body.token });
-            await waitForSequenceUpdate();
             const result = await request(owner, 'POST', '/imports/repair-orders', {
               fileName: 'relink.csv', content,
             });
             assert.equal(result.status, 201, JSON.stringify(result.body));
             assert.equal(result.body.batch.status, 'completed', JSON.stringify(result.body));
-            await admin.query('COMMIT');
+            pending = request(assignee, 'POST', `/customer-navigation/${direction}`, { token: created.body.token });
             const denied = await pending;
             assert.ok([403, 410].includes(denied.status), JSON.stringify(denied.body));
             assert.equal(denied.body.customer, undefined);
@@ -2658,7 +3024,7 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
             pending = request(assignee, 'POST', `/customer-navigation/${direction}`, { token: created.body.token });
             await waitForLock(`query LIKE '%FROM "vehicles"%FOR SHARE%'`);
             imported = request(owner, 'POST', '/imports/repair-orders', { fileName: 'relink.csv', content });
-            await waitForLock(`query LIKE '%FROM "master_call_lists"%FOR UPDATE%'`);
+            await waitForLock(`query LIKE '%pg_advisory_xact_lock%'`);
             assert.equal(await sequencePosition(created.body.token), list.body.records.indexOf(first));
             await admin.query('COMMIT');
             const allowed = await pending;
@@ -2727,11 +3093,8 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         let rollback;
         try {
           if (ordering === 'writer-first') {
-            await lockSequence(created.body.token);
-            pending = request(cre, 'POST', '/customer-navigation/next', { token: created.body.token });
-            await waitForSequenceUpdate();
             await rollbackImportBatch(batchId, ccm.id);
-            await admin.query('COMMIT');
+            pending = request(cre, 'POST', '/customer-navigation/next', { token: created.body.token });
             const denied = await pending;
             assert.ok([403, 410].includes(denied.status), JSON.stringify(denied.body));
             assert.equal(denied.body.customer, undefined);
@@ -2744,7 +3107,7 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
             rollback = rollbackImportBatch(batchId, ccm.id).then(
               () => ({ error: null }), (error) => ({ error }),
             );
-            await waitForLock(`query LIKE '%FROM "master_call_lists"%FOR UPDATE%'`);
+            await waitForLock(`query LIKE '%pg_advisory_xact_lock%'`);
             assert.equal(await sequencePosition(created.body.token), 0);
             await admin.query('COMMIT');
             const allowed = await pending;
@@ -2822,11 +3185,8 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         let cleanup;
         try {
           if (ordering === 'writer-first') {
-            await lockSequence(created.body.token);
-            pending = request(owner, 'POST', '/customer-navigation/next', { token: created.body.token });
-            await waitForSequenceUpdate();
             await cleanupLegacyImport(batchId, owner.id, preview.confirmationToken);
-            await admin.query('COMMIT');
+            pending = request(owner, 'POST', '/customer-navigation/next', { token: created.body.token });
             const result = await pending;
             assert.equal(result.status, 200, JSON.stringify(result.body));
             assert.equal(result.body.customer.visits.some(({ id }) => id === visit.id), false);
@@ -3167,10 +3527,10 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
             rollbackRequest = rollbackImportBatch(batchId, owner.id).then(
               (value) => ({ value }), (error) => ({ error }),
             );
-            await waitForLock(`query LIKE '%FROM "physical_vehicles"%FOR UPDATE%'`);
+            await waitForLock(`query LIKE '%pg_advisory_xact_lock%'`);
             const blocked = (await admin.query(`SELECT pid, query, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity
               WHERE datname = current_database() AND wait_event_type = 'Lock'
-              AND query LIKE '%FROM "physical_vehicles"%FOR UPDATE%'`)).rows[0];
+              AND query LIKE '%pg_advisory_xact_lock%'`)).rows[0];
             assert.ok(blocked && blocked.blockers.includes(navPid));
             assert.deepEqual((await admin.query('SELECT pg_blocking_pids($1) AS blockers', [navPid])).rows[0].blockers, []);
             navGate.release();
@@ -3180,12 +3540,12 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
             );
             ({ pid: rollbackPid } = await wait(rollbackGate.reached, 'rollback physical lock'));
             navRequest = request(owner, 'POST', '/customer-navigation/next', { token: created.body.token });
-            await waitForLock(`query LIKE '%FROM "physical_vehicles"%FOR SHARE%'`);
+            await waitForLock(`query LIKE '%pg_advisory_xact_lock%'`);
             const blocked = (await admin.query(`SELECT pid, query, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity
               WHERE datname = current_database() AND wait_event_type = 'Lock'
-              AND query LIKE '%FROM "physical_vehicles"%FOR SHARE%'`)).rows[0];
+              AND query LIKE '%pg_advisory_xact_lock%'`)).rows[0];
             assert.ok(blocked && blocked.blockers.includes(rollbackPid));
-            assert.match(blocked.query, /FROM "physical_vehicles".*FOR SHARE/is);
+            assert.match(blocked.query, /pg_advisory_xact_lock/i);
             assert.deepEqual((await admin.query('SELECT pg_blocking_pids($1) AS blockers', [rollbackPid])).rows[0].blockers, []);
             rollbackGate.release();
           }
@@ -3280,7 +3640,11 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
             navRequest = request(owner, 'POST', '/customer-navigation/next', { token: created.body.token });
             const { pid: navPid } = await reached;
             importRequest = request(owner, 'POST', '/imports/repair-orders', { fileName: 'dup.csv', content: dupCsv });
-            await waitForLock(`query LIKE '%FROM "physical_vehicles"%FOR UPDATE%'`);
+            await waitForLock(`query LIKE '%pg_advisory_xact_lock%'`);
+            const blocked = (await admin.query(`SELECT pid, query, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'
+              AND query LIKE '%pg_advisory_xact_lock%'`)).rows[0];
+            assert.ok(blocked && blocked.blockers.includes(navPid));
             assert.deepEqual((await admin.query('SELECT pg_blocking_pids($1) AS blockers', [navPid])).rows[0].blockers, []);
             release();
           } else {
@@ -3292,7 +3656,11 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
               new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Timed out waiting for duplicate RO physical lock')), 10000); }),
             ]).finally(() => clearTimeout(timer));
             navRequest = request(owner, 'POST', '/customer-navigation/next', { token: created.body.token });
-            await waitForLock(`query LIKE '%FROM "physical_vehicles"%FOR SHARE%'`);
+            await waitForLock(`query LIKE '%pg_advisory_xact_lock%'`);
+            const blocked = (await admin.query(`SELECT pid, query, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'
+              AND query LIKE '%pg_advisory_xact_lock%'`)).rows[0];
+            assert.ok(blocked && blocked.blockers.includes(importPid));
             assert.deepEqual((await admin.query('SELECT pg_blocking_pids($1) AS blockers', [importPid])).rows[0].blockers, []);
             release();
           }

@@ -205,6 +205,7 @@ jobs:
         env:
           NODE_ENV: production
           VITE_API_BASE_URL: /api/v1
+          VITE_CUSTOMER_NAVIGATION_ENABLED: ${{ vars.VITE_CUSTOMER_NAVIGATION_ENABLED }}
         run: |
           set -euo pipefail
           npm run build
@@ -259,6 +260,7 @@ jobs:
             "20261121000000_nullable_unlinked_assignment_history"
             "20261205000000_customer_navigation_sequences"
             "20261206000000_auth_sessions"
+            "20261207000000_customer_navigation_followup_lists"
           )
           for migration in server/prisma/migrations/*; do
             [[ -d "$migration" ]] || continue
@@ -303,6 +305,8 @@ jobs:
           grep -Fxq './server/prisma/migrations/20261205000000_customer_navigation_sequences/migration.sql' \
             "$RUNNER_TEMP/lhcrm-release-files.txt"
           grep -Fxq './server/prisma/migrations/20261206000000_auth_sessions/migration.sql' \
+            "$RUNNER_TEMP/lhcrm-release-files.txt"
+          grep -Fxq './server/prisma/migrations/20261207000000_customer_navigation_followup_lists/migration.sql' \
             "$RUNNER_TEMP/lhcrm-release-files.txt"
           grep -Fxq './server/package-lock.json' "$RUNNER_TEMP/lhcrm-release-files.txt"
           grep -Fxq './server/src/server.js' "$RUNNER_TEMP/lhcrm-release-files.txt"
@@ -428,12 +432,14 @@ jobs:
           RELEASE_ID: ${{ needs.ci.outputs.release_id }}
           DEPLOY_SHA: ${{ needs.ci.outputs.deploy_sha }}
           APPLY_MIGRATIONS: ${{ inputs.apply_migrations && 'true' || 'false' }}
+          VITE_CUSTOMER_NAVIGATION_ENABLED: ${{ vars.VITE_CUSTOMER_NAVIGATION_ENABLED }}
         run: |
           set -euo pipefail
           echo "attempt_started=true" >> "$GITHUB_OUTPUT"
           [[ "$RELEASE_ID" =~ ^[0-9a-f]{40}$ ]]
           [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$APPLY_MIGRATIONS" == true || "$APPLY_MIGRATIONS" == false ]]
+          [[ -z "$VITE_CUSTOMER_NAVIGATION_ENABLED" || "$VITE_CUSTOMER_NAVIGATION_ENABLED" == true || "$VITE_CUSTOMER_NAVIGATION_ENABLED" == false ]]
           ssh_config="$RUNNER_TEMP/lhcrm-ssh/config"
           scp -F "$ssh_config" deploy/safe-release-archive.mjs \
             "production-vps:/opt/lakshmi-hyundai/incoming/$RELEASE_ID.safe-release-archive.mjs"
@@ -444,7 +450,7 @@ jobs:
             scp -F "$ssh_config" "$RUNNER_TEMP/lhcrm-migration-auth.json" \
               "production-vps:/opt/lakshmi-hyundai/incoming/$RELEASE_ID.migration-auth.json"
           fi
-          ssh -F "$ssh_config" production-vps "bash -s -- '$RELEASE_ID' '$DEPLOY_SHA' '$APPLY_MIGRATIONS'" \
+          ssh -F "$ssh_config" production-vps "bash -s -- '$RELEASE_ID' '$DEPLOY_SHA' '$APPLY_MIGRATIONS' '$VITE_CUSTOMER_NAVIGATION_ENABLED'" \
             < deploy/deploy-release.sh
 
       - name: Verify public frontend and API

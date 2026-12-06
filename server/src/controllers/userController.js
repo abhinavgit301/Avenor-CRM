@@ -7,12 +7,15 @@ import {
   allocatePendingCreRedistribution,
   allocateUnassignedMasterCallListEntries,
   lockCcmAllocationTeam,
+  lockCcmAllocationTeams,
+  lockCreAssignmentTeams,
   lockAndValidateCreCcmTransfer,
   unassignCreAssignments,
 } from '../utils/customerAllocation.js';
 import { resolveCreServicePermissions } from '../utils/creServicePermissions.js';
 import { validateAssignmentReason } from '../utils/creAssignmentHistory.js';
 import { noteCreAccountChangeIfAffected, noteCreDeleted } from '../utils/creCallAggregates.js';
+import { lockUserRowForUpdate } from '../utils/navigationRowLocks.js';
 
 
 const MANAGED_ROLES = ['ADMIN', 'GM', 'CCM', 'CRE', 'FREE_SERVICE_CRE'];
@@ -118,6 +121,14 @@ async function createUserHandler(req, res) {
   let created;
   try {
     created = await prisma.$transaction(async (transaction) => {
+      if (normalizedRole === 'CRE' && cleanCcmId) {
+        await lockCcmAllocationTeam(transaction, cleanCcmId);
+        const activeCcm = await transaction.user.findFirst({
+          where: { role: 'CCM', status: 'active', ccmId: cleanCcmId },
+          select: { id: true },
+        });
+        if (!activeCcm) return { error: 'ccm-inactive' };
+      }
       const user = await transaction.user.create({
         data: {
           username: normalizedUsername,
@@ -146,6 +157,9 @@ async function createUserHandler(req, res) {
       return res.status(409).json({ message: 'This username is already in use.' });
     }
     throw error;
+  }
+  if (created?.error === 'ccm-inactive') {
+    return res.status(400).json({ message: 'CRE accounts must be assigned to an active CCM.' });
   }
 
   return res.status(201).json({ user: sanitizeUser(created) });
@@ -238,6 +252,33 @@ async function updateManagedUserHandler(req, res) {
   }
 
   const updated = await prisma.$transaction(async (transaction) => {
+    const targetCcmIds = [
+      existing.ccmId,
+      ['CRE', 'FREE_SERVICE_CRE'].includes(nextRole) ? nextCcmId : null,
+    ];
+    if (['CRE', 'FREE_SERVICE_CRE'].includes(existing.role)) {
+      await lockCreAssignmentTeams(transaction, existing.id, targetCcmIds);
+    } else {
+      await lockCcmAllocationTeams(transaction, targetCcmIds);
+    }
+    if (!await lockUserRowForUpdate(transaction, existing.id)) return { error: 'user-changed' };
+    const lockedUser = await transaction.user.findUnique({ where: { id: existing.id } });
+    if (!lockedUser || lockedUser.role !== existing.role || lockedUser.ccmId !== existing.ccmId
+      || lockedUser.status !== existing.status) return { error: 'user-changed' };
+    if (existing.role === 'CCM' && nextRole !== 'CCM') {
+      const assignedCre = await transaction.user.findFirst({
+        where: { role: { in: ['CRE', 'FREE_SERVICE_CRE'] }, ccmId: existing.ccmId },
+        select: { id: true },
+      });
+      if (assignedCre) return { error: 'ccm-has-cre' };
+    }
+    if (['CRE', 'FREE_SERVICE_CRE'].includes(nextRole) && nextCcmId) {
+      const activeCcm = await transaction.user.findFirst({
+        where: { role: 'CCM', status: 'active', ccmId: nextCcmId },
+        select: { id: true },
+      });
+      if (!activeCcm) return { error: 'ccm-inactive' };
+    }
     let pendingCustomers = 0;
     const isCreCcmTransfer = ['CRE', 'FREE_SERVICE_CRE'].includes(existing.role)
       && ['CRE', 'FREE_SERVICE_CRE'].includes(nextRole)
@@ -307,8 +348,10 @@ async function updateManagedUserHandler(req, res) {
     const message = {
       'cre-changed': 'CRE status or CCM assignment changed before the update. Reload and try again.',
       'ccm-inactive': 'CRE accounts must be assigned to an active CCM.',
+      'ccm-has-cre': 'Reassign or delete this CCM CRE accounts before changing this role.',
+      'user-changed': 'User changed before the update. Reload and try again.',
     }[updated.error];
-    return res.status(409).json({ message });
+    return res.status(updated.error === 'ccm-inactive' ? 400 : 409).json({ message });
   }
   return res.json({ user: sanitizeUser(updated.user), pendingCustomers: updated.pendingCustomers });
 }
@@ -342,6 +385,22 @@ async function updateUserStatusHandler(req, res) {
 
   const nextStatus = String(status).toLowerCase();
   const updated = await prisma.$transaction(async (transaction) => {
+    if (['CRE', 'FREE_SERVICE_CRE'].includes(existing.role)) {
+      await lockCreAssignmentTeams(transaction, existing.id, [existing.ccmId]);
+    } else {
+      await lockCcmAllocationTeams(transaction, [existing.ccmId]);
+    }
+    if (!await lockUserRowForUpdate(transaction, id)) return { error: 'user-changed' };
+    const lockedUser = await transaction.user.findUnique({ where: { id } });
+    if (!lockedUser || lockedUser.role !== existing.role || lockedUser.ccmId !== existing.ccmId
+      || lockedUser.status !== existing.status) return { error: 'user-changed' };
+    if (existing.role === 'CCM' && nextStatus === 'inactive') {
+      const activeCre = await transaction.user.findFirst({
+        where: { role: { in: ['CRE', 'FREE_SERVICE_CRE'] }, ccmId: existing.ccmId, status: 'active' },
+        select: { id: true },
+      });
+      if (activeCre) return { error: 'ccm-has-active-cre' };
+    }
     let pendingCustomers = 0;
     if (['CRE', 'FREE_SERVICE_CRE'].includes(existing.role)
       && existing.status === 'active'
@@ -372,6 +431,12 @@ async function updateUserStatusHandler(req, res) {
     }
     return { user, pendingCustomers };
   });
+  if (updated.error) {
+    const message = updated.error === 'ccm-has-active-cre'
+      ? 'Deactivate or reassign active CRE accounts before deactivating this CCM.'
+      : 'User changed before the update. Reload and try again.';
+    return res.status(409).json({ message });
+  }
 
   return res.json({ user: sanitizeUser(updated.user), pendingCustomers: updated.pendingCustomers });
 }
@@ -393,6 +458,11 @@ async function assignUserToCcmHandler(req, res) {
   }
   const nextCcmId = String(ccmId).trim();
   const transferResult = await prisma.$transaction(async (transaction) => {
+    await lockCreAssignmentTeams(transaction, id, [existing.ccmId, nextCcmId]);
+    if (!await lockUserRowForUpdate(transaction, id)) return { error: 'cre-changed' };
+    const lockedUser = await transaction.user.findUnique({ where: { id } });
+    if (!lockedUser || lockedUser.role !== existing.role || lockedUser.ccmId !== existing.ccmId
+      || lockedUser.status !== existing.status) return { error: 'cre-changed' };
     const transfer = await lockAndValidateCreCcmTransfer(transaction, {
       creId: id,
       expectedOldCcmId: existing.ccmId,
@@ -458,15 +528,24 @@ async function deleteManagedUserHandler(req, res) {
   }
 
   const result = await prisma.$transaction(async (transaction) => {
-    let redistribution = null;
-    let target = existing;
     if (['CRE', 'FREE_SERVICE_CRE'].includes(existing.role)) {
-      if (existing.ccmId) await lockCcmAllocationTeam(transaction, existing.ccmId);
-      target = await transaction.user.findUnique({ where: { id: existing.id } });
-      if (!target || target.role !== existing.role || target.ccmId !== existing.ccmId) {
-        return { error: 'cre-changed' };
-      }
-
+      await lockCreAssignmentTeams(transaction, existing.id, [existing.ccmId]);
+    } else {
+      await lockCcmAllocationTeams(transaction, [existing.ccmId]);
+    }
+    if (!await lockUserRowForUpdate(transaction, existing.id)) return { error: 'cre-changed' };
+    let redistribution = null;
+    let target = await transaction.user.findUnique({ where: { id: existing.id } });
+    if (!target || target.role !== existing.role || target.ccmId !== existing.ccmId
+      || target.status !== existing.status) return { error: 'cre-changed' };
+    if (target.role === 'CCM') {
+      const assignedCre = await transaction.user.findFirst({
+        where: { role: { in: ['CRE', 'FREE_SERVICE_CRE'] }, ccmId: target.ccmId },
+        select: { id: true },
+      });
+      if (assignedCre) return { error: 'ccm-has-cre' };
+    }
+    if (['CRE', 'FREE_SERVICE_CRE'].includes(existing.role)) {
       const [foreignMasterEntry, foreignAllocation] = target.ccmId
         ? await Promise.all([
           transaction.masterCallList.findFirst({
@@ -547,6 +626,7 @@ async function deleteManagedUserHandler(req, res) {
   if (result?.error) {
     const message = {
       'cre-changed': 'CRE role or CCM assignment changed before deletion. Reload and try again.',
+      'ccm-has-cre': 'Reassign or delete this CCM CRE accounts before deleting the CCM.',
       'cross-ccm-assignments': 'This CRE has assignments in another CCM. Resolve those assignments before deletion.',
       'missing-ccm': 'This CRE has assignments but is not assigned to a CCM. Resolve its assignments before deletion.',
     }[result.error];

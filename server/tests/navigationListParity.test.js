@@ -10,7 +10,7 @@ process.env.DUE_CALL_LIST_CACHE_BYPASS = 'false';
 process.env.SERVICE_CONTACT_STATUS_ENABLED = 'false';
 
 const { prisma } = await import('../src/config/prisma.js');
-const { getCallList, getDueCallList } = await import('../src/controllers/recordsController.js');
+const { creDueWhere, getCallList, getDueCallList, getVisibilityWhere } = await import('../src/controllers/recordsController.js');
 const { getFreeServiceList, getWarrantyList } = await import('../src/controllers/serviceListsController.js');
 const { invalidateCallListCache } = await import('../src/utils/callListCache.js');
 
@@ -239,23 +239,21 @@ test('CRE list requests retain the existing distinct Master and service-list sco
     id: 'cre-one', role: 'CRE', ccmId: 'ccm-test',
     freeServiceEnabled: true, warrantyEnabled: true,
   };
-  const serviceScope = {
-    ccmId: 'ccm-test',
-    OR: [
-      { ownerUserId: 'cre-one' },
-      { vehicle: { is: { allocations: { some: { creId: 'cre-one', ccmId: 'ccm-test', status: 'assigned' } } } } },
-    ],
-  };
-
   await request(getCallList, { limit: '1' }, user);
-  assert.deepEqual(calls.master.at(-1).where, { ccmId: 'ccm-test', ownerUserId: 'cre-one' });
+  assert.deepEqual(calls.master.at(-1).where, getVisibilityWhere(user));
   for (const window of ['6m', '1y']) {
     await request(getDueCallList, { window, limit: '1' }, user);
-    assert.deepEqual(calls.master.at(-1).where.AND[0], serviceScope);
+    assert.deepEqual(calls.master.at(-1).where.AND[0], creDueWhere(user.id, user.ccmId));
   }
   for (const handler of [getFreeServiceList, getWarrantyList]) {
     await request(handler, { limit: '1' }, user);
-    assert.deepEqual(calls.master.at(-1).where.AND[0], serviceScope);
+    assert.deepEqual(calls.master.at(-1).where.AND[0], creDueWhere(user.id, user.ccmId));
+  }
+
+  const ccmUser = { id: 'ccm-list-scope', role: 'CCM', ccmId: 'ccm-test' };
+  for (const window of ['6m', '1y']) {
+    await request(getDueCallList, { window, limit: '1' }, ccmUser);
+    assert.deepEqual(calls.master.at(-1).where.AND[0], getVisibilityWhere(ccmUser));
   }
 });
 

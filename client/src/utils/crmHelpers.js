@@ -28,6 +28,24 @@ export function formatWorkshopDate(value, timeZone, withTime = false) {
   }) : '—';
 }
 
+export function formatWorkshopMonthYear(value, timeZone) {
+  return value ? new Date(value).toLocaleDateString('en-IN', {
+    ...(timeZone ? { timeZone } : {}),
+    month: 'short',
+    year: 'numeric',
+  }) : '—';
+}
+
+export function formatMasterCallListDueDate(record, timeZone) {
+  if (record?.freeServiceNextDueDate) {
+    return formatWorkshopMonthYear(record.freeServiceNextDueDate, timeZone);
+  }
+  if (timeZone) return formatWorkshopDate(record?.dueDate, timeZone);
+  return record?.dueDate
+    ? new Date(record.dueDate).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })
+    : '—';
+}
+
 export function sortRepairOrderVisits(visits = []) {
   return [...visits].sort((left, right) => {
     const leftDate = new Date(left.visitDate || left.importedDetails?.visitDate || left.importedDetails?.roDate || '').getTime();

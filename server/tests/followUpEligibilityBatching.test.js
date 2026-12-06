@@ -11,9 +11,12 @@ test('streamed follow-up eligibility is disabled unless explicitly enabled', () 
 
 test('free-service eligibility loads scoped history in bounded batches and preserves exclusion semantics', async () => {
   const user = { id: 'cre', ccmId: 'team', role: 'CRE' };
+  const now = new Date();
+  const saleDate = new Date(now.getFullYear(), now.getMonth() - 2, 1);
+  const paidVisitDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
   const candidates = Array.from({ length: 1001 }, (_, index) => ({
     id: `follow-${index}`,
-    vehicle: { physicalVehicleId: `physical-${index}`, saleDate: new Date('2000-01-01T00:00:00Z') },
+    vehicle: { physicalVehicleId: `physical-${index}`, saleDate },
     milestone: null,
   }));
   candidates.push({ id: 'unlinked', vehicle: null, milestone: null });
@@ -23,7 +26,7 @@ test('free-service eligibility loads scoped history in bounded batches and prese
     workshopVisit: { findMany: async ({ where }) => {
       queries.push(where);
       return where.physicalVehicleId.in.includes('physical-1000')
-        ? [{ id: 'paid', physicalVehicleId: 'physical-1000', visitDate: new Date('2000-02-01T00:00:00Z'), importedDetails: { workType: 'Paid Service' } }]
+        ? [{ id: 'paid', physicalVehicleId: 'physical-1000', visitDate: paidVisitDate, importedDetails: { workType: 'Paid Service' } }]
         : [];
     } },
   };
@@ -37,6 +40,26 @@ test('free-service eligibility loads scoped history in bounded batches and prese
     { id: { notIn: ['follow-1000', 'unlinked'] } },
   ] });
   assert.equal(original.AND.length, 1);
+});
+
+test('expired-incomplete vehicles are excluded from Free Service follow-ups', async () => {
+  const saleDate = new Date(2020, 0, 1);
+  const candidate = {
+    id: 'expired-follow-up',
+    vehicle: { physicalVehicleId: 'expired-physical', saleDate },
+    milestone: null,
+  };
+  const db = {
+    followUp: { findMany: async () => [candidate] },
+    workshopVisit: { findMany: async () => [] },
+  };
+
+  const result = await excludeIneligibleFreeServiceFollowUps(
+    { source: 'FREE_SERVICE', status: 'pending' },
+    { role: 'CCM', ccmId: 'team' },
+    db,
+  );
+  assert.deepEqual(result.AND, [{ id: { notIn: ['expired-follow-up'] } }]);
 });
 
 test('eligibility propagates later batch failures', async () => {

@@ -5,11 +5,12 @@ import { assertApprovedPendingMigrations } from '../migration-policy.mjs';
 const nullableHistoryMigration = '20261121000000_nullable_unlinked_assignment_history';
 const navigationMigration = '20261205000000_customer_navigation_sequences';
 const authSessionsMigration = '20261206000000_auth_sessions';
+const navigationFollowUpMigration = '20261207000000_customer_navigation_followup_lists';
 
 test('allows the approved migrations as newly pending migrations', () => {
   assert.doesNotThrow(() => assertApprovedPendingMigrations(
-    [nullableHistoryMigration, navigationMigration, authSessionsMigration],
-    new Set([nullableHistoryMigration, navigationMigration, authSessionsMigration]),
+    [nullableHistoryMigration, navigationMigration, authSessionsMigration, navigationFollowUpMigration],
+    new Set([nullableHistoryMigration, navigationMigration, authSessionsMigration, navigationFollowUpMigration]),
   ));
   assert.doesNotThrow(() => assertApprovedPendingMigrations([navigationMigration], new Set([navigationMigration])));
   assert.doesNotThrow(() => assertApprovedPendingMigrations([authSessionsMigration], new Set([authSessionsMigration])));

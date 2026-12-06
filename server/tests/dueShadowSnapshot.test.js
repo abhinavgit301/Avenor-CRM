@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildDueShadowSnapshot } from '../scripts/performance/due-shadow-snapshot.mjs';
-import { creDueWhere } from '../src/controllers/recordsController.js';
+import { creDueWhere, getVisibilityWhere } from '../src/controllers/recordsController.js';
 
 const asOf = new Date('2026-11-15T00:00:00Z');
 const record = (id) => ({
@@ -60,7 +60,7 @@ test('CCM snapshots use only their current team and reject invalid or duplicate 
   await assert.rejects(buildDueShadowSnapshot({
     db, userId: 'ccm', asOf,
     loadCohorts: async (where) => {
-      assert.deepEqual(where, { ccmId: 'team' });
+      assert.deepEqual(where, getVisibilityWhere({ role: 'CCM', ccmId: 'team' }));
       return { oneYear: [record('duplicate')], sixMonth: [record('duplicate')] };
     },
   }), /invalid or duplicate/);

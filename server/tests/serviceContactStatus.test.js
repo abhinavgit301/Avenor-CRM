@@ -6,6 +6,7 @@ import {
   serviceCohortKey,
   statusForServiceCall,
 } from '../src/utils/serviceContactStatus.js';
+import { thirdFreeServiceExpiryDate } from '../src/utils/serviceCalendar.js';
 import {
   compareByServiceStatusThenDueDate,
   decodeDueCursor,
@@ -54,6 +55,32 @@ test('status updates classify the vehicle using shared visible history', async (
     vehicleId: 'vehicle', ccmId: 'team', user: { role: 'CCM', ccmId: 'team' }, status: 'follow-up', now,
   });
   assert.deepEqual(write.data, { serviceContactStatus: 'follow-up', serviceStatusCohort: '6m:2026-11' });
+});
+
+test('expired incomplete Free Service status uses the third expiry as its normal cohort reference', async () => {
+  const now = new Date(2026, 10, 4, 12);
+  const saleDate = new Date(2023, 7, 4);
+  const expiryDate = thirdFreeServiceExpiryDate(saleDate);
+  let write;
+  const db = {
+    vehicle: {
+      findFirst: async () => ({ saleDate, physicalVehicle: { workshopVisits: [] } }),
+      update: async (args) => { write = args; },
+    },
+  };
+  await saveServiceContactStatus(db, {
+    vehicleId: 'expired-vehicle',
+    ccmId: 'team',
+    user: { role: 'CCM', ccmId: 'team' },
+    status: 'contacted',
+    now,
+  });
+
+  assert.equal(expiryDate.getTime(), new Date(2025, 10, 4).getTime());
+  assert.deepEqual(write.data, {
+    serviceContactStatus: 'contacted',
+    serviceStatusCohort: '1y:2026-11',
+  });
 });
 
 test('50 pending, 7 contacted, 10 follow-ups and 6 appointments sort before cursor pagination', () => {

@@ -8,13 +8,18 @@ import {
   freeServiceCallStart,
   freeServiceCustomerIdsForMonth,
   freeServiceDueDate,
+  freeServiceExpirySaleDateBefore,
+  freeServiceExpirySaleDateRanges,
   freeServiceExpiryDate,
+  getNextFreeServiceDueDate,
+  getServiceLifecycle,
   isFreeServiceListVisible,
   isFreeServiceCallable,
   normalizeSaleDate,
   resolveSaleDate,
+  thirdFreeServiceExpiryDate,
 } from '../src/utils/serviceCalendar.js';
-import { addMonths } from '../src/utils/serviceDue.js';
+import { addMonths, dueCohortServiceDateRanges } from '../src/utils/serviceDue.js';
 
 const d = (year, month, day) => new Date(year, month - 1, day);
 
@@ -201,6 +206,136 @@ test('sale date falls back to repair-order details but never to anything else', 
   assert.equal(resolveSaleDate({ saleDate: d(2024, 1, 5), workshopVisits: [] }, now).getTime(), d(2024, 1, 5).getTime());
   assert.equal(resolveSaleDate({ saleDate: null, workshopVisits: [{ importedDetails: { saleDate: '05/02/2024' } }] }, now).getTime(), d(2024, 2, 5).getTime());
   assert.equal(resolveSaleDate({ saleDate: null, workshopVisits: [{ importedDetails: {} }] }, now), null);
+});
+
+test('next Free Service due date advances only after each milestone is completed', () => {
+  const saleDate = d(2024, 1, 31);
+  const record = { saleDate, workshopVisits: [] };
+  assert.equal(getNextFreeServiceDueDate(record, d(2024, 2, 1)).getTime(), d(2024, 3, 31).getTime());
+
+  record.workshopVisits.push({
+    id: 'first',
+    visitDate: d(2024, 3, 31),
+    importedDetails: { workType: 'Free Service' },
+  });
+  assert.equal(getNextFreeServiceDueDate(record, d(2024, 4, 1)).getTime(), d(2025, 1, 31).getTime());
+
+  record.workshopVisits.push({
+    id: 'second',
+    visitDate: d(2025, 1, 31),
+    importedDetails: { serviceType: 'FOC Service' },
+  });
+  assert.equal(getNextFreeServiceDueDate(record, d(2025, 2, 1)).getTime(), d(2026, 1, 31).getTime());
+
+  record.workshopVisits.push({
+    id: 'third',
+    visitDate: d(2026, 1, 31),
+    importedDetails: { workType: 'Free Service' },
+  });
+  assert.equal(getNextFreeServiceDueDate(record, d(2026, 2, 1)), null);
+});
+
+test('pending and grace-period milestones stay current; only the day after expiry advances', () => {
+  const saleDate = d(2023, 12, 31);
+  const record = { saleDate, workshopVisits: [] };
+  const firstDue = d(2024, 2, 29);
+  const firstExpiry = freeServiceExpiryDate(firstDue);
+
+  assert.equal(getNextFreeServiceDueDate(record, d(2024, 2, 1)).getTime(), firstDue.getTime());
+  assert.equal(getNextFreeServiceDueDate(record, firstExpiry).getTime(), firstDue.getTime());
+  assert.equal(getNextFreeServiceDueDate(record, d(2024, 5, 30)).getTime(), d(2024, 12, 31).getTime());
+});
+
+test('next Free Service due date is null when no unexpired milestone or valid sale date exists', () => {
+  const now = d(2026, 11, 1);
+  assert.equal(getNextFreeServiceDueDate({ saleDate: d(2020, 3, 6), workshopVisits: [] }, now), null);
+  assert.equal(getNextFreeServiceDueDate({ saleDate: null, workshopVisits: [] }, now), null);
+  assert.equal(getNextFreeServiceDueDate({ saleDate: 'not a date', workshopVisits: [] }, now), null);
+  assert.equal(getNextFreeServiceDueDate({ saleDate: d(2027, 1, 1), workshopVisits: [] }, now), null);
+});
+
+test('incomplete Free Service cycles transition only after the third milestone expiry date', () => {
+  const saleDate = d(2022, 1, 31);
+  const firstVisit = { id: 'first', visitDate: d(2022, 3, 31), importedDetails: { workType: 'Free Service' } };
+  const secondVisit = { id: 'second', visitDate: d(2023, 1, 31), importedDetails: { workType: 'FOC Service' } };
+  const thirdVisit = { id: 'third', visitDate: d(2024, 1, 31), importedDetails: { workType: 'Free Service' } };
+  const expiryDate = thirdFreeServiceExpiryDate(saleDate);
+  assert.equal(expiryDate.getTime(), d(2024, 4, 30).getTime());
+
+  for (const [visits, completedMilestones] of [
+    [[], []],
+    [[firstVisit], [1]],
+    [[firstVisit, secondVisit], [1, 2]],
+  ]) {
+    const record = { saleDate, workshopVisits: visits };
+    const lastValidDay = getServiceLifecycle(record, expiryDate);
+    assert.equal(lastValidDay.phase, 'free');
+    assert.deepEqual(lastValidDay.completedMilestones, completedMilestones);
+    assert.equal(lastValidDay.referenceDate, null);
+    assert.equal(
+      getNextFreeServiceDueDate(record, expiryDate).getTime(),
+      freeServiceDueDate(saleDate, 3).getTime(),
+    );
+    assert.equal(getServiceLifecycle(record, d(2024, 5, 1)).phase, 'post-free');
+    assert.equal(getServiceLifecycle(record, d(2024, 5, 1)).referenceDate.getTime(), expiryDate.getTime());
+    assert.equal(getNextFreeServiceDueDate(record, d(2024, 5, 1)), null);
+  }
+
+  const completed = getServiceLifecycle({
+    saleDate,
+    workshopVisits: [firstVisit, secondVisit, thirdVisit],
+  }, d(2024, 5, 1));
+  assert.equal(completed.phase, 'post-free');
+  assert.deepEqual(completed.completedMilestones, [1, 2, 3]);
+  assert.equal(completed.referenceDate.getTime(), thirdVisit.visitDate.getTime());
+});
+
+test('expired-incomplete lifecycle requires a valid resolved sale date', () => {
+  const now = d(2026, 11, 1);
+  for (const saleDate of [null, 'invalid']) {
+    const lifecycle = getServiceLifecycle({ saleDate, workshopVisits: [] }, now);
+    assert.equal(lifecycle.phase, 'unknown');
+    assert.equal(lifecycle.referenceDate, null);
+  }
+
+  const fallbackSaleDate = d(2022, 1, 31);
+  const fallback = getServiceLifecycle({
+    saleDate: null,
+    workshopVisits: [{ importedDetails: { saleDate: fallbackSaleDate.toISOString() } }],
+  }, d(2024, 5, 1));
+  assert.equal(fallback.phase, 'post-free');
+  assert.equal(fallback.referenceDate.getTime(), thirdFreeServiceExpiryDate(fallbackSaleDate).getTime());
+});
+
+test('expiry-derived sale-date candidate ranges cover month-end and leap-year arithmetic', () => {
+  const referenceRanges = Object.values(dueCohortServiceDateRanges(d(2027, 6, 15)));
+  const saleDateRanges = freeServiceExpirySaleDateRanges(referenceRanges);
+  for (let year = 2018; year <= 2027; year += 1) {
+    for (let month = 1; month <= 12; month += 1) {
+      const monthEnd = new Date(year, month, 0).getDate();
+      for (let day = 1; day <= monthEnd; day += 1) {
+        const saleDate = d(year, month, day);
+        const expiryDate = thirdFreeServiceExpiryDate(saleDate);
+        if (referenceRanges.some(({ gte, lt }) => expiryDate >= gte && expiryDate < lt)) {
+          assert.ok(saleDateRanges.some(({ gte, lt }) => saleDate >= gte && saleDate < lt));
+        }
+      }
+    }
+  }
+
+  const referenceDateExclusive = d(2026, 12, 5);
+  const saleDateLimit = freeServiceExpirySaleDateBefore(referenceDateExclusive).lt;
+  for (let year = 2018; year <= 2027; year += 1) {
+    for (let month = 1; month <= 12; month += 1) {
+      const monthEnd = new Date(year, month, 0).getDate();
+      for (let day = 1; day <= monthEnd; day += 1) {
+        const saleDate = d(year, month, day);
+        if (thirdFreeServiceExpiryDate(saleDate) < referenceDateExclusive) {
+          assert.ok(saleDate < saleDateLimit);
+        }
+      }
+    }
+  }
 });
 
 test('workload counts a customer once even with several vehicles or milestones in the month', () => {

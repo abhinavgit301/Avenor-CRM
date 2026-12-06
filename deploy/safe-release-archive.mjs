@@ -47,10 +47,12 @@ const allowedMigrationDirectories = [
   '20261121000000_nullable_unlinked_assignment_history',
   '20261205000000_customer_navigation_sequences',
   '20261206000000_auth_sessions',
+  '20261207000000_customer_navigation_followup_lists',
 ];
 const nullableHistoryMigration = '20261121000000_nullable_unlinked_assignment_history';
 const navigationMigration = '20261205000000_customer_navigation_sequences';
 const authSessionsMigration = '20261206000000_auth_sessions';
+const navigationFollowUpMigration = '20261207000000_customer_navigation_followup_lists';
 
 function fail(message) {
   throw new Error(message);
@@ -141,7 +143,7 @@ function allowedMember(name, kind) {
     if (!allowedMigrationDirectories.includes(migration)) return false;
     if (!remaining.length) return kind === 'directory';
     if (remaining.length !== 1 || kind !== 'file') return false;
-    if ([nullableHistoryMigration, navigationMigration, authSessionsMigration].includes(migration)) return remaining[0] === 'migration.sql';
+    if ([nullableHistoryMigration, navigationMigration, authSessionsMigration, navigationFollowUpMigration].includes(migration)) return remaining[0] === 'migration.sql';
     return ['migration.sql', 'rollback.sql'].includes(remaining[0]);
   }
   if (name === '') return kind === 'directory';
@@ -313,6 +315,7 @@ export async function extractReleaseArchive(archive, stage) {
     `server/prisma/migrations/${nullableHistoryMigration}/migration.sql`,
     `server/prisma/migrations/${navigationMigration}/migration.sql`,
     `server/prisma/migrations/${authSessionsMigration}/migration.sql`,
+    `server/prisma/migrations/${navigationFollowUpMigration}/migration.sql`,
     'client/index.html',
     'client/package.json',
     'client/package-lock.json',

@@ -78,8 +78,20 @@ function setupUserStore(t) {
     return null;
   });
   replaceMethod(t, prisma, '$transaction', async (callback) => callback({
+    $queryRaw: async (strings, ...values) => {
+      const query = strings.join('');
+      if (query.includes('FROM "users"') && query.includes('FOR UPDATE')) {
+        const [userId] = values;
+        return users.some((user) => user.id === userId) ? [{ id: userId }] : [];
+      }
+      return [{ locked: 1 }];
+    },
     user: {
       findUnique: async ({ where }) => users.find((user) => user.id === where.id) || null,
+      findFirst: async ({ where }) => where?.role === 'CCM' && where.status === 'active'
+        ? users.find((user) => user.role === 'CCM'
+          && user.ccmId === where.ccmId && user.status === 'active') || null
+        : null,
       findMany: async () => [],
       update: async ({ where, data }) => {
         const index = users.findIndex((user) => user.id === where.id);
@@ -106,7 +118,6 @@ function setupUserStore(t) {
     },
     deletedUserIdentity: { create: async ({ data }) => data },
     auditLog: { create: async () => ({}), updateMany: async () => ({ count: 0 }) },
-    $queryRaw: async () => [],
     masterCallList: { findMany: async () => [], findFirst: async () => null },
     allocation: { findMany: async () => [], findFirst: async () => null, updateMany: async () => ({ count: 0 }) },
     callLog: { updateMany: async () => ({ count: 0 }) },
@@ -421,7 +432,14 @@ test('deactivating a CRE unassigns active work, and permanent deletion archives 
       delete: async ({ where }) => users.splice(users.findIndex(({ id }) => id === where.id), 1)[0],
     },
     deletedUserIdentity: { create: async ({ data }) => data },
-    $queryRaw: async () => [],
+    $queryRaw: async (strings, ...values) => {
+      const query = strings.join('');
+      if (query.includes('FROM "users"') && query.includes('FOR UPDATE')) {
+        const [userId] = values;
+        return users.some((user) => user.id === userId) ? [{ id: userId }] : [];
+      }
+      return [{ locked: 1 }];
+    },
     masterCallList: {
       findMany: async () => deletionStarted ? [] : [{ id: 'call-1', ccmId: 'ccm-1', vin: 'VIN-1', vehicle: { id: 'vehicle-1' } }],
       findFirst: async () => null,

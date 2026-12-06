@@ -51,6 +51,7 @@ const requiredFiles = [
     'ALTER TABLE "cre_assignment_history" ALTER COLUMN "vehicleId" DROP NOT NULL;\n'],
   ['server/prisma/migrations/20261205000000_customer_navigation_sequences/migration.sql', 'SELECT 1;\n'],
   ['server/prisma/migrations/20261206000000_auth_sessions/migration.sql', 'SELECT 1;\n'],
+  ['server/prisma/migrations/20261207000000_customer_navigation_followup_lists/migration.sql', 'SELECT 1;\n'],
   ['client/index.html', '<html></html>\n'],
   ['client/package.json', '{}\n'],
   ['client/package-lock.json', '{}\n'],
@@ -85,6 +86,7 @@ test('CI and archive allow only the approved schema-first candidate migration', 
   assert.equal(workflowAllowed.includes('20261121000000_nullable_unlinked_assignment_history'), true);
   assert.equal(workflowAllowed.includes('20261205000000_customer_navigation_sequences'), true);
   assert.equal(workflowAllowed.includes('20261206000000_auth_sessions'), true);
+  assert.equal(workflowAllowed.includes('20261207000000_customer_navigation_followup_lists'), true);
   assert.equal(workflowAllowed.some((migration) => excluded.includes(migration)), false);
   assert.deepEqual(
     readdirSync(new URL('../../server/prisma/migrations', import.meta.url), { withFileTypes: true })
@@ -162,6 +164,7 @@ test('extracts the complete expected release tree using fixed safe modes', async
         'server/prisma/migrations/20261121000000_nullable_unlinked_assignment_history/migration.sql',
         'server/prisma/migrations/20261205000000_customer_navigation_sequences/migration.sql',
         'server/prisma/migrations/20261206000000_auth_sessions/migration.sql',
+        'server/prisma/migrations/20261207000000_customer_navigation_followup_lists/migration.sql',
         'server/prisma/migrations/migration_lock.toml',
       ].sort(),
     );
@@ -199,7 +202,8 @@ test('rejects a release missing the auth session migration', async () => {
     const stage = path.join(root, 'stage');
     mkdirSync(stage);
     writeFileSync(archive, makeArchive(requiredFiles.filter(([name]) =>
-      name !== 'server/prisma/migrations/20261206000000_auth_sessions/migration.sql')));
+      name !== 'server/prisma/migrations/20261206000000_auth_sessions/migration.sql' &&
+      name !== 'server/prisma/migrations/20261207000000_customer_navigation_followup_lists/migration.sql')));
     await assert.rejects(extractReleaseArchive(archive, stage), /missing|required/i);
     assert.deepEqual(readdirSync(stage), []);
   });

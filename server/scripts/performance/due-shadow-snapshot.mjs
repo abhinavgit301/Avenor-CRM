@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { creDueWhere } from '../../src/controllers/recordsController.js';
+import { creDueWhere, getVisibilityWhere } from '../../src/controllers/recordsController.js';
 
 const require = createRequire(import.meta.url);
 const { Prisma } = require('@prisma/client');
@@ -52,7 +52,7 @@ export async function buildDueShadowSnapshot({
       throw new Error('An active CRE or CCM with a CCM is required.');
     }
     const where = user.role === 'CCM'
-      ? { ccmId: user.ccmId }
+      ? getVisibilityWhere(user)
       : creDueWhere(user.id, user.ccmId);
     const cohorts = await loadCohorts(where, asOf, user, {
       db: tx, maxCandidateVins, maxCandidateRows, maxDetailRowsPerChunk, maxVisitsPerVehicle,

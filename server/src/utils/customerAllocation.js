@@ -1,4 +1,5 @@
 import { recordCreAssignmentEvent } from './creAssignmentHistory.js';
+import { lockUserRowForUpdate } from './navigationRowLocks.js';
 
 export function selectLeastLoadedCre(creIds, workloads) {
   let selected = null;
@@ -27,12 +28,36 @@ export async function lockCcmAllocationTeams(transaction, ccmIds) {
   }
 }
 
+async function findCreAssignmentTeams(transaction, creId) {
+  const [entryTeams, allocationTeams] = await Promise.all([
+    transaction.masterCallList.findMany({
+      where: { ownerUserId: creId },
+      distinct: ['ccmId'],
+      select: { ccmId: true },
+    }),
+    transaction.allocation.findMany({
+      where: { creId, status: 'assigned' },
+      distinct: ['ccmId'],
+      select: { ccmId: true },
+    }),
+  ]);
+  return [...new Set([...entryTeams, ...allocationTeams]
+    .map(({ ccmId }) => ccmId)
+    .filter(Boolean))];
+}
+
+export async function lockCreAssignmentTeams(transaction, creId, ccmIds = []) {
+  const assignmentTeams = await findCreAssignmentTeams(transaction, creId);
+  await lockCcmAllocationTeams(transaction, [...ccmIds, ...assignmentTeams]);
+}
+
 export async function lockAndValidateCreCcmTransfer(transaction, {
   creId,
   expectedOldCcmId,
   newCcmId,
 }) {
-  await lockCcmAllocationTeams(transaction, [expectedOldCcmId, newCcmId]);
+  await lockCreAssignmentTeams(transaction, creId, [expectedOldCcmId, newCcmId]);
+  if (!await lockUserRowForUpdate(transaction, creId)) return { error: 'cre-changed' };
   const cre = await transaction.user.findUnique({
     where: { id: creId },
     select: { id: true, role: true, ccmId: true, status: true },
@@ -390,21 +415,7 @@ export async function unassignCreAssignments(transaction, {
   eventType = 'DEACTIVATED',
 }) {
   if (!ccmId) {
-    const [entryTeams, allocationTeams] = await Promise.all([
-      transaction.masterCallList.findMany({
-        where: { ownerUserId: departingCreId },
-        distinct: ['ccmId'],
-        select: { ccmId: true },
-      }),
-      transaction.allocation.findMany({
-        where: { creId: departingCreId, status: 'assigned' },
-        distinct: ['ccmId'],
-        select: { ccmId: true },
-      }),
-    ]);
-    const ccmIds = [...new Set([...entryTeams, ...allocationTeams]
-      .map(({ ccmId: teamId }) => teamId)
-      .filter(Boolean))].sort();
+    const ccmIds = (await findCreAssignmentTeams(transaction, departingCreId)).sort();
     let unassignedCount = 0;
     for (const teamId of ccmIds) {
       unassignedCount += await unassignCreAssignments(transaction, {

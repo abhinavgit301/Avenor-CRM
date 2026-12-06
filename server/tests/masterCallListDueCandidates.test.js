@@ -7,6 +7,7 @@ import {
   loadCallListRecords,
   loadMasterDueCandidatePage,
   masterDueCandidateWhere,
+  getVisibilityWhere,
 } from '../src/controllers/recordsController.js';
 import { classifyServiceDue, getYearlyDueDate } from '../src/utils/serviceDue.js';
 
@@ -53,15 +54,26 @@ test('controller uses candidate selection by default and supports explicit fallb
 });
 
 test('candidate ranges contain every possible due reference, including leap days and local day boundaries', () => {
+  const physicalVisitCandidate = (where) => where.OR.find((condition) => condition.vehicle?.is?.physicalVehicle);
   for (let day = 0; day < 1200; day += 7) {
     const now = new Date(2024, 0, 1 + day, 12);
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const pastLimit = masterDueCandidateWhere('pastDue', now).vehicle.is.physicalVehicle.is.workshopVisits.some.visitDate.lt;
+    const pastDueWhere = masterDueCandidateWhere('pastDue', now);
+    const pastLimit = physicalVisitCandidate(pastDueWhere).vehicle.is.physicalVehicle.is.workshopVisits.some.visitDate.lt;
     const ranges = Object.fromEntries(['1y', '6m'].map((category) => [
       category,
-      masterDueCandidateWhere(category, now).vehicle.is.physicalVehicle.is.workshopVisits.some.visitDate,
+      physicalVisitCandidate(masterDueCandidateWhere(category, now)).vehicle.is.physicalVehicle.is.workshopVisits.some.visitDate,
     ]));
-    const allRanges = masterDueCandidateWhere('allDue', now).vehicle.is.physicalVehicle.is.workshopVisits.some.OR;
+    const allRanges = physicalVisitCandidate(masterDueCandidateWhere('allDue', now))
+      .vehicle.is.physicalVehicle.is.workshopVisits.some.OR;
+    assert.ok(pastDueWhere.OR.some((condition) => condition.vehicle?.is?.saleDate?.lt));
+    for (const category of ['1y', '6m']) {
+      assert.ok(masterDueCandidateWhere(category, now).OR.some((condition) => condition.vehicle?.is?.saleDate?.gte));
+    }
+    assert.ok(masterDueCandidateWhere('allDue', now).OR.some((condition) => condition.vehicle?.is?.saleDate?.gte));
+    assert.ok(masterDueCandidateWhere('1y', now).OR.some((condition) => (
+      condition.vehicle?.is?.physicalVehicle?.is?.workshopVisits?.some?.importedDetails
+    )));
     for (let ago = 0; ago < 900; ago += 1) {
       for (const hour of [0, 23]) {
         const visitDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ago, hour, 59);
@@ -84,21 +96,28 @@ test('candidate pages match full-scan lifecycle results, scope, filters, canonic
     id: `${months}-${workType}`, ccmId: 'team-a', visitDate: dateMonthsAgo(months),
     importedDetails: { workType, roNumber: 'RO-MATCH' },
   });
-  const row = (id, vin, visits, extra = {}) => ({
-    id, vin, ccmId: 'team-a', ownerUserId: 'cre-a',
-    createdAt: new Date(2025, 0, 1 + Number(id.replace(/\D/g, '') || 0)),
-    customerName: `Customer ${id}`, mobileNumber: '123', registrationNumber: 'REG',
-    status: 'pending',
-    vehicle: {
-      id: `vehicle-${id}`, customerId: `customer-${id}`, model: 'Model', saleDate: null,
+  const row = (id, vin, visits, extra = {}) => {
+    const { vehicle: vehicleOverride, ...recordOverrides } = extra;
+    const ccmId = recordOverrides.ccmId || 'team-a';
+    const vehicle = vehicleOverride === null ? null : {
+      id: `vehicle-${id}`, customerId: `customer-${id}`, ccmId, model: 'Model', saleDate: null,
       registrationNumber: 'REG', physicalVehicleId: `physical-${id}`,
       physicalVehicle: { workshopVisits: visits },
       allocations: [], monthlyDataEntries: [],
       appointments: [{ id: 'appointment', scheduledAt: new Date(now.getTime() + 86400000), status: 'PENDING' }],
       customer: { appointments: [] },
-    },
-    ...extra,
-  });
+      ...vehicleOverride,
+    };
+    return {
+      id, vin, ccmId, ownerUserId: 'cre-a',
+      createdAt: new Date(2025, 0, 1 + Number(id.replace(/\D/g, '') || 0)),
+      customerName: `Customer ${id}`, mobileNumber: '123', registrationNumber: 'REG',
+      status: 'pending',
+      vehicleId: vehicle?.id || null,
+      vehicle,
+      ...recordOverrides,
+    };
+  };
   const rows = [
     row('1', 'overdue', [visit(15, 'Paid Service'), visit(1, 'Free Service'), visit(-1, 'Paid Service')]),
     row('2', 'year', [visit(12, 'Paid Service')]),
@@ -125,6 +144,33 @@ test('candidate pages match full-scan lifecycle results, scope, filters, canonic
       ] },
       allocations: [], monthlyDataEntries: [], appointments: [], customer: { appointments: [] },
     } }),
+    row('12', 'expired-incomplete', [], { vehicle: {
+      id: 'vehicle-12', customerId: 'customer-12', model: 'Model',
+      saleDate: new Date(now.getFullYear(), now.getMonth() - 39, 10),
+      registrationNumber: 'REG', physicalVehicleId: 'physical-12',
+      physicalVehicle: { workshopVisits: [] },
+      allocations: [], monthlyDataEntries: [], appointments: [], customer: { appointments: [] },
+    } }),
+    row('13', 'expired-six', [], { vehicle: {
+      id: 'vehicle-13', customerId: 'customer-13', model: 'Model',
+      saleDate: new Date(now.getFullYear(), now.getMonth() - 33, 10),
+      registrationNumber: 'REG', physicalVehicleId: 'physical-13',
+      physicalVehicle: { workshopVisits: [] },
+      allocations: [], monthlyDataEntries: [], appointments: [], customer: { appointments: [] },
+    } }),
+    row('14', 'expired-fallback', [], { vehicle: {
+      id: 'vehicle-14', customerId: 'customer-14', model: 'Model', saleDate: null,
+      registrationNumber: 'REG', physicalVehicleId: 'physical-14',
+      physicalVehicle: { workshopVisits: [{
+        ...visit(39, 'Unknown'),
+        visitDate: null,
+        importedDetails: {
+          workType: 'Unknown',
+          saleDate: new Date(now.getFullYear(), now.getMonth() - 39, 10).toISOString(),
+        },
+      }] },
+      allocations: [], monthlyDataEntries: [], appointments: [], customer: { appointments: [] },
+    } }),
   ];
   const queue = [{
     id: 'allocation:q', vin: 'overdue', ccmId: 'team-a', assigneeId: null,
@@ -134,20 +180,35 @@ test('candidate pages match full-scan lifecycle results, scope, filters, canonic
   const originalUser = prisma.user.findMany;
   const calls = [];
   function matches(row, condition) {
-    if (condition.AND) return condition.AND.every((entry) => matches(row, entry));
-    if (condition.OR) return condition.OR.some((entry) => matches(row, entry));
+    if (condition.AND && !condition.AND.every((entry) => matches(row, entry))) return false;
+    if (condition.OR && !condition.OR.some((entry) => matches(row, entry))) return false;
     if (condition.ccmId && row.ccmId !== condition.ccmId) return false;
     if (condition.ownerUserId && row.ownerUserId !== condition.ownerUserId) return false;
+    if (condition.vehicleId === null && row.vehicleId !== null) return false;
     if (condition.id?.gt && !(row.id > condition.id.gt)) return false;
     if (condition.id?.in && !condition.id.in.includes(row.id)) return false;
     if (condition.vin?.in && !condition.vin.in.includes(row.vin)) return false;
     if (condition.createdAt?.lt && !(row.createdAt < condition.createdAt.lt)) return false;
     if (condition.createdAt instanceof Date && row.createdAt.getTime() !== condition.createdAt.getTime()) return false;
     if (condition.id?.lt && !(row.id < condition.id.lt)) return false;
-    const some = condition.vehicle?.is?.physicalVehicle?.is?.workshopVisits?.some;
+    const vehicle = condition.vehicle?.is;
+    if (vehicle?.ccmId && row.vehicle?.ccmId !== vehicle.ccmId) return false;
+    if (vehicle && Object.hasOwn(vehicle, 'saleDate')) {
+      if (vehicle.saleDate === null) {
+        if (row.vehicle?.saleDate != null) return false;
+      } else {
+        const saleDate = row.vehicle?.saleDate;
+        if (!saleDate
+          || (vehicle.saleDate.gte && saleDate < vehicle.saleDate.gte)
+          || (vehicle.saleDate.lt && saleDate >= vehicle.saleDate.lt)) return false;
+      }
+    }
+    const some = vehicle?.physicalVehicle?.is?.workshopVisits?.some;
     if (some) {
+      const visits = row.vehicle?.physicalVehicle?.workshopVisits || [];
+      if (some.importedDetails) return visits.some(({ importedDetails }) => importedDetails?.saleDate != null);
       const ranges = some.OR ? some.OR.map((entry) => entry.visitDate) : [some.visitDate];
-      return (row.vehicle?.physicalVehicle?.workshopVisits || []).some(({ visitDate }) => visitDate
+      return visits.some(({ visitDate }) => visitDate
         && ranges.some((range) => (!range.gte || visitDate >= range.gte) && (!range.lt || visitDate < range.lt)));
     }
     return true;
@@ -168,9 +229,7 @@ test('candidate pages match full-scan lifecycle results, scope, filters, canonic
   prisma.user.findMany = async () => [{ id: 'cre-a', name: 'Owner A' }, { id: 'cre-b', name: 'Owner B' }];
   try {
     for (const user of [{ role: 'CCM', ccmId: 'team-a' }, { role: 'CRE', ccmId: 'team-a', id: 'cre-a' }, { role: 'ADMIN' }]) {
-      const where = user.role === 'ADMIN' ? {} : {
-        ccmId: 'team-a', ...(user.role === 'CRE' ? { ownerUserId: 'cre-a' } : {}),
-      };
+      const where = user.role === 'ADMIN' ? {} : getVisibilityWhere(user);
       for (const dueCategory of ['1y', '6m', 'allDue', 'pastDue']) {
         for (const extra of [{}, { search: 'ro-match', repairType: 'Free' }, { creId: 'cre-a' }]) {
           const filters = { creId: '', dueCategory, repairType: '', search: '', ...extra };
@@ -187,6 +246,30 @@ test('candidate pages match full-scan lifecycle results, scope, filters, canonic
         }
       }
     }
+    const user = { role: 'ADMIN' };
+    const filters = { creId: '', dueCategory: '1y', repairType: '', search: '' };
+    const full = await loadCallListRecords({}, now, user, {
+      page: { limit: Number.MAX_SAFE_INTEGER, offset: 0 },
+      filters,
+    });
+    const narrowed = await loadMasterDueCandidatePage({
+      where: {}, now, user, pagination: { limit: 50, offset: 0 }, filters,
+    });
+    const expectedIds = full.records.map(({ id }) => id);
+    assert.deepEqual(narrowed.records.map(({ id }) => id), expectedIds);
+    assert.ok(expectedIds.includes('12'));
+    assert.ok(expectedIds.includes('14'));
+
+    const sixMonthFilters = { ...filters, dueCategory: '6m' };
+    const sixMonthFull = await loadCallListRecords({}, now, user, {
+      page: { limit: Number.MAX_SAFE_INTEGER, offset: 0 },
+      filters: sixMonthFilters,
+    });
+    const sixMonthNarrowed = await loadMasterDueCandidatePage({
+      where: {}, now, user, pagination: { limit: 50, offset: 0 }, filters: sixMonthFilters,
+    });
+    assert.deepEqual(sixMonthNarrowed.records.map(({ id }) => id), sixMonthFull.records.map(({ id }) => id));
+    assert.ok(sixMonthFull.records.some(({ id }) => id === '13'));
   } finally {
     prisma.masterCallList.findMany = originalMaster;
     prisma.user.findMany = originalUser;

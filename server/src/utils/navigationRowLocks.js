@@ -12,3 +12,10 @@ export async function lockNavigationRows(transaction, table, ids) {
     JSON.stringify(sorted),
   );
 }
+
+export async function lockUserRowForUpdate(transaction, userId) {
+  const rows = await transaction.$queryRaw`
+    SELECT "id" FROM "users" WHERE "id" = ${userId} FOR UPDATE
+  `;
+  return rows.length === 1;
+}

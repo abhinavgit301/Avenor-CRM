@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { prisma } from '../src/config/prisma.js';
-import { getCallList, getCustomerById, getCustomers, getDashboardSummary, getVisibilityWhere, loadCallListRecords, operationalReadScope } from '../src/controllers/recordsController.js';
+import { creDueWhere, getCallList, getCustomerById, getCustomers, getDashboardSummary, getVisibilityWhere, loadCallListRecords, operationalReadScope } from '../src/controllers/recordsController.js';
 import { getCrePerformanceSummary } from '../src/controllers/callWorkflowController.js';
 import { getCreCallCounts } from '../src/utils/callMetrics.js';
 import { workshopDayRange } from '../src/utils/workshopTime.js';
@@ -67,7 +67,7 @@ test('Master Call List loader scopes nested workshop history by role and preserv
   }
 
   const ccmQuery = await captureCallListQuery({ role: 'CCM', ccmId: 'ccm-a' });
-  assert.deepEqual(ccmQuery.where, { ccmId: 'ccm-a' });
+  assert.deepEqual(ccmQuery.where, getVisibilityWhere({ role: 'CCM', ccmId: 'ccm-a' }));
   assert.equal(ccmQuery.take, 100);
   const ccmVisits = ccmQuery.select.vehicle.select.physicalVehicle.select.workshopVisits;
   assert.deepEqual(ccmVisits.where, {
@@ -85,7 +85,7 @@ test('Master Call List loader scopes nested workshop history by role and preserv
   );
 
   const creQuery = await captureCallListQuery({ role: 'CRE', id: 'cre-a1', ccmId: 'ccm-a' });
-  assert.deepEqual(creQuery.where, { ccmId: 'ccm-a', ownerUserId: 'cre-a1' });
+  assert.deepEqual(creQuery.where, getVisibilityWhere({ role: 'CRE', id: 'cre-a1', ccmId: 'ccm-a' }));
   assert.equal(creQuery.take, 100);
   const creVisits = creQuery.select.vehicle.select.physicalVehicle.select.workshopVisits;
   assert.deepEqual(creVisits.orderBy, latestWorkshopVisitOrderBy);
@@ -96,6 +96,115 @@ test('Master Call List loader scopes nested workshop history by role and preserv
     creQuery.select.vehicle.select.monthlyDataEntries.where.dataset.is,
     { ccmId: 'ccm-a' },
   );
+});
+
+function matchesTestScope(row, where) {
+  if (where.ccmId && row.ccmId !== where.ccmId) return false;
+  if (where.ownerUserId && row.ownerUserId !== where.ownerUserId) return false;
+  if (where.vehicleId === null && row.vehicleId !== null) return false;
+  if (where.OR && !where.OR.some((condition) => matchesTestScope(row, condition))) return false;
+  if (where.AND && !where.AND.every((condition) => matchesTestScope(row, condition))) return false;
+  if (where.vehicle?.is) {
+    const relation = where.vehicle.is;
+    if (!row.vehicle) return false;
+    if (relation.ccmId && row.vehicle.ccmId !== relation.ccmId) return false;
+    if (relation.allocations?.some) {
+      const expected = relation.allocations.some;
+      if (!row.vehicle.allocations.some((allocation) => (
+        allocation.creId === expected.creId
+        && allocation.ccmId === expected.ccmId
+        && allocation.status === expected.status
+      ))) return false;
+    }
+  }
+  return true;
+}
+
+function scopedReadRows() {
+  const vehicle = (id, ccmId, allocations = []) => ({
+    id,
+    ccmId,
+    customerId: `customer-${id}`,
+    model: 'Model',
+    saleDate: new Date('2024-01-01T00:00:00Z'),
+    physicalVehicleId: `physical-${id}`,
+    physicalVehicle: { workshopVisits: [] },
+    allocations,
+    monthlyDataEntries: [],
+    appointments: [],
+    customer: { appointments: [] },
+  });
+  const row = (id, createdAt, ccmId, ownerUserId, vehicleId, linkedVehicle) => ({
+    id,
+    createdAt: new Date(createdAt),
+    ccmId,
+    ownerUserId,
+    customerName: id,
+    mobileNumber: '',
+    vin: id,
+    status: 'pending',
+    vehicleId,
+    vehicle: linkedVehicle,
+  });
+  return [
+    row('ccm-mismatch-newest', '2026-01-03T00:00:00Z', 'ccm-a', null, 'vehicle-b', vehicle('vehicle-b', 'ccm-b')),
+    row('ccm-match', '2026-01-02T00:00:00Z', 'ccm-a', null, 'vehicle-a', vehicle('vehicle-a', 'ccm-a')),
+    row('cre-other-owner', '2026-01-04T00:00:00Z', 'ccm-a', 'cre-other', 'vehicle-c', vehicle('vehicle-c', 'ccm-a')),
+    row('cre-match', '2026-01-01T00:00:00Z', 'ccm-a', 'cre-a', 'vehicle-d', vehicle('vehicle-d', 'ccm-a')),
+    row('cre-mismatch', '2026-01-05T00:00:00Z', 'ccm-a', 'cre-a', 'vehicle-e', vehicle('vehicle-e', 'ccm-b')),
+    row('cre-allocated', '2026-01-06T00:00:00Z', 'ccm-a', null, 'vehicle-f', vehicle('vehicle-f', 'ccm-a', [
+      { creId: 'cre-a', ccmId: 'ccm-a', status: 'assigned' },
+    ])),
+    row('cre-allocated-mismatch', '2026-01-07T00:00:00Z', 'ccm-a', null, 'vehicle-g', vehicle('vehicle-g', 'ccm-b', [
+      { creId: 'cre-a', ccmId: 'ccm-a', status: 'assigned' },
+    ])),
+  ];
+}
+
+async function loadScopedTestPage(rows, where, user, limit = 10) {
+  const database = {
+    masterCallList: {
+      findMany: async ({ where: queryWhere, take }) => rows
+        .filter((row) => matchesTestScope(row, queryWhere))
+        .sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id))
+        .slice(0, take),
+    },
+    user: { findMany: async () => [] },
+  };
+  return loadCallListRecords(where, new Date('2026-01-15T12:00:00Z'), user, {
+    db: database,
+    page: { limit, offset: 0 },
+    filters: { creId: '', dueCategory: '', repairType: '', search: '' },
+  });
+}
+
+test('CCM and CRE read scopes reject linked vehicle ownership mismatches before pagination', async () => {
+  const rows = scopedReadRows();
+  const ccmUser = { role: 'CCM', ccmId: 'ccm-a' };
+  const ccmPage = await loadScopedTestPage(
+    rows.filter(({ id }) => id.startsWith('ccm-')),
+    getVisibilityWhere(ccmUser),
+    ccmUser,
+    1,
+  );
+  assert.deepEqual(ccmPage.records.map(({ id }) => id), ['ccm-match']);
+  assert.equal(ccmPage.total, 1);
+  assert.equal(ccmPage.hasMore, false);
+
+  const creUser = { role: 'CRE', id: 'cre-a', ccmId: 'ccm-a' };
+  const masterListPage = await loadScopedTestPage(rows, getVisibilityWhere(creUser), creUser);
+  assert.deepEqual(masterListPage.records.map(({ id }) => id), ['cre-match']);
+
+  const duePage = await loadScopedTestPage(rows, creDueWhere(creUser.id, creUser.ccmId), creUser);
+  assert.deepEqual(new Set(duePage.records.map(({ id }) => id)), new Set(['cre-match', 'cre-allocated']));
+});
+
+test('ADMIN and GM Master Call List scopes remain unrestricted', async () => {
+  const rows = scopedReadRows();
+  for (const user of [{ role: 'ADMIN' }, { role: 'GM' }]) {
+    const page = await loadScopedTestPage(rows, getVisibilityWhere(user), user);
+    assert.equal(page.total, rows.length, user.role);
+  }
 });
 
 test('Master Call List loader can omit nested appointments while preserving default behavior', async () => {
@@ -472,7 +581,7 @@ test('Customer endpoint scopes nested vehicles and related records by role', asy
   for (const role of ['ADMIN', 'GM']) {
     const unrestricted = await captureCustomerQuery({ role });
     assert.deepEqual(unrestricted.query.where, {});
-    assert.equal(unrestricted.query.include.vehicles.where, undefined);
+    assert.deepEqual(unrestricted.query.include.vehicles.where, {});
     assert.deepEqual(unrestricted.query.include.vehicles.include.allocations.where, {});
   }
 

@@ -24,12 +24,26 @@ function createScenario(initialCcmId = 'ccm-old') {
     callListEntries: [],
   };
   const acquire = createLockStore();
+  const lockEvents = [];
 
   async function runTransaction(callback) {
     const releases = [];
     const transaction = {
-      $queryRaw: async (_strings, lockName) => {
-        releases.push(await acquire(lockName));
+      $queryRaw: async (strings, ...values) => {
+        const query = strings.join('');
+        if (query.includes('pg_advisory_xact_lock')) {
+          const lockName = values[0];
+          lockEvents.push(`team:${lockName}`);
+          releases.push(await acquire(lockName));
+          return [{ locked: 1 }];
+        }
+        if (query.includes('FROM "users"') && query.includes('FOR UPDATE')) {
+          const userId = values[0];
+          lockEvents.push(`user:${userId}`);
+          releases.push(await acquire(`user:${userId}`));
+          return state.cre.id === userId ? [{ id: userId }] : [];
+        }
+        throw new Error(`Unexpected raw query in transfer-lock test: ${query}`);
       },
       user: {
         findUnique: async () => ({ ...state.cre }),
@@ -40,11 +54,18 @@ function createScenario(initialCcmId = 'ccm-old') {
         ),
       },
       allocation: {
+        findMany: async ({ where }) => state.allocations
+          .filter((allocation) => allocation.creId === where.creId
+            && allocation.status === where.status)
+          .map(({ ccmId }) => ({ ccmId })),
         findFirst: async ({ where }) => state.allocations.find((allocation) => (
           allocation.creId === where.creId && allocation.status === where.status
         )) || null,
       },
       masterCallList: {
+        findMany: async ({ where }) => state.callListEntries
+          .filter((entry) => entry.ownerUserId === where.ownerUserId)
+          .map(({ ccmId }) => ({ ccmId })),
         findFirst: async ({ where }) => state.callListEntries.find((entry) => entry.ownerUserId === where.ownerUserId) || null,
       },
     };
@@ -91,7 +112,7 @@ function createScenario(initialCcmId = 'ccm-old') {
     });
   }
 
-  return { state, runTransaction, transfer, allocate };
+  return { state, lockEvents, runTransaction, transfer, allocate };
 }
 
 function deferred() {
@@ -190,4 +211,23 @@ test('a same-CCM assignment is a no-op even when the CRE already has work', asyn
   assert.equal(await scenario.transfer('ccm-old'), 'committed');
   assert.equal(scenario.state.cre.ccmId, 'ccm-old');
   assert.equal(scenario.state.allocations.length, 1);
+});
+
+test('transfer locks every discovered assignment team in sorted order before the CRE row', async () => {
+  const scenario = createScenario();
+  scenario.state.callListEntries.push({ ownerUserId: 'cre-1', ccmId: 'team-z' });
+  scenario.state.allocations.push({
+    creId: 'cre-1',
+    ccmId: 'team-a',
+    status: 'assigned',
+  });
+
+  assert.equal(await scenario.transfer('ccm-new'), 'committed');
+  assert.deepEqual(scenario.lockEvents, [
+    'team:customer-allocation:ccm-new',
+    'team:customer-allocation:ccm-old',
+    'team:customer-allocation:team-a',
+    'team:customer-allocation:team-z',
+    'user:cre-1',
+  ]);
 });

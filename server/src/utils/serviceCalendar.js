@@ -11,6 +11,7 @@ export const FREE_SERVICE_MILESTONES = [
   { milestone: 2, months: 12, name: 'Second free service' },
   { milestone: 3, months: 24, name: 'Third free service' },
 ];
+export const FREE_SERVICE_GRACE_MONTHS = 3;
 export const FREE_SERVICE_CALL_LEAD_DAYS = 14;
 export const WARRANTY_YEARS = 3;
 
@@ -47,7 +48,53 @@ export function freeServiceDueDate(saleDate, milestone) {
 }
 
 export function freeServiceExpiryDate(dueDate) {
-  return addMonths(dueDate, 3);
+  return addMonths(dueDate, FREE_SERVICE_GRACE_MONTHS);
+}
+
+export function thirdFreeServiceExpiryDate(saleDate) {
+  const thirdMilestone = FREE_SERVICE_MILESTONES[FREE_SERVICE_MILESTONES.length - 1];
+  return freeServiceExpiryDate(freeServiceDueDate(saleDate, thirdMilestone.milestone));
+}
+
+function freeServiceExpiryMonthOffset() {
+  return FREE_SERVICE_MILESTONES[FREE_SERVICE_MILESTONES.length - 1].months
+    + FREE_SERVICE_GRACE_MONTHS;
+}
+
+export function freeServiceExpirySaleDateRanges(referenceDateRanges) {
+  const monthOffset = freeServiceExpiryMonthOffset();
+  return referenceDateRanges.map(({ gte, lt }) => {
+    const firstReferenceMonth = new Date(gte.getFullYear(), gte.getMonth(), 1);
+    const lastReferenceDay = new Date(lt.getFullYear(), lt.getMonth(), lt.getDate() - 1);
+    const firstSaleMonth = addMonths(firstReferenceMonth, -monthOffset);
+    const lastSaleMonth = addMonths(
+      new Date(lastReferenceDay.getFullYear(), lastReferenceDay.getMonth(), 1),
+      -monthOffset,
+    );
+    const saleDateStart = new Date(firstSaleMonth.getFullYear(), firstSaleMonth.getMonth(), 1);
+    const saleDateEnd = new Date(lastSaleMonth.getFullYear(), lastSaleMonth.getMonth() + 1, 1);
+    saleDateStart.setDate(saleDateStart.getDate() - 2);
+    saleDateEnd.setDate(saleDateEnd.getDate() + 2);
+    return {
+      gte: saleDateStart,
+      lt: saleDateEnd,
+    };
+  });
+}
+
+export function freeServiceExpirySaleDateBefore(referenceDateExclusive) {
+  const lastReferenceDay = new Date(
+    referenceDateExclusive.getFullYear(),
+    referenceDateExclusive.getMonth(),
+    referenceDateExclusive.getDate() - 1,
+  );
+  const lastSaleMonth = addMonths(
+    new Date(lastReferenceDay.getFullYear(), lastReferenceDay.getMonth(), 1),
+    -freeServiceExpiryMonthOffset(),
+  );
+  const lt = new Date(lastSaleMonth.getFullYear(), lastSaleMonth.getMonth() + 1, 1);
+  lt.setDate(lt.getDate() + 2);
+  return { lt };
 }
 
 export function classifyFreeServiceStatus(dueDate, today) {
@@ -98,6 +145,12 @@ export function getServiceLifecycle(record, asOf = new Date()) {
       completedMilestones,
       referenceDate: getLatestServiceDate(visits.filter((visit) => isFreeServiceWorkType(visitWorkType(visit))), asOf),
     };
+  }
+
+  const thirdMilestoneExpiry = thirdFreeServiceExpiryDate(saleDate);
+  const today = new Date(asOf.getFullYear(), asOf.getMonth(), asOf.getDate());
+  if (today > thirdMilestoneExpiry) {
+    return { phase: 'post-free', completedMilestones, referenceDate: thirdMilestoneExpiry };
   }
 
   return { phase: 'free', completedMilestones, referenceDate: null };
@@ -166,6 +219,22 @@ export function resolveSaleDate(record, now = new Date()) {
   const stored = normalizeSaleDate(record.saleDate, now);
   if (stored) return stored;
   return (record.workshopVisits || []).map((visit) => normalizeSaleDate(visit.importedDetails?.saleDate, now)).find(Boolean) || null;
+}
+
+export function getNextFreeServiceDueDate(record, asOf = new Date(), lifecycle = getServiceLifecycle(record, asOf)) {
+  if (lifecycle.phase !== 'free') return null;
+  const saleDate = resolveSaleDate(record, asOf);
+  if (!saleDate) return null;
+
+  const completed = new Set(lifecycle.completedMilestones);
+  const today = new Date(asOf.getFullYear(), asOf.getMonth(), asOf.getDate());
+  for (const { milestone } of FREE_SERVICE_MILESTONES) {
+    if (completed.has(milestone)) continue;
+    const dueDate = freeServiceDueDate(saleDate, milestone);
+    if (today > freeServiceExpiryDate(dueDate)) continue;
+    return dueDate;
+  }
+  return null;
 }
 
 export function countRemainingFreeServiceMilestones(record, now = new Date()) {

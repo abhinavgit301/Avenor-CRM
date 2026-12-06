@@ -13,7 +13,7 @@ test('chunked due cohorts match full scan and CRE/CCM scope in PostgreSQL', {
   for (const [key, value] of url.searchParams) assert.ok(key === 'schema' && value === 'public');
   process.env.DATABASE_URL = databaseUrl;
   const { prisma } = await import('../src/config/prisma.js');
-  const { classifyDueCohorts, creDueWhere, loadCallListRecords, loadDueCohorts } = await import('../src/controllers/recordsController.js');
+  const { classifyDueCohorts, creDueWhere, getVisibilityWhere, loadCallListRecords, loadDueCohorts } = await import('../src/controllers/recordsController.js');
   const prefix = randomUUID();
   const ccmId = `${prefix}-team`;
   const creId = `${prefix}-cre`;
@@ -44,7 +44,7 @@ test('chunked due cohorts match full scan and CRE/CCM scope in PostgreSQL', {
       })) });
       for (const role of ['CRE', 'CCM']) {
         const user = { id: creId, ccmId, role };
-        const where = role === 'CRE' ? creDueWhere(creId, ccmId) : { ccmId };
+        const where = role === 'CRE' ? creDueWhere(creId, ccmId) : getVisibilityWhere(user);
         const expected = classifyDueCohorts(await loadCallListRecords(where, asOf, user, { db: tx }), asOf);
         const actual = await loadDueCohorts(where, asOf, user, { db: tx });
         assert.deepEqual(actual, expected);

@@ -2,6 +2,7 @@ const approvedNewMigrations = new Set([
   '20261121000000_nullable_unlinked_assignment_history',
   '20261205000000_customer_navigation_sequences',
   '20261206000000_auth_sessions',
+  '20261207000000_customer_navigation_followup_lists',
 ]);
 
 export function assertApprovedPendingMigrations(pendingMigrations, newlyCommittedMigrations) {

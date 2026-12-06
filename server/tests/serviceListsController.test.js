@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prisma } from '../src/config/prisma.js';
 import { getFreeServiceList, getWarrantyList } from '../src/controllers/serviceListsController.js';
+import { getVisibilityWhere } from '../src/controllers/recordsController.js';
 import { workshopToday } from '../src/utils/workshopTime.js';
 
 function mockResponse() {
@@ -82,6 +83,7 @@ test('Warranty loads contact and follow-up details only for the requested page b
 
   assert.equal(response.statusCode, 200);
   assert.equal(response.body.records.length, 1);
+  assert.deepEqual(calls.master[0].where.AND[0], getVisibilityWhere({ role: 'CCM', ccmId: 'ccm-test' }));
   assert.ok(calls.master.every(({ select }) => {
     const vehicleSelect = select?.vehicle?.select;
     if (!vehicleSelect) return true;
@@ -102,6 +104,7 @@ test('Warranty contact-status filtering reads call history across the candidate 
   }, response);
 
   assert.equal(response.statusCode, 200);
+  assert.deepEqual(calls.master[0].where.AND[0], getVisibilityWhere({ role: 'CCM', ccmId: 'ccm-test' }));
   assert.deepEqual(calls.callLog[0].where.vehicleId.in, ['vehicle-1', 'vehicle-2', 'vehicle-3']);
   assert.deepEqual(calls.followUp[0].where.vehicleId.in, [response.body.records[0].vehicleId]);
 });
@@ -122,6 +125,7 @@ test('Warranty status lookup batches large candidate sets and retains the team s
     query: { limit: '1', contactStatus: 'Not contacted', followUpStatus: 'notScheduled' },
   }, response);
   assert.equal(response.statusCode, 200);
+  assert.deepEqual(calls.master[0].where.AND[0], getVisibilityWhere({ role: 'CCM', ccmId: 'ccm-test' }));
   assert.equal(response.body.total, 1001);
   assert.deepEqual(calls.callLog.map(({ where }) => where.vehicleId.in.length), [500, 500, 1]);
   assert.deepEqual(calls.followUp.map(({ where }) => where.vehicleId.in.length), [500, 500, 1]);
@@ -171,6 +175,7 @@ test('Free Service status filtering scopes candidate reads and preserves the leg
   };
   const unrelated = await request('free-unrelated-test');
   assert.equal(unrelated.body.records.length, 1);
+  assert.deepEqual(calls.master[0].where.AND[0], getVisibilityWhere({ role: 'CCM', ccmId: 'ccm-test' }));
   assert.ok(calls.master.every(({ select }) => {
     const vehicleSelect = select?.vehicle?.select;
     if (!vehicleSelect) return true;
@@ -188,4 +193,20 @@ test('Free Service status filtering scopes candidate reads and preserves the leg
   assert.equal(noFreeFollowUps.body.records.length, 1);
   assert.deepEqual(noFreeFollowUps.body.records[0].followUp, { id: otherSourceFollowUp.id, followUpAt: today });
   assert.equal(calls.followUp.length, 2);
+});
+
+test('expired incomplete vehicles no longer appear in the Free Service list', async (t) => {
+  const today = workshopToday(new Date());
+  const expiredSaleDate = new Date(today.getFullYear() - 4, today.getMonth(), 1);
+  const calls = installPrismaMocks(t, [masterRow('expired', expiredSaleDate)]);
+  const response = mockResponse();
+
+  await getFreeServiceList({
+    user: { id: 'expired-free-list-test', role: 'CCM', ccmId: 'ccm-test' },
+    query: {},
+  }, response);
+
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.body.records, []);
+  assert.equal(calls.master.length, 1);
 });

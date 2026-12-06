@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import { PhoneCall } from 'lucide-react';
-import { formatVehicleAge, formatWorkshopDate, isPastDueDate } from '../utils/crmHelpers.js';
+import { formatMasterCallListDueDate, formatVehicleAge, isPastDueDate } from '../utils/crmHelpers.js';
 import { RepairTypeBadge, RepairTypeLegend } from './RepairTypeParts.jsx';
 import SpacerRow from './SpacerRow.jsx';
 import { useWindowRows } from '../hooks/useWindowRows.js';
@@ -27,7 +27,7 @@ const MasterCallRow = memo(function MasterCallRow({
   return (
     <tr ref={measureRef} data-index={index}>
       <td><RepairTypeBadge type={record.type} /></td>
-      <td className={isPastDueDate(dueDate) ? 'due-overdue' : undefined}>{dateDisplayTimeZone ? formatWorkshopDate(record.dueDate, dateDisplayTimeZone) : record.dueDate ? dueDate.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : '—'}</td>
+      <td className={isPastDueDate(dueDate) ? 'due-overdue' : undefined}>{formatMasterCallListDueDate(record, dateDisplayTimeZone)}</td>
       <td>{canOpenProfile ? (
         <button type="button" className="text-link" onClick={() => onOpenProfile(record)}>
           {name || '—'}

@@ -16,10 +16,13 @@ readonly RELEASE_PATTERN='^[0-9a-f]{40}$'
 release_id=${1:-}
 commit_sha=${2:-}
 apply_migrations=${3:-false}
+customer_navigation_enabled=${4:-}
 if [[ ! "$release_id" =~ $RELEASE_PATTERN ||
       ! "$commit_sha" =~ ^[0-9a-f]{40}$ ||
       "$release_id" != "$commit_sha" ||
-      ( "$apply_migrations" != true && "$apply_migrations" != false ) ]]; then
+      ( "$apply_migrations" != true && "$apply_migrations" != false ) ||
+      ( -n "$customer_navigation_enabled" &&
+        "$customer_navigation_enabled" != true && "$customer_navigation_enabled" != false ) ]]; then
   echo "Release directory must be the exact requested 40-character commit SHA." >&2
   exit 2
 fi
@@ -278,7 +281,7 @@ else
   (
     cd "$stage/client"
     npm ci --no-audit --no-fund
-    VITE_API_BASE_URL=/api/v1 npm run build
+    VITE_API_BASE_URL=/api/v1 VITE_CUSTOMER_NAVIGATION_ENABLED="$customer_navigation_enabled" npm run build
   )
   validate_release "$stage" "$commit_sha"
   [[ "$(/usr/bin/node --version)" == v24.22.2 ]]

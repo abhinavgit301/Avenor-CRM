@@ -1478,20 +1478,26 @@ function App() {
     setMasterListError('');
     setCustomerProfileError('');
     setCustomerProfileVehicleId(customer.vehicleId || '');
-    const filters = activeView === 'Master list'
+    const filters = activeView in followUpViews
       ? {
-        search: masterListSearch,
-        creId: masterListCreFilter,
-        dueCategory: masterListDueFilter,
-        repairType: masterListRepairFilter,
-        ccmId: ['ADMIN', 'GM'].includes(currentRole) ? masterListTeam : '',
-      }
-      : {
-        search: dueSearch,
-        dueCategory: accordionDueCategoryFilter,
-        repairType: accordionRepairTypeFilter,
+        search: followUpSearch,
+        followUpDateFilters,
         serviceListFilters,
-      };
+      }
+      : activeView === 'Master list'
+        ? {
+          search: masterListSearch,
+          creId: masterListCreFilter,
+          dueCategory: masterListDueFilter,
+          repairType: masterListRepairFilter,
+          ccmId: ['ADMIN', 'GM'].includes(currentRole) ? masterListTeam : '',
+        }
+        : {
+          search: dueSearch,
+          dueCategory: accordionDueCategoryFilter,
+          repairType: accordionRepairTypeFilter,
+          serviceListFilters,
+        };
     const origin = activeView === 'Master list' && Object.values(masterDateFilters).some(Boolean)
       ? null : customerListOrigin(activeView, listRecord, filters);
     navigate(`/customers/${encodeURIComponent(customerId)}`, origin ? { state: { listOrigin: origin } } : undefined);
@@ -1506,15 +1512,25 @@ function App() {
     setCustomerNavigation((current) => ({ ...current, loading: true, error: '' }));
     clearNavigationProfile();
     try {
-      const { data } = await api.post(`/customer-navigation/${direction}`, { token: customerNavigation.token });
+      const { data } = await api.post(`/customer-navigation/${direction}`, {
+        token: customerNavigation.token,
+        fromPosition: customerNavigation.position,
+        fromCustomerId: activeRoute.customerId,
+        expectedVersion: customerNavigation.version,
+      });
       if (customerNavigationRouteRef.current !== routeKey) return;
       if (typeof data.customer?.id !== 'string' || typeof data.hasPrevious !== 'boolean'
-        || typeof data.hasNext !== 'boolean') throw new Error('Invalid navigation response.');
+        || typeof data.hasNext !== 'boolean' || !Number.isSafeInteger(data.position)
+        || typeof data.version !== 'string') throw new Error('Invalid navigation response.');
       pendingNavigationRef.current = { token: customerNavigation.token, data };
       setCustomerProfileVehicleId(data.vehicleId || '');
       showNavigationProfile(data.customer);
       navigate(`/customers/${encodeURIComponent(data.customer.id)}`, {
-        state: { listOrigin: location.state.listOrigin, navigationToken: customerNavigation.token },
+        state: {
+          listOrigin: location.state.listOrigin,
+          navigationToken: customerNavigation.token,
+          navigationPosition: data.position,
+        },
       });
     } catch (error) {
       if (customerNavigationRouteRef.current === routeKey) {
@@ -3104,7 +3120,8 @@ function App() {
     if (navigationType === 'PUSH' && pending && pending.token === token && pending.data.customer.id === activeRoute.customerId) {
       pendingNavigationRef.current = null;
       setCustomerNavigation({
-        routeKey, token, hasPrevious: pending.data.hasPrevious, hasNext: pending.data.hasNext,
+        routeKey, token, position: pending.data.position, version: pending.data.version,
+        hasPrevious: pending.data.hasPrevious, hasNext: pending.data.hasNext,
         loading: false, error: '',
       });
       return () => controller.abort();
@@ -3113,23 +3130,38 @@ function App() {
       setCustomerNavigation({ routeKey, loading: true, error: '' });
       try {
         const { data } = token
-          ? await api.post('/customer-navigation/validate', { token }, { signal: controller.signal })
+          ? await api.post('/customer-navigation/validate', {
+            token,
+            customerId: activeRoute.customerId,
+            ...(Number.isSafeInteger(location.state.navigationPosition)
+              ? { position: location.state.navigationPosition }
+              : {}),
+          }, { signal: controller.signal })
           : await api.post('/customer-navigation', {
             origin: location.state.listOrigin, customerId: activeRoute.customerId,
           }, { signal: controller.signal });
         if (controller.signal.aborted) return;
         if (typeof data.hasPrevious !== 'boolean' || typeof data.hasNext !== 'boolean'
+          || !Number.isSafeInteger(data.position) || typeof data.version !== 'string'
           || (token ? data.customer?.id !== activeRoute.customerId : typeof data.token !== 'string')) {
           throw new Error('Invalid navigation response.');
         }
         if (!token) {
           navigate(location.pathname, {
-            replace: true, state: { ...location.state, navigationToken: data.token },
+            replace: true,
+            state: {
+              ...location.state,
+              navigationToken: data.token,
+              navigationPosition: data.position,
+            },
           });
           return;
         }
         showNavigationProfile(data.customer);
-        setCustomerNavigation({ routeKey, token, hasPrevious: data.hasPrevious, hasNext: data.hasNext, loading: false, error: '' });
+        setCustomerNavigation({
+          routeKey, token, position: data.position, version: data.version,
+          hasPrevious: data.hasPrevious, hasNext: data.hasNext, loading: false, error: '',
+        });
       } catch (error) {
         if (!controller.signal.aborted) {
           if (token || [401, 403, 404, 409, 410].includes(error.response?.status)) {
