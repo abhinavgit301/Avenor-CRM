@@ -296,9 +296,11 @@ test('due response and cohort caches do not reuse the previous calendar month', 
   };
   let candidateQueries = 0;
   prisma.masterCallList.findMany = async ({ select, where }) => {
-    if (select.vehicle) return [row];
+    if (select?.vehicle) return [row];
     candidateQueries += 1;
-    const candidate = where.AND.find((condition) => condition.vehicle?.is?.physicalVehicle);
+    const candidate = where.AND
+      .flatMap((condition) => condition.OR || [])
+      .find((condition) => condition.vehicle?.is?.physicalVehicle);
     const ranges = candidate.vehicle.is.physicalVehicle.is.workshopVisits.some.OR.map(({ visitDate: range }) => range);
     return ranges.some(({ gte, lt }) => visitDate >= gte && visitDate < lt)
       ? [{ id: row.id, vin: row.vin }] : [];

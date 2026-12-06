@@ -17,12 +17,22 @@ if (serial && args.some((arg) => arg === '--test-concurrency' || arg.startsWith(
   throw new Error('Snapshot integration tests require --test-concurrency=1; do not override it.');
 }
 
+function findTestFiles(directory) {
+  return readdirSync(directory, { withFileTypes: true })
+    .flatMap((entry) => {
+      const entryPath = path.join(directory, entry.name);
+      if (entry.isDirectory()) return findTestFiles(entryPath);
+      return entry.isFile() && /\.test\.[cm]?js$/.test(entry.name) ? [entryPath] : [];
+    })
+    .sort();
+}
+
 const files = snapshotsOnly
   ? readdirSync(path.join(serverDirectory, 'tests'))
     .filter((name) => /^snapshot.*\.integration\.test\.js$/.test(name))
     .sort()
     .map((name) => path.join(serverDirectory, 'tests', name))
-  : [];
+  : findTestFiles(path.join(serverDirectory, 'tests'));
 if (snapshotsOnly && !files.length) throw new Error('No snapshot integration tests were found.');
 
 const result = spawnSync(process.execPath, [
