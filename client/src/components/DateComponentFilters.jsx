@@ -1,5 +1,6 @@
-import { useState } from 'react';
 import { monthOptions } from '../utils/months.js';
+
+const FIRST_AVAILABLE_YEAR = 2015;
 
 function isImpossibleDate({ dateYear, dateMonth, dateDay }) {
   const month = Number(dateMonth);
@@ -10,46 +11,95 @@ function isImpossibleDate({ dateYear, dateMonth, dateDay }) {
   return day > [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
 }
 
-export default function DateComponentFilters({ filters, onChange }) {
-  const [draft, setDraft] = useState({ source: filters.dateYear || '', value: filters.dateYear || '' });
-  const yearDraft = draft.source === (filters.dateYear || '') ? draft.value : filters.dateYear || '';
-  const invalidYear = Boolean(filters.dateYear) && (!/^\d+$/.test(yearDraft) || Number(yearDraft) < 100 || Number(yearDraft) > 9998);
+function selectedView(filters) {
+  if (filters.dateDay) return 'day';
+  if (filters.dateMonth) return 'month';
+  if (filters.dateYear) return 'year';
+  return 'all';
+}
+
+function yearsForFilters(filters) {
+  const currentYear = new Date().getFullYear();
+  const years = Array.from(
+    { length: currentYear - FIRST_AVAILABLE_YEAR + 1 },
+    (_, index) => currentYear - index,
+  );
+  const selectedYear = Number(filters.dateYear);
+  if (filters.dateYear && Number.isInteger(selectedYear) && !years.includes(selectedYear)) {
+    years.push(selectedYear);
+    years.sort((left, right) => right - left);
+  }
+  return years;
+}
+
+export default function DateComponentFilters({ filters = {}, onChange }) {
+  const view = selectedView(filters);
+  const now = new Date();
+  const year = Number(filters.dateYear) || now.getFullYear();
+  const month = Number(filters.dateMonth) || now.getMonth() + 1;
+
+  function changeView(nextView) {
+    if (nextView === 'all') {
+      onChange(null, '');
+      return;
+    }
+
+    const nextYear = String(year);
+    onChange('dateYear', nextYear);
+    if (nextView === 'day' || nextView === 'month') {
+      onChange('dateMonth', String(month));
+      onChange('dateDay', nextView === 'day'
+        ? String(Number(filters.dateDay) || now.getDate())
+        : '');
+      return;
+    }
+    onChange('dateMonth', '');
+    onChange('dateDay', '');
+  }
+
   return (
     <>
-      <label>Year
-        <select aria-label="Year" value={filters.dateYear ? 'specific' : ''} onChange={(event) => {
-          const value = event.target.value ? String(new Date().getFullYear()) : '';
-          setDraft({ source: value, value });
-          onChange('dateYear', value);
-        }}>
-          <option value="">Every year</option>
-          <option value="specific">Specific year</option>
+      <label className="date-component-filter">
+        <span>View</span>
+        <select aria-label="View" value={view} onChange={(event) => changeView(event.target.value)}>
+          <option value="all">All dates</option>
+          <option value="day">Single day</option>
+          <option value="month">Whole month</option>
+          <option value="year">Whole year</option>
         </select>
-        {filters.dateYear && <input
-          type="number" min="100" max="9998" aria-label="Specific year"
-          value={yearDraft}
-          onChange={(event) => {
-            const value = event.target.value;
-            const valid = /^\d+$/.test(value) && Number(value) >= 100 && Number(value) <= 9998;
-            setDraft({ source: valid ? value : filters.dateYear, value });
-            if (valid) onChange('dateYear', value);
-          }}
-        />}
       </label>
-      <label>Month
+      {view === 'day' && (
+        <label className="date-component-filter">
+          <span>Date</span>
+          <select aria-label="Date" value={filters.dateDay || ''} onChange={(event) => onChange('dateDay', event.target.value)}>
+            <option value="">All dates</option>
+            {Array.from({ length: 31 }, (_, index) => (
+              <option key={index + 1} value={index + 1}>{index + 1}</option>
+            ))}
+          </select>
+        </label>
+      )}
+      <label className="date-component-filter">
+        <span>Month</span>
         <select aria-label="Month" value={filters.dateMonth || ''} onChange={(event) => onChange('dateMonth', event.target.value)}>
-          <option value="">Every month</option>
-          {monthOptions.map((month, index) => <option key={month} value={index + 1}>{month}</option>)}
+          <option value="">All months</option>
+          {monthOptions.map((monthName, index) => (
+            <option key={monthName} value={index + 1}>{monthName}</option>
+          ))}
         </select>
       </label>
-      <label>Date
-        <select aria-label="Date" value={filters.dateDay || ''} onChange={(event) => onChange('dateDay', event.target.value)}>
-          <option value="">Every date</option>
-          {Array.from({ length: 31 }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}
+      <label className="date-component-filter">
+        <span>Year</span>
+        <select aria-label="Year" value={filters.dateYear || ''} onChange={(event) => onChange('dateYear', event.target.value)}>
+          <option value="">All years</option>
+          {yearsForFilters(filters).map((availableYear) => (
+            <option key={availableYear} value={availableYear}>{availableYear}</option>
+          ))}
         </select>
       </label>
-      {invalidYear && <span role="alert">Enter a year from 100 to 9998.</span>}
-      {isImpossibleDate(filters) && <span role="status">The selected calendar date does not exist.</span>}
+      {view === 'day' && isImpossibleDate(filters) && (
+        <span role="status">The selected calendar date does not exist.</span>
+      )}
     </>
   );
 }

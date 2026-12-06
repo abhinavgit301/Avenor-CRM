@@ -93,8 +93,12 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
     await t.test('Master selectors reset pagination, debounce and ignore stale responses', async () => {
       await page.goto(`${origin}/master-call-list`);
       const filters = page.locator('[aria-label="Master Call List filters"]');
-      await filters.getByLabel('Month', { exact: true }).waitFor();
+      await filters.getByLabel('View', { exact: true }).waitFor();
       await page.getByText('15 Nov 2024', { exact: true }).first().waitFor();
+      const currentYear = new Date().getFullYear();
+      const years = await filters.getByLabel('Year', { exact: true }).locator('option').allTextContents();
+      assert.ok(years.includes(String(currentYear)));
+      assert.ok(years.includes('2015'));
       const rowForName = (name) => page.getByRole('row').filter({
         has: page.getByRole('button', { name, exact: true }),
       });
@@ -108,6 +112,7 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
       const noProjectionDueCell = rowForName('No Projection').locator('td').nth(1);
       assert.equal((await noProjectionDueCell.textContent()).trim(), '—');
       const dayResponse = page.waitForResponse((response) => response.url().includes('dateDay=15') && response.url().includes('/call-list'));
+      await filters.getByLabel('View', { exact: true }).selectOption('day');
       await filters.getByLabel('Date', { exact: true }).selectOption('15');
       await dayResponse;
       assert.ok(requests.some((entry) => entry.path === '/call-list' && entry.params.dateDay === '15' && entry.params.offset === '0'));
@@ -119,16 +124,16 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
       releaseSlow();
       await slowFinished;
       assert.equal(await page.getByText('Month 1', { exact: true }).count(), 0);
-      await filters.getByLabel('Year', { exact: true }).selectOption('specific');
       const yearResponse = page.waitForResponse((response) => response.url().includes('dateYear=2020') && response.url().includes('/call-list'));
-      await filters.getByLabel('Specific year').fill('2020');
+      await filters.getByLabel('Year', { exact: true }).selectOption('2020');
       await yearResponse;
       await filters.getByLabel('Month', { exact: true }).selectOption('4');
       await filters.getByLabel('Date', { exact: true }).selectOption('31');
       await filters.getByText('The selected calendar date does not exist.').waitFor();
       await filters.getByRole('button', { name: 'Clear filters' }).click();
+      assert.equal(await filters.getByLabel('View', { exact: true }).inputValue(), 'all');
       assert.equal(await filters.getByLabel('Month', { exact: true }).inputValue(), '');
-      assert.equal(await filters.getByLabel('Date', { exact: true }).inputValue(), '');
+      assert.equal(await filters.getByLabel('Date', { exact: true }).count(), 0);
     });
     for (const [path, source] of [
       ['/follow-ups/service', 'SERVICE'],
@@ -136,21 +141,43 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
       ['/follow-ups/warranty', 'WARRANTY'],
     ]) {
       await t.test(`${source} Call On uses workshop time and independent selectors`, async () => {
+        const today = await page.evaluate(() => {
+          const date = new Date();
+          return {
+            year: String(date.getFullYear()),
+            month: String(date.getMonth() + 1),
+            day: String(date.getDate()),
+          };
+        });
+        const todayRequest = page.waitForRequest((request) => {
+          const url = new URL(request.url());
+          return url.pathname === '/api/v1/follow-ups'
+            && url.searchParams.get('source') === source
+            && url.searchParams.get('dateYear') === today.year
+            && url.searchParams.get('dateMonth') === today.month
+            && url.searchParams.get('dateDay') === today.day;
+        });
         await page.goto(`${origin}${path}`);
         const filters = page.locator('[aria-label="Follow-up filters"]');
         await filters.getByLabel('Date', { exact: true }).waitFor();
+        assert.equal(await filters.getByLabel('Year', { exact: true }).inputValue(), today.year);
+        assert.equal(await filters.getByLabel('Month', { exact: true }).inputValue(), today.month);
+        assert.equal(await filters.getByLabel('Date', { exact: true }).inputValue(), today.day);
+        await todayRequest;
         await page.getByRole('columnheader', { name: 'Call On', exact: true }).waitFor();
         await page.getByText(/15 Nov 2024/).first().waitFor();
-        const response = page.waitForResponse((result) => result.url().includes(`/follow-ups?`) && result.url().includes(`source=${source}`) && result.url().includes('dateDay=15'));
-        await filters.getByLabel('Date', { exact: true }).selectOption('15');
+        const manualDay = today.day === '15' ? '14' : '15';
+        const response = page.waitForResponse((result) => result.url().includes(`/follow-ups?`) && result.url().includes(`source=${source}`) && result.url().includes(`dateDay=${manualDay}`));
+        await filters.getByLabel('Date', { exact: true }).selectOption(manualDay);
         await response;
-        assert.ok(requests.some((entry) => entry.path === '/follow-ups' && entry.params.source === source && entry.params.dateDay === '15' && entry.params.offset === '0'));
-        const nextPage = page.waitForResponse((result) => result.url().includes('/follow-ups?') && result.url().includes('offset=50') && result.url().includes('dateDay=15'));
+        assert.ok(requests.some((entry) => entry.path === '/follow-ups' && entry.params.source === source && entry.params.dateDay === manualDay && entry.params.offset === '0'));
+        const nextPage = page.waitForResponse((result) => result.url().includes('/follow-ups?') && result.url().includes('offset=50') && result.url().includes(`dateDay=${manualDay}`));
         await page.getByRole('button', { name: 'Load 50 More' }).click();
         await nextPage;
-        assert.ok(requests.some((entry) => entry.path === '/follow-ups' && entry.params.source === source && entry.params.dateDay === '15' && entry.params.offset === '50'));
+        assert.ok(requests.some((entry) => entry.path === '/follow-ups' && entry.params.source === source && entry.params.dateDay === manualDay && entry.params.offset === '50'));
+        assert.equal(await filters.getByLabel('Date', { exact: true }).inputValue(), manualDay);
         await filters.getByRole('button', { name: 'Clear filters' }).click();
-        assert.equal(await filters.getByLabel('Date', { exact: true }).inputValue(), '');
+        assert.equal(await filters.getByLabel('View', { exact: true }).inputValue(), 'all');
       });
     }
   } finally {

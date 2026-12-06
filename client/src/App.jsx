@@ -38,6 +38,15 @@ const CustomerProfilePage = lazy(() => import('./components/views/CustomerProfil
 const CustomerActionPanel = lazy(() => import('./components/views/CustomerActionPanel.jsx'));
 const WorkshopServicePerformance = lazy(() => import('./components/WorkshopServicePerformance.jsx'));
 
+function todayDateFilters() {
+  const [dateYear, dateMonth, dateDay] = localDateKey(new Date()).split('-');
+  return {
+    dateYear,
+    dateMonth: String(Number(dateMonth)),
+    dateDay: String(Number(dateDay)),
+  };
+}
+
 const navItems = ['Dashboard', 'Customers', 'Follow-ups', 'Appointments', 'Allocations', 'Imports', 'Reports'];
 const routeByView = {
   Dashboard: '/dashboard',
@@ -1766,7 +1775,7 @@ function App() {
       followUpRequestRef.current[key] += 1;
       followUpControllerRef.current[key]?.abort();
     }
-    setFollowUpDateFilters({});
+    setFollowUpDateFilters(todayDateFilters());
     setAccordionDueCategoryFilter('');
     setAccordionRepairTypeFilter('');
     setServiceListFilters(viewName === 'Follow-up Free Service' ? { graceStatus: 'active' } : {});
@@ -2702,6 +2711,9 @@ function App() {
     }, 300);
     return () => window.clearTimeout(timeout);
   }, [activeView, dueSearch, accordionDueCategoryFilter, accordionRepairTypeFilter, serviceListFilters, loadDueData, dueAppliedFilters]);
+  useEffect(() => {
+    if (activeView in followUpViews) setFollowUpDateFilters(todayDateFilters());
+  }, [activeView]);
   useEffect(() => {
     if (!(activeView in followUpViews)) return undefined;
     const signature = JSON.stringify({ viewName: activeView, search: followUpSearch, serviceListFilters, followUpDateFilters });
