@@ -93,7 +93,46 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
     await t.test('Master selectors reset pagination, debounce and ignore stale responses', async () => {
       await page.goto(`${origin}/master-call-list`);
       const filters = page.locator('[aria-label="Master Call List filters"]');
-      await filters.getByLabel('View', { exact: true }).waitFor();
+      await filters.getByLabel('Date', { exact: true }).waitFor();
+      const primaryFilters = filters.locator('.master-list-primary-filters');
+      assert.deepEqual(
+        await primaryFilters.locator('label').evaluateAll((labels) => labels.map((label) => label.firstChild.textContent.trim())),
+        ['Search customers', 'Due category', 'Repair type'],
+      );
+      assert.equal(await primaryFilters.getByRole('button', { name: 'Clear filters' }).count(), 1);
+      const dateSelect = filters.locator('.master-list-date-filters').getByLabel('Date', { exact: true });
+      assert.equal(await dateSelect.inputValue(), '');
+      assert.deepEqual(await dateSelect.locator('option').allTextContents(), [
+        'All dates',
+        ...Array.from({ length: 31 }, (_, index) => String(index + 1)),
+      ]);
+      assert.equal(await filters.locator('.master-list-date-filters').getByLabel('Month', { exact: true }).inputValue(), '');
+      assert.equal(await filters.locator('.master-list-date-filters').getByLabel('Year', { exact: true }).inputValue(), '');
+      const primaryControlRects = await Promise.all([
+        primaryFilters.locator('input[type="search"]').boundingBox(),
+        primaryFilters.locator('select').nth(0).boundingBox(),
+        primaryFilters.locator('select').nth(1).boundingBox(),
+        primaryFilters.getByRole('button', { name: 'Clear filters' }).boundingBox(),
+      ]);
+      assert.ok(primaryControlRects.every((rect) => rect && Math.abs(rect.y - primaryControlRects[0].y) < 1));
+      assert.ok(primaryControlRects.every((rect, index) => index === 0 || rect.x > primaryControlRects[index - 1].x));
+      const dateControlRects = await Promise.all([
+        filters.locator('.master-list-date-filters').getByLabel('Date', { exact: true }).boundingBox(),
+        filters.locator('.master-list-date-filters').getByLabel('Month', { exact: true }).boundingBox(),
+        filters.locator('.master-list-date-filters').getByLabel('Year', { exact: true }).boundingBox(),
+      ]);
+      assert.ok(dateControlRects.every((rect) => rect && Math.abs(rect.y - dateControlRects[0].y) < 1));
+      assert.ok(dateControlRects[0].y > primaryControlRects[0].y);
+      assert.ok(dateControlRects.every((rect) => rect.width < 230));
+      await page.setViewportSize({ width: 534, height: 720 });
+      const compactDateRects = await Promise.all([
+        filters.getByLabel('Date', { exact: true }).boundingBox(),
+        filters.getByLabel('Month', { exact: true }).boundingBox(),
+        filters.getByLabel('Year', { exact: true }).boundingBox(),
+      ]);
+      assert.ok(compactDateRects.every((rect) => rect && rect.width < 230));
+      assert.ok(compactDateRects.every((rect) => Math.abs(rect.y - compactDateRects[0].y) < 1));
+      await page.setViewportSize({ width: 1280, height: 720 });
       await page.getByText('15 Nov 2024', { exact: true }).first().waitFor();
       const currentYear = new Date().getFullYear();
       const years = await filters.getByLabel('Year', { exact: true }).locator('option').allTextContents();
@@ -112,8 +151,7 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
       const noProjectionDueCell = rowForName('No Projection').locator('td').nth(1);
       assert.equal((await noProjectionDueCell.textContent()).trim(), '—');
       const dayResponse = page.waitForResponse((response) => response.url().includes('dateDay=15') && response.url().includes('/call-list'));
-      await filters.getByLabel('View', { exact: true }).selectOption('day');
-      await filters.getByLabel('Date', { exact: true }).selectOption('15');
+      await dateSelect.selectOption('15');
       await dayResponse;
       assert.ok(requests.some((entry) => entry.path === '/call-list' && entry.params.dateDay === '15' && entry.params.offset === '0'));
       const firstRequest = page.waitForRequest((request) => request.url().includes('/call-list') && request.url().includes('dateMonth=1'));
@@ -128,12 +166,12 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
       await filters.getByLabel('Year', { exact: true }).selectOption('2020');
       await yearResponse;
       await filters.getByLabel('Month', { exact: true }).selectOption('4');
-      await filters.getByLabel('Date', { exact: true }).selectOption('31');
+      await dateSelect.selectOption('31');
       await filters.getByText('The selected calendar date does not exist.').waitFor();
       await filters.getByRole('button', { name: 'Clear filters' }).click();
-      assert.equal(await filters.getByLabel('View', { exact: true }).inputValue(), 'all');
+      assert.equal(await dateSelect.inputValue(), '');
       assert.equal(await filters.getByLabel('Month', { exact: true }).inputValue(), '');
-      assert.equal(await filters.getByLabel('Date', { exact: true }).count(), 0);
+      assert.equal(await dateSelect.count(), 1);
     });
     for (const [path, source] of [
       ['/follow-ups/service', 'SERVICE'],
@@ -160,6 +198,57 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
         await page.goto(`${origin}${path}`);
         const filters = page.locator('[aria-label="Follow-up filters"]');
         await filters.getByLabel('Date', { exact: true }).waitFor();
+        if (source === 'SERVICE') {
+          const serviceFilterRow = filters.locator('.followup-service-filter-row');
+          assert.equal(await serviceFilterRow.count(), 1);
+          assert.equal(await serviceFilterRow.getByLabel('View', { exact: true }).count(), 0);
+          const controlRects = await Promise.all([
+            serviceFilterRow.getByLabel('Search by customer name, mobile, VIN or registration').boundingBox(),
+            serviceFilterRow.getByLabel('Date', { exact: true }).boundingBox(),
+            serviceFilterRow.getByLabel('Month', { exact: true }).boundingBox(),
+            serviceFilterRow.getByLabel('Year', { exact: true }).boundingBox(),
+            serviceFilterRow.getByRole('button', { name: 'Clear filters' }).boundingBox(),
+          ]);
+          assert.ok(controlRects.every((rect) => rect && Math.abs(rect.y - controlRects[0].y) < 6));
+          assert.ok(controlRects.every((rect, index) => index === 0 || rect.x > controlRects[index - 1].x));
+          assert.deepEqual(await serviceFilterRow.getByLabel('Date', { exact: true }).locator('option').allTextContents(), [
+            'All dates',
+            ...Array.from({ length: 31 }, (_, index) => String(index + 1)),
+          ]);
+        } else if (source === 'FREE_SERVICE' || source === 'WARRANTY') {
+          const primaryRow = filters.locator(source === 'FREE_SERVICE' ? '.followup-free-filter-row' : '.followup-warranty-filter-row');
+          const dateRow = filters.locator(source === 'FREE_SERVICE' ? '.followup-free-date-filter-row' : '.followup-warranty-date-filter-row');
+          assert.equal(await primaryRow.count(), 1);
+          assert.equal(await dateRow.count(), 1);
+          assert.equal(await filters.getByLabel('View', { exact: true }).count(), 0);
+          const primaryControls = source === 'FREE_SERVICE'
+            ? [
+              primaryRow.getByLabel('Search by customer name, mobile, VIN or registration'),
+              primaryRow.locator('label').filter({ hasText: /^Milestone/ }).locator('select'),
+              primaryRow.locator('label').filter({ hasText: /^Service status/ }).locator('select'),
+            ]
+            : [
+              primaryRow.getByLabel('Search by customer name, mobile, VIN or registration'),
+              primaryRow.locator('label').filter({ hasText: /^Contact status/ }).locator('select'),
+            ];
+          const primaryRects = await Promise.all([
+            ...primaryControls.map((control) => control.boundingBox()),
+            primaryRow.getByRole('button', { name: 'Clear filters' }).boundingBox(),
+          ]);
+          assert.ok(primaryRects.every((rect) => rect && Math.abs(rect.y - primaryRects[0].y) < 6));
+          assert.ok(primaryRects.every((rect, index) => index === 0 || rect.x > primaryRects[index - 1].x));
+          const dateRects = await Promise.all([
+            dateRow.getByLabel('Date', { exact: true }).boundingBox(),
+            dateRow.getByLabel('Month', { exact: true }).boundingBox(),
+            dateRow.getByLabel('Year', { exact: true }).boundingBox(),
+          ]);
+          assert.ok(dateRects.every((rect) => rect && Math.abs(rect.y - dateRects[0].y) < 1));
+          assert.ok(dateRects[0].y > primaryRects[0].y);
+          assert.deepEqual(await dateRow.getByLabel('Date', { exact: true }).locator('option').allTextContents(), [
+            'All dates',
+            ...Array.from({ length: 31 }, (_, index) => String(index + 1)),
+          ]);
+        }
         assert.equal(await filters.getByLabel('Year', { exact: true }).inputValue(), today.year);
         assert.equal(await filters.getByLabel('Month', { exact: true }).inputValue(), today.month);
         assert.equal(await filters.getByLabel('Date', { exact: true }).inputValue(), today.day);
@@ -177,7 +266,9 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
         assert.ok(requests.some((entry) => entry.path === '/follow-ups' && entry.params.source === source && entry.params.dateDay === manualDay && entry.params.offset === '50'));
         assert.equal(await filters.getByLabel('Date', { exact: true }).inputValue(), manualDay);
         await filters.getByRole('button', { name: 'Clear filters' }).click();
-        assert.equal(await filters.getByLabel('View', { exact: true }).inputValue(), 'all');
+        assert.equal(await filters.getByLabel('Date', { exact: true }).inputValue(), '');
+        assert.equal(await filters.getByLabel('Month', { exact: true }).inputValue(), '');
+        assert.equal(await filters.getByLabel('Year', { exact: true }).inputValue(), '');
       });
     }
   } finally {

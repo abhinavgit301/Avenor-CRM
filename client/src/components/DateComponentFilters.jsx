@@ -32,8 +32,15 @@ function yearsForFilters(filters) {
   return years;
 }
 
-export default function DateComponentFilters({ filters = {}, onChange }) {
+export default function DateComponentFilters({
+  filters = {},
+  onChange,
+  viewLabel = 'View',
+  dayLabel = 'Date',
+  showViewSelector = true,
+}) {
   const view = selectedView(filters);
+  const showDaySelector = !showViewSelector || view === 'day';
   const now = new Date();
   const year = Number(filters.dateYear) || now.getFullYear();
   const month = Number(filters.dateMonth) || now.getMonth() + 1;
@@ -59,19 +66,21 @@ export default function DateComponentFilters({ filters = {}, onChange }) {
 
   return (
     <>
-      <label className="date-component-filter">
-        <span>View</span>
-        <select aria-label="View" value={view} onChange={(event) => changeView(event.target.value)}>
-          <option value="all">All dates</option>
-          <option value="day">Single day</option>
-          <option value="month">Whole month</option>
-          <option value="year">Whole year</option>
-        </select>
-      </label>
-      {view === 'day' && (
+      {showViewSelector && (
         <label className="date-component-filter">
-          <span>Date</span>
-          <select aria-label="Date" value={filters.dateDay || ''} onChange={(event) => onChange('dateDay', event.target.value)}>
+          <span>{viewLabel}</span>
+          <select aria-label={viewLabel} value={view} onChange={(event) => changeView(event.target.value)}>
+            <option value="all">All dates</option>
+            <option value="day">Single day</option>
+            <option value="month">Whole month</option>
+            <option value="year">Whole year</option>
+          </select>
+        </label>
+      )}
+      {showDaySelector && (
+        <label className="date-component-filter">
+          <span>{dayLabel}</span>
+          <select aria-label={dayLabel} value={filters.dateDay || ''} onChange={(event) => onChange('dateDay', event.target.value)}>
             <option value="">All dates</option>
             {Array.from({ length: 31 }, (_, index) => (
               <option key={index + 1} value={index + 1}>{index + 1}</option>
@@ -97,7 +106,7 @@ export default function DateComponentFilters({ filters = {}, onChange }) {
           ))}
         </select>
       </label>
-      {view === 'day' && isImpossibleDate(filters) && (
+      {showDaySelector && isImpossibleDate(filters) && (
         <span role="status">The selected calendar date does not exist.</span>
       )}
     </>

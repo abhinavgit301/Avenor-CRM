@@ -97,69 +97,77 @@ export default function MasterCallListPanel(props) {
               </div>
               {['CCM', 'CRE', 'ADMIN', 'GM'].includes(currentRole) && (
                 <div className="master-list-filters" aria-label="Master Call List filters">
-                  <label className="master-list-search">
-                    Search customers
-                    <span className="master-list-search-control">
-                      <input
-                        type="search"
-                        value={masterListSearch}
-                        placeholder="Name, mobile, VIN, registration or RO"
-                        aria-label="Search by customer name, mobile, VIN, registration number, or repair order"
-                        onChange={(event) => setMasterListSearch(event.target.value)}
-                      />
-                      {masterListSearch && (
-                        <button type="button" className="master-list-clear-search" aria-label="Clear search" onClick={() => setMasterListSearch('')}>
-                          <X size={15} aria-hidden="true" />
-                        </button>
-                      )}
-                    </span>
-                  </label>
-                  {['CCM', 'ADMIN', 'GM'].includes(currentRole) && (
+                  <div className={`master-list-filter-row master-list-primary-filters${['CCM', 'ADMIN', 'GM'].includes(currentRole) ? ' has-cre-filter' : ''}`}>
+                    <label className="master-list-search">
+                      Search customers
+                      <span className="master-list-search-control">
+                        <input
+                          type="search"
+                          value={masterListSearch}
+                          placeholder="Name, mobile, VIN, registration or RO"
+                          aria-label="Search by customer name, mobile, VIN, registration number, or repair order"
+                          onChange={(event) => setMasterListSearch(event.target.value)}
+                        />
+                        {masterListSearch && (
+                          <button type="button" className="master-list-clear-search" aria-label="Clear search" onClick={() => setMasterListSearch('')}>
+                            <X size={15} aria-hidden="true" />
+                          </button>
+                        )}
+                      </span>
+                    </label>
+                    {['CCM', 'ADMIN', 'GM'].includes(currentRole) && (
+                      <label>
+                        CRE
+                        <select value={masterListCreFilter} onChange={(event) => setMasterListCreFilter(event.target.value)}>
+                          <option value="">All CREs</option>
+                          <option value="unassigned">Unassigned customers</option>
+                          {masterListCres
+                            .filter((cre) => currentRole === 'CCM' || !masterListTeam || cre.ccmId === masterListTeam)
+                            .map((cre) => <option key={cre.id} value={cre.id}>{cre.name || cre.username}</option>)}
+                        </select>
+                      </label>
+                    )}
                     <label>
-                      CRE
-                      <select value={masterListCreFilter} onChange={(event) => setMasterListCreFilter(event.target.value)}>
-                        <option value="">All CREs</option>
-                        <option value="unassigned">Unassigned customers</option>
-                        {masterListCres
-                          .filter((cre) => currentRole === 'CCM' || !masterListTeam || cre.ccmId === masterListTeam)
-                          .map((cre) => <option key={cre.id} value={cre.id}>{cre.name || cre.username}</option>)}
+                      Due category
+                      <select value={masterListDueFilter} onChange={(event) => setMasterListDueFilter(event.target.value)}>
+                        <option value="">All customers</option>
+                        <option value="6m">6 Months Due</option>
+                        <option value="1y">1 Year Due</option>
+                        <option value="allDue">All Due Customers</option>
+                        <option value="pastDue">Past due</option>
                       </select>
                     </label>
-                  )}
-                  <label>
-                    Due category
-                    <select value={masterListDueFilter} onChange={(event) => setMasterListDueFilter(event.target.value)}>
-                      <option value="">All customers</option>
-                      <option value="6m">6 Months Due</option>
-                      <option value="1y">1 Year Due</option>
-                      <option value="allDue">All Due Customers</option>
-                      <option value="pastDue">Past due</option>
-                    </select>
-                  </label>
-                  <label>
-                    Repair type
-                    <select value={masterListRepairFilter} onChange={(event) => setMasterListRepairFilter(event.target.value)}>
-                      <option value="">All repair types</option>
-                      {MASTER_REPAIR_TYPE_ORDER.map((type) => (
-                        <option key={type} value={type}>
-                          {type === 'Free' ? 'Free Service' : type === 'Paid' ? 'Paid Service' : type}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <DateComponentFilters filters={masterDateFilters} onChange={changeMasterDateFilter} />
-                  <button
-                    type="button"
-                    className="outline-btn master-list-clear-filters"
-                    disabled={!masterListSearch && !masterListCreFilter && !masterListDueFilter && !masterListRepairFilter && !Object.values(masterDateFilters).some(Boolean)}
-                    onClick={() => {
-                      setMasterListSearch('');
-                      setMasterListCreFilter('');
-                      setMasterListDueFilter('');
-                      setMasterListRepairFilter('');
-                      changeMasterDateFilter(null, '');
-                    }}
-                  >Clear filters</button>
+                    <label>
+                      Repair type
+                      <select value={masterListRepairFilter} onChange={(event) => setMasterListRepairFilter(event.target.value)}>
+                        <option value="">All repair types</option>
+                        {MASTER_REPAIR_TYPE_ORDER.map((type) => (
+                          <option key={type} value={type}>
+                            {type === 'Free' ? 'Free Service' : type === 'Paid' ? 'Paid Service' : type}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      className="outline-btn master-list-clear-filters"
+                      disabled={!masterListSearch && !masterListCreFilter && !masterListDueFilter && !masterListRepairFilter && !Object.values(masterDateFilters).some(Boolean)}
+                      onClick={() => {
+                        setMasterListSearch('');
+                        setMasterListCreFilter('');
+                        setMasterListDueFilter('');
+                        setMasterListRepairFilter('');
+                        changeMasterDateFilter(null, '');
+                      }}
+                    >Clear filters</button>
+                  </div>
+                  <div className="master-list-filter-row master-list-date-filters">
+                    <DateComponentFilters
+                      filters={masterDateFilters}
+                      onChange={changeMasterDateFilter}
+                      showViewSelector={false}
+                    />
+                  </div>
                 </div>
               )}
               {renderMasterCallTable(masterRecords, masterListLoading, {

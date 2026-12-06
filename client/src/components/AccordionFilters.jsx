@@ -25,28 +25,37 @@ function AccordionFiltersBase({
   const isFree = kind === 'free' || kind === 'followup-free';
   const isWarranty = kind === 'warranty' || kind === 'followup-warranty';
   const isFollowUp = kind?.startsWith('followup-');
+  const isFollowUpService = ariaLabel === 'Follow-up filters' && !kind && Boolean(dateFilters);
+  const isFollowUpFree = ariaLabel === 'Follow-up filters' && kind === 'followup-free' && Boolean(dateFilters);
+  const isFollowUpWarranty = ariaLabel === 'Follow-up filters' && kind === 'followup-warranty' && Boolean(dateFilters);
+  const hasSeparateFollowUpDateRow = isFollowUpFree || isFollowUpWarranty;
+  const hasInlineFollowUpSearch = isFollowUpService || hasSeparateFollowUpDateRow;
   const searchPlaceholder = isDue ? 'Name, mobile, VIN, registration or RO' : 'Name, mobile, VIN or registration';
   const atDefaults = Object.keys({ ...filters, ...defaultFilters }).every((key) => (filters[key] || '') === (defaultFilters[key] || ''));
+  const searchField = (
+    <label className="master-list-search accordion-search-row">
+      Search customers
+      <span className="master-list-search-control">
+        <input
+          type="search"
+          value={search}
+          placeholder={searchPlaceholder}
+          aria-label={`Search by customer ${searchPlaceholder.toLowerCase()}`}
+          onChange={(event) => onSearchChange(event.target.value)}
+        />
+        {search && (
+          <button type="button" className="master-list-clear-search" aria-label="Clear search" onClick={() => onSearchChange('')}>
+            <X size={15} aria-hidden="true" />
+          </button>
+        )}
+      </span>
+    </label>
+  );
   return (
     <div className="accordion-list-filters" aria-label={ariaLabel}>
-      <label className="master-list-search accordion-search-row">
-        Search customers
-        <span className="master-list-search-control">
-          <input
-            type="search"
-            value={search}
-            placeholder={searchPlaceholder}
-            aria-label={`Search by customer ${searchPlaceholder.toLowerCase()}`}
-            onChange={(event) => onSearchChange(event.target.value)}
-          />
-          {search && (
-            <button type="button" className="master-list-clear-search" aria-label="Clear search" onClick={() => onSearchChange('')}>
-              <X size={15} aria-hidden="true" />
-            </button>
-          )}
-        </span>
-      </label>
-      <div className="master-list-filters accordion-filter-row">
+      {!hasInlineFollowUpSearch && searchField}
+      <div className={`master-list-filters accordion-filter-row${isFollowUpService ? ' followup-service-filter-row' : ''}${isFollowUpFree ? ' followup-free-filter-row' : ''}${isFollowUpWarranty ? ' followup-warranty-filter-row' : ''}`}>
+        {hasInlineFollowUpSearch && searchField}
         {isDue && <>
           <label>
             Due category
@@ -113,7 +122,13 @@ function AccordionFiltersBase({
             <option value="notScheduled">Not scheduled</option>
           </select>
         </label>}
-        {dateFilters && <DateComponentFilters filters={dateFilters} onChange={onDateFilterChange} />}
+        {dateFilters && !hasSeparateFollowUpDateRow && (
+          <DateComponentFilters
+            filters={dateFilters}
+            onChange={onDateFilterChange}
+            showViewSelector={!isFollowUpService}
+          />
+        )}
         <button
           type="button"
           className="outline-btn master-list-clear-filters"
@@ -128,6 +143,15 @@ function AccordionFiltersBase({
           }}
         >Clear filters</button>
       </div>
+      {hasSeparateFollowUpDateRow && (
+        <div className={`master-list-filters followup-date-filter-row${isFollowUpFree ? ' followup-free-date-filter-row' : ''}${isFollowUpWarranty ? ' followup-warranty-date-filter-row' : ''}`}>
+          <DateComponentFilters
+            filters={dateFilters}
+            onChange={onDateFilterChange}
+            showViewSelector={false}
+          />
+        </div>
+      )}
     </div>
   );
 }
