@@ -49,18 +49,14 @@ export async function updateCreCustomerProfile(req, res) {
   };
   const customer = await prisma.customer.findFirst({
     where: customerWhere,
-    select: { id: true, mobileNumber: true },
+    select: { id: true, mobileNumber: true, updatedAt: true },
   });
   if (!customer) return res.status(404).json({ message: 'Customer not found or not assigned to your team.' });
-  const existingMobileNumber = String(customer.mobileNumber || '').trim();
-  if (existingMobileNumber && !['-', '—'].includes(existingMobileNumber)) {
-    return res.status(409).json({ message: 'This profile already has a phone number and can no longer be edited.' });
-  }
-
   const updated = await prisma.customer.updateMany({
     where: {
       ...customerWhere,
       mobileNumber: customer.mobileNumber,
+      updatedAt: customer.updatedAt,
     },
     data: {
       fullName,

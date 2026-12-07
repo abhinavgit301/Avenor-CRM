@@ -39,6 +39,7 @@ const profile = {
   city: 'Visakhapatnam',
   pin: '530046',
 };
+const updatedAt = new Date('2026-12-01T10:00:00.000Z');
 
 test('CRE can save contact details only for a customer with a vehicle assigned in their CCM', async () => {
   let updateArgs;
@@ -57,7 +58,7 @@ test('CRE can save contact details only for a customer with a vehicle assigned i
           },
         },
       });
-      return { id: 'customer-1', mobileNumber: null };
+      return { id: 'customer-1', mobileNumber: null, updatedAt };
     },
     updateMany: async (args) => {
       updateArgs = args;
@@ -86,6 +87,7 @@ test('CRE can save contact details only for a customer with a vehicle assigned i
         },
       },
       mobileNumber: null,
+      updatedAt,
     });
     assert.deepEqual(updateArgs.data, profile);
   });
@@ -139,11 +141,12 @@ test('profile update requires a phone number and validates email and field lengt
   assert.equal(databaseCalled, false);
 });
 
-test('profile update is unavailable once a phone number is already on file', async () => {
-  let writeCalled = false;
+test('CRE can edit a profile when a phone number is already on file', async () => {
+  let writeArgs;
   await withCustomerMocks({
-    findFirst: async () => ({ id: 'customer-1', mobileNumber: '5550100' }),
-    updateMany: async () => { writeCalled = true; return { count: 1 }; },
+    findFirst: async () => ({ id: 'customer-1', mobileNumber: '5550100', updatedAt }),
+    updateMany: async (args) => { writeArgs = args; return { count: 1 }; },
+    findUnique: async () => ({ id: 'customer-1', ...profile }),
   }, async () => {
     const res = createResponse();
     await updateCreCustomerProfile({
@@ -151,14 +154,17 @@ test('profile update is unavailable once a phone number is already on file', asy
       params: { id: 'customer-1' },
       body: profile,
     }, res);
-    assert.equal(res.statusCode, 409);
-    assert.equal(writeCalled, false);
+    assert.equal(res.statusCode, 200);
+    assert.equal(writeArgs.where.mobileNumber, '5550100');
+    assert.equal(writeArgs.where.updatedAt, updatedAt);
+    assert.deepEqual(writeArgs.data, profile);
+    assert.deepEqual(res.body.customer, { id: 'customer-1', ...profile });
   });
 });
 
 test('simultaneous profile saves cannot overwrite a phone number entered by another CRE', async () => {
   await withCustomerMocks({
-    findFirst: async () => ({ id: 'customer-1', mobileNumber: null }),
+    findFirst: async () => ({ id: 'customer-1', mobileNumber: null, updatedAt }),
     updateMany: async () => ({ count: 0 }),
   }, async () => {
     const res = createResponse();
@@ -175,7 +181,7 @@ test('simultaneous profile saves cannot overwrite a phone number entered by anot
 test('profile update remains scoped to the CRE at the write boundary after reassignment', async () => {
   let updateWhere;
   await withCustomerMocks({
-    findFirst: async () => ({ id: 'customer-1', mobileNumber: null }),
+    findFirst: async () => ({ id: 'customer-1', mobileNumber: null, updatedAt }),
     updateMany: async ({ where }) => {
       updateWhere = where;
       return { count: 0 };

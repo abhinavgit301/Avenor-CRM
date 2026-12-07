@@ -200,15 +200,17 @@ async function validateAlreadyServicedContext(transaction, { customerId, vehicle
   if (!currentVehicle || currentVehicle.ccmId !== ccmId || currentVehicle.physicalVehicleId !== vehicle.physicalVehicleId) {
     return { error: 'Vehicle ownership or assignment changed. Reload the list and try again.' };
   }
-  const role = normalizeRole(user.role);
-  const scope = callOrigin === 'MASTER' || role === 'CCM'
-    ? getVisibilityWhere(user)
-    : creDueWhere(user.id, user.ccmId);
-  const record = await transaction.masterCallList.findFirst({
-    where: { AND: [scope, { id: originRecordId, vehicleId: vehicle.id, ccmId }] },
-    select: { id: true },
-  });
-  if (!record) return { error: 'The originating list entry is no longer available. Reload the list and try again.' };
+  if (callOrigin !== 'PROFILE') {
+    const role = normalizeRole(user.role);
+    const scope = callOrigin === 'MASTER' || role === 'CCM'
+      ? getVisibilityWhere(user)
+      : creDueWhere(user.id, user.ccmId);
+    const record = await transaction.masterCallList.findFirst({
+      where: { AND: [scope, { id: originRecordId, vehicleId: vehicle.id, ccmId }] },
+      select: { id: true },
+    });
+    if (!record) return { error: 'The originating list entry is no longer available. Reload the list and try again.' };
+  }
 
   const now = new Date();
   const visits = await loadVisibleVehicleHistory(currentVehicle, user, transaction);

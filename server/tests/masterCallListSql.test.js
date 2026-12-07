@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { prisma } from '../src/config/prisma.js';
-import { getCallList, getVisibilityWhere } from '../src/controllers/recordsController.js';
+import { getCallList, getVisibilityWhere, loadCallListPageTwoPhase } from '../src/controllers/recordsController.js';
 import { invalidateCallListCache } from '../src/utils/callListCache.js';
 import { buildMasterCallListPageSql, isMasterCallListSqlEnabled, resetPostgresTimeZoneCache, runMasterCallListPagePrisma } from '../src/utils/masterCallListSql.js';
 import { canonicalWorkshopTimezone } from '../src/utils/workshopTime.js';
@@ -12,6 +12,24 @@ import { canonicalWorkshopTimezone } from '../src/utils/workshopTime.js';
 
 const FLAG = 'MASTER_CALL_LIST_SQL_ENABLED';
 let sequence = 0;
+
+test('CRE navigation rejects oversized and incomplete SQL snapshots', async () => {
+  const user = { id: 'cre', role: 'CRE', ccmId: 'team' };
+  const pagination = { limit: 100001, offset: 0 };
+  const db = { masterCallList: { findMany: async () => [] } };
+  const common = { user, pagination, db, navigationOnly: true };
+  const oversized = await loadCallListPageTwoPhase({
+    ...common, runPage: async () => ({ total: 100001, ids: [], queueIds: [] }),
+  });
+  assert.equal(oversized.hasMore, true);
+  assert.deepEqual(oversized.records, []);
+  await assert.rejects(loadCallListPageTwoPhase({
+    ...common, runPage: async () => ({ total: 1, ids: ['missing'], queueIds: [] }),
+  }), { code: 'MASTER_CALL_LIST_PAGE_INCOMPLETE' });
+  await assert.rejects(loadCallListPageTwoPhase({
+    ...common, runPage: async () => ({ total: 1, ids: ['allocation:x'], queueIds: ['allocation:x'] }),
+  }), /Unexpected allocation queue/);
+});
 
 function row(id, vin, overrides = {}) {
   return {

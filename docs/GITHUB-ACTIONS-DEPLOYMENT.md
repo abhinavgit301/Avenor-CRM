@@ -222,6 +222,8 @@ The `20261207010000_already_serviced_outcome` migration adds `ALREADY_SERVICED` 
 
 For regular service, this outcome uses the existing vehicle/cohort status fields even when `SERVICE_CONTACT_STATUS_ENABLED` is off; other outcomes retain their existing flag-dependent behavior. Free Service records it as an answered milestone call, without completing the workshop milestone. A later regular cohort or Free Service milestone follows the existing eligibility rules.
 
+From a customer profile, Already Serviced records a regular-service call for the selected vehicle, not a Free Service milestone call. Use the Free Service list to record the outcome against a specific milestone.
+
 After saving this outcome, the originating list uses a fresh read rather than the process-local cache. Other clients on other application processes can still see cached results until their cache expires or is invalidated.
 
 The database enum addition is not reversed by application rollback. Once calls with the new outcome exist, older Prisma clients may not be able to read those rows; verify rollback compatibility before release rather than assuming the previous application can read them. Follow the existing backup, isolated rehearsal and approval process. Preparing the repository does not run the migration or change production configuration.

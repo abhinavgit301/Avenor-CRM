@@ -8,7 +8,7 @@ import react from '@vitejs/plugin-react';
 
 const browserPath = process.env.DATE_FILTER_BROWSER_EXECUTABLE;
 
-test('Already Serviced is scoped to list calls and sends original context', { skip: !browserPath, timeout: 60000 }, async () => {
+test('Already Serviced uses list context and CREs can repeatedly edit profiles', { skip: !browserPath, timeout: 60000 }, async () => {
   const require = createRequire(new URL('../../server/package.json', import.meta.url));
   const { chromium } = require('playwright-core');
   const vite = await createServer({
@@ -22,12 +22,13 @@ test('Already Serviced is scoped to list calls and sends original context', { sk
   const page = await browser.newPage({ serviceWorkers: 'block' });
   page.setDefaultTimeout(5000);
   const payloads = [];
+  const profileUpdates = [];
   const savedOrigins = new Set();
   let failRefresh = false;
   let failSave = false;
   let omitCohort = false;
   let freeLaterCall = false;
-  const customer = { id: 'customer', fullName: 'Test Customer', mobileNumber: '123', vehicles: [
+  const customer = { id: 'customer', fullName: 'Test Customer', mobileNumber: '9876543210', vehicles: [
     { id: 'vehicle', vin: 'VIN' }, { id: 'other', vin: 'OTHER' },
   ] };
   const record = { id: 'master', customerId: 'customer', vehicleId: 'vehicle', name: 'Test Customer', vin: 'VIN', assigneeId: 'cre', ccmId: 'team' };
@@ -35,13 +36,18 @@ test('Already Serviced is scoped to list calls and sends original context', { sk
     const url = new URL(route.request().url());
     if (!url.pathname.startsWith('/api/v1/')) return url.origin === origin ? route.continue() : route.abort();
     const headers = { 'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true', 'content-type': 'application/json' };
-    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { ...headers, 'access-control-allow-methods': 'GET,POST', 'access-control-allow-headers': 'content-type' } });
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { ...headers, 'access-control-allow-methods': 'GET,POST,PATCH', 'access-control-allow-headers': 'content-type' } });
     const path = url.pathname.replace('/api/v1', '');
     let body;
     let status = 200;
     if (path === '/auth/me') body = { user: { id: 'cre', role: 'CRE', ccmId: 'team', freeServiceEnabled: true, warrantyEnabled: true } };
     else if (path === '/dashboard/summary') body = {};
     else if (path === '/customers/customer') body = { customer };
+    else if (path === '/customers/customer/profile' && route.request().method() === 'PATCH') {
+      profileUpdates.push(route.request().postDataJSON());
+      Object.assign(customer, profileUpdates.at(-1));
+      body = { customer };
+    }
     else if (path === '/call-logs' && route.request().method() === 'POST') {
       payloads.push(route.request().postDataJSON());
       if (failSave) {
@@ -84,6 +90,9 @@ test('Already Serviced is scoped to list calls and sends original context', { sk
       }
       await page.getByRole('button', { name: 'Call Test Customer' }).click();
       const dialog = page.getByRole('dialog', { name: 'Log a call' });
+      await dialog.getByLabel('Call outcome').waitFor();
+      assert.deepEqual(await dialog.getByLabel('Call outcome').locator('option').evaluateAll((options) => options.map((option) => option.value)),
+        ['CONTACTED', 'ALREADY_SERVICED', 'NOT_INTERESTED', 'WRONG_NUMBER', 'NO_RESPONSE', 'OTHER']);
       await dialog.getByLabel('Vehicle').selectOption('other');
       await dialog.getByLabel('Arrange follow-up').check();
       await dialog.getByLabel('Call outcome').selectOption('ALREADY_SERVICED');
@@ -126,7 +135,7 @@ test('Already Serviced is scoped to list calls and sends original context', { sk
     await dialog.getByLabel('Feedback').fill('No cohort');
     const count = payloads.length;
     await dialog.getByRole('button', { name: 'Save call' }).click();
-    await dialog.getByText(/Reload the list and try again/).waitFor();
+    await dialog.getByText(/Already Serviced requires a vehicle and, for list calls, the original list record/).waitFor();
     assert.equal(payloads.length, count);
 
     await page.goto(`${origin}/master-call-list`);
@@ -142,7 +151,6 @@ test('Already Serviced is scoped to list calls and sends original context', { sk
     await page.getByRole('button', { name: 'Call Test Customer' }).click();
     dialog = page.getByRole('dialog', { name: 'Log a call' });
     assert.equal(await dialog.getByLabel('Call outcome').locator('option[value="ALREADY_SERVICED"]').count(), 0);
-
     freeLaterCall = true;
     await page.goto(`${origin}/customers/free-service`);
     const freeRow = page.getByRole('row').filter({ hasText: 'Test Customer' });
@@ -156,7 +164,45 @@ test('Already Serviced is scoped to list calls and sends original context', { sk
     await page.goto(`${origin}/customers/customer`);
     await page.getByRole('button', { name: 'Call customer', exact: true }).click();
     dialog = page.getByRole('dialog', { name: 'Log a call' });
-    assert.equal(await dialog.getByLabel('Call outcome').locator('option[value="ALREADY_SERVICED"]').count(), 0);
+    await dialog.getByLabel('Call outcome').waitFor();
+    assert.deepEqual(await dialog.getByLabel('Call outcome').locator('option').evaluateAll((options) => options.map((option) => option.value)),
+      ['CONTACTED', 'ALREADY_SERVICED', 'NOT_INTERESTED', 'WRONG_NUMBER', 'NO_RESPONSE', 'OTHER']);
+    await dialog.getByLabel('Arrange follow-up').check();
+    await dialog.getByLabel('Call outcome').selectOption('ALREADY_SERVICED');
+    assert.equal(await dialog.getByLabel('No further action').isChecked(), true);
+    assert.equal(await dialog.getByLabel('Arrange appointment').isDisabled(), true);
+    assert.equal(await dialog.getByLabel('Vehicle').isDisabled(), false);
+    await dialog.getByLabel('Vehicle').selectOption('');
+    await dialog.getByLabel('Feedback').fill('Profile service');
+    const beforeMissingVehicle = payloads.length;
+    await dialog.getByRole('button', { name: 'Save call' }).click();
+    assert.equal(await dialog.getByLabel('Vehicle').evaluate((select) => select.validity.valueMissing), true);
+    assert.equal(payloads.length, beforeMissingVehicle);
+    await dialog.getByLabel('Vehicle').selectOption('other');
+    await dialog.getByText(/regular service call for the selected vehicle/).waitFor();
+    const savedProfileCall = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/v1/call-logs' && response.request().method() === 'POST');
+    await dialog.getByRole('button', { name: 'Save call' }).click();
+    await savedProfileCall;
+    await dialog.waitFor({ state: 'hidden' });
+    assert.deepEqual(payloads.at(-1), {
+      customerId: 'customer', vehicleId: 'other', outcome: 'ALREADY_SERVICED',
+      callSource: 'SERVICE', notes: 'Profile service', callOrigin: 'PROFILE',
+    });
+    const edit = page.getByRole('button', { name: 'Edit customer profile' });
+    await edit.click();
+    let editor = page.getByRole('dialog', { name: 'Edit customer profile' });
+    assert.equal(await editor.getByLabel('Phone number').inputValue(), '9876543210');
+    await editor.getByLabel('Name', { exact: true }).fill('Updated Customer');
+    await editor.getByRole('button', { name: 'Save profile' }).click();
+    await page.getByRole('heading', { name: 'Updated Customer', exact: true, level: 3 }).waitFor();
+    assert.equal(profileUpdates.at(-1).mobileNumber, '9876543210');
+    await edit.click();
+    editor = page.getByRole('dialog', { name: 'Edit customer profile' });
+    await editor.getByLabel('Phone number').fill('9123456789');
+    await editor.getByRole('button', { name: 'Save profile' }).click();
+    await page.getByRole('link', { name: '9123456789' }).waitFor();
+    assert.equal(profileUpdates.length, 2);
   } finally {
     await browser.close();
     await vite.close();

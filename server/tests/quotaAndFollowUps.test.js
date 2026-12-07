@@ -154,6 +154,14 @@ test('Already Serviced requires an originating list, vehicle, and matching cohor
   assert.match(validateCallLogPayload({ ...base, callOrigin: 'MASTER', followUpAt: '2026-11-05T10:00:00Z' }).error, /follow-up/);
   assert.match(validateCallLogPayload({ ...base, callOrigin: 'MASTER', nextAction: 'appointment' }).error, /appointment/);
   assert.match(validateCallLogPayload({ ...base, callOrigin: 'FREE_SERVICE', callSource: 'FREE_SERVICE' }).error, /milestone/);
+  const profile = { customerId: 'c1', outcome: 'ALREADY_SERVICED', vehicleId: 'v1', callOrigin: 'PROFILE' };
+  assert.equal(validateCallLogPayload(profile).value.callOrigin, 'PROFILE');
+  assert.match(validateCallLogPayload({ ...profile, vehicleId: '' }).error, /vehicle/);
+  assert.match(validateCallLogPayload({ ...profile, callSource: 'WARRANTY' }).error, /originating list/);
+  assert.match(validateCallLogPayload({ ...profile, originRecordId: 'r1' }).error, /Profile calls/);
+  assert.match(validateCallLogPayload({ ...profile, milestoneId: 'm1' }).error, /Profile calls/);
+  assert.match(validateCallLogPayload({ ...profile, expectedCohortKey: '6m:2026-11' }).error, /Profile calls/);
+  assert.match(validateCallLogPayload({ ...profile, nextAction: 'appointment' }).error, /appointment/);
   for (const context of [
     { callOrigin: 'MASTER' },
     { callOrigin: 'SIX_MONTH', expectedCohortKey: '6m:2026-11' },

@@ -56,10 +56,14 @@ export function validateCallLogPayload(payload = {}) {
   }
 
   if (outcome === 'ALREADY_SERVICED') {
-    if (!vehicleId || !originRecordId) return { error: 'A vehicle and originating list entry are required for Already Serviced.' };
-    if (!['MASTER', 'SIX_MONTH', 'ONE_YEAR', 'FREE_SERVICE'].includes(callOrigin)
+    if (!vehicleId) return { error: 'A vehicle is required for Already Serviced.' };
+    if (callOrigin !== 'PROFILE' && !originRecordId) return { error: 'An originating list entry is required for Already Serviced.' };
+    if (!['MASTER', 'SIX_MONTH', 'ONE_YEAR', 'FREE_SERVICE', 'PROFILE'].includes(callOrigin)
       || (callOrigin === 'FREE_SERVICE' ? callSource !== 'FREE_SERVICE' : callSource !== 'SERVICE')) {
       return { error: 'The originating list is invalid for Already Serviced.' };
+    }
+    if (callOrigin === 'PROFILE' && (originRecordId || milestoneId || expectedCohortKey)) {
+      return { error: 'Profile calls cannot specify list or milestone context.' };
     }
     if (['SIX_MONTH', 'ONE_YEAR'].includes(callOrigin)
       && !new RegExp(`^${callOrigin === 'SIX_MONTH' ? '6m' : '1y'}:\\d{4}-(0[1-9]|1[0-2])$`).test(expectedCohortKey || '')) {

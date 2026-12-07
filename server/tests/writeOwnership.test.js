@@ -175,14 +175,16 @@ test('Already Serviced records the originating list and changes only its call st
   const now = new Date();
   const today = workshopToday(now);
   const user = { id: 'cre-a', name: 'CRE A', role: 'CRE', ccmId: 'ccm-a', freeServiceEnabled: true };
-  for (const [origin, months] of [['MASTER', 6], ['SIX_MONTH', 6], ['ONE_YEAR', 12], ['FREE_SERVICE', null]]) {
+  for (const [origin, months] of [['MASTER', 6], ['SIX_MONTH', 6], ['ONE_YEAR', 12], ['FREE_SERVICE', null], ['PROFILE', 6]]) {
     const isFree = origin === 'FREE_SERVICE';
     const visits = isFree ? [] : [{
       visitDate: new Date(now.getFullYear(), now.getMonth() - months, 1),
       importedDetails: { workType: 'Paid Service' },
     }];
     const vehicle = {
-      ...makeVehicle('vehicle-a', 'ccm-a', [], [{ ownerUserId: user.id, ccmId: 'ccm-a' }]),
+      ...makeVehicle('vehicle-a', 'ccm-a',
+        origin === 'PROFILE' ? [{ creId: user.id, ccmId: 'ccm-a', status: 'assigned' }] : [],
+        origin === 'PROFILE' ? [] : [{ ownerUserId: user.id, ccmId: 'ccm-a' }]),
       physicalVehicleId: 'physical-a',
       saleDate: isFree ? new Date(today.getFullYear(), today.getMonth() - 2, today.getDate()) : null,
     };
@@ -194,7 +196,10 @@ test('Already Serviced records the originating list and changes only its call st
       $queryRaw: async () => [],
       $queryRawUnsafe: async () => [],
       customer: { findUnique: async () => customer },
-      masterCallList: { findFirst: async () => ({ id: 'record-a' }) },
+      masterCallList: { findFirst: async () => {
+        assert.notEqual(origin, 'PROFILE');
+        return { id: 'record-a' };
+      } },
       workshopVisit: { findMany: async () => visits },
       freeServiceMilestone: { findUnique: async () => milestone },
       vehicle: {
@@ -214,7 +219,7 @@ test('Already Serviced records the originating list and changes only its call st
       outcome: 'ALREADY_SERVICED',
       callSource: isFree ? 'FREE_SERVICE' : 'SERVICE',
       callOrigin: origin,
-      originRecordId: 'record-a',
+      ...(origin === 'PROFILE' ? {} : { originRecordId: 'record-a' }),
       ...(isFree ? { milestoneId: milestone.id } : {}),
       ...(origin === 'SIX_MONTH' || origin === 'ONE_YEAR'
         ? { expectedCohortKey: serviceCohortKey(origin === 'SIX_MONTH' ? '6m' : '1y', now) } : {}),
@@ -233,6 +238,7 @@ test('Already Serviced records the originating list and changes only its call st
       assert.equal(writes.audits[0].entityId, 'call-a');
       const details = JSON.parse(writes.audits[0].details);
       assert.equal(details.callOrigin, origin);
+      assert.equal(details.originRecordId, origin === 'PROFILE' ? null : 'record-a');
       assert.equal(details.vehicleId, vehicle.id);
       assert.equal(details.milestoneId, isFree ? milestone.id : null);
       assert.equal(writes.statuses.length, isFree ? 0 : 1);
@@ -240,6 +246,31 @@ test('Already Serviced records the originating list and changes only its call st
       assert.deepEqual(res.locals.cacheInvalidation, { ccmIds: ['ccm-a'], kinds: isFree ? ['workflow'] : undefined });
     });
   }
+});
+
+test('Already Serviced from a profile rejects an assignment lost before the transaction', async () => {
+  const user = { id: 'cre-a', role: 'CRE', ccmId: 'ccm-a' };
+  const vehicle = makeVehicle('vehicle-a', 'ccm-a', [{ creId: user.id, ccmId: 'ccm-a', status: 'assigned' }]);
+  const customer = makeCustomer('customer-a', 'ccm-a', [vehicle]);
+  let writes = 0;
+  const transaction = {
+    $queryRaw: async () => [],
+    $queryRawUnsafe: async () => [],
+    vehicle: { findFirst: async () => ({ id: vehicle.id }) },
+    customer: { findUnique: async () => makeCustomer(customer.id, customer.ccmId, [makeVehicle(vehicle.id, vehicle.ccmId)]) },
+    callLog: { create: async () => { writes += 1; } },
+  };
+  await withPrismaMocks({
+    'customer.findUnique': async () => customer,
+    '$transaction': async (callback) => callback(transaction),
+  }, async () => {
+    const res = mockRes();
+    await createCallLog({ user, body: {
+      customerId: customer.id, vehicleId: vehicle.id, outcome: 'ALREADY_SERVICED', callOrigin: 'PROFILE',
+    } }, res);
+    assert.equal(res.statusCode, 409);
+    assert.equal(writes, 0);
+  });
 });
 
 test('Already Serviced rejects a changed cohort or lost list assignment before writing', async () => {

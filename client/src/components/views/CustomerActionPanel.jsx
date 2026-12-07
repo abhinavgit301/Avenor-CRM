@@ -69,9 +69,12 @@ export default function CustomerActionPanel(props) {
             {callForm.callSource !== 'SERVICE' && (
               <p className="performance-note call-modal-context">{callForm.callSource === 'WARRANTY' ? 'Warranty call: it is tracked separately and does not count toward your daily call targets.' : 'Free-service call: the follow-up you arrange will appear under Follow-ups · Free Service.'}</p>
             )}
+            {callForm.callOrigin === 'PROFILE' && callForm.outcome === 'ALREADY_SERVICED' && (
+              <p className="performance-note call-modal-context">This records a regular service call for the selected vehicle. To record a call against a Free Service milestone, use the Free Service list.</p>
+            )}
             <div className="form-grid">
               <label><span>Vehicle <span className="call-modal-optional">({callForm.outcome === 'ALREADY_SERVICED' ? 'Required' : 'Optional'})</span></span>
-                <select value={callForm.vehicleId} required={callForm.outcome === 'ALREADY_SERVICED'} disabled={callForm.outcome === 'ALREADY_SERVICED'} onChange={(event) => setCallForm({ ...callForm, vehicleId: event.target.value })}>
+                <select value={callForm.vehicleId} required={callForm.outcome === 'ALREADY_SERVICED'} disabled={callForm.outcome === 'ALREADY_SERVICED' && callForm.callOrigin !== 'PROFILE'} onChange={(event) => setCallForm({ ...callForm, vehicleId: event.target.value })}>
                   <option value="">No specific vehicle</option>
                   {callForm.originalVehicleId && !(panelCustomer.vehicles || []).some((vehicle) => vehicle.id === callForm.originalVehicleId) && <option value={callForm.originalVehicleId}>{callForm.originalVehicleLabel || 'Original list vehicle'}</option>}
                   {(panelCustomer.vehicles || []).map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{[vehicle.model, vehicle.registrationNumber, vehicle.vin].filter(Boolean).join(' / ')}</option>)}
@@ -80,9 +83,9 @@ export default function CustomerActionPanel(props) {
               <label>Call outcome
                 <select required value={callForm.outcome} onChange={(event) => {
                   const outcome = event.target.value;
-                  setCallForm({ ...callForm, outcome, ...(outcome === 'ALREADY_SERVICED' ? { vehicleId: callForm.originalVehicleId, nextAction: 'none', scheduledAt: '' } : {}) });
+                  setCallForm({ ...callForm, outcome, ...(outcome === 'ALREADY_SERVICED' ? { ...(callForm.callOrigin !== 'PROFILE' ? { vehicleId: callForm.originalVehicleId } : {}), nextAction: 'none', scheduledAt: '' } : {}) });
                 }}>
-                  {[...['CONTACTED', 'NOT_INTERESTED', 'WRONG_NUMBER', 'NO_RESPONSE', 'OTHER'], ...(callForm.callOrigin ? ['ALREADY_SERVICED'] : [])].map((outcome) => <option key={outcome} value={outcome}>{formatOutcome(outcome).replace(/\b\w/g, (letter) => letter.toUpperCase())}</option>)}
+                  {['CONTACTED', ...(callForm.callOrigin ? ['ALREADY_SERVICED'] : []), 'NOT_INTERESTED', 'WRONG_NUMBER', 'NO_RESPONSE', 'OTHER'].map((outcome) => <option key={outcome} value={outcome}>{formatOutcome(outcome).replace(/\b\w/g, (letter) => letter.toUpperCase())}</option>)}
                 </select>
               </label>
               <label className="full-width-field"><span>Feedback <span className="call-modal-optional">(Required)</span></span><textarea required rows="3" maxLength="2000" value={callForm.notes} onChange={(event) => setCallForm({ ...callForm, notes: event.target.value })} placeholder="Summarize the conversation and any important customer feedback." /></label>

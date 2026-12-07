@@ -162,6 +162,24 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         assert.equal((await request(ccm, 'POST', '/customer-navigation/validate', { token })).status, 404);
       });
     }
+    await t.test('CRE can repeatedly update an assigned customer with a phone number', async () => {
+      const original = await prisma.customer.findUniqueOrThrow({ where: { id: 'due6-a' } });
+      const body = {
+        fullName: 'Updated due6-a', mobileNumber: '9876543210', email: '', address: '', city: '', pin: '',
+      };
+      try {
+        const first = await request(cre, 'PATCH', '/customers/due6-a/profile', body);
+        assert.equal(first.status, 200, JSON.stringify(first.body));
+        const second = await request(cre, 'PATCH', '/customers/due6-a/profile', { ...body, mobileNumber: '9123456789' });
+        assert.equal(second.status, 200, JSON.stringify(second.body));
+        assert.equal(second.body.customer.mobileNumber, '9123456789');
+      } finally {
+        await prisma.customer.update({ where: { id: original.id }, data: {
+          fullName: original.fullName, mobileNumber: original.mobileNumber, email: original.email,
+          address: original.address, city: original.city, pin: original.pin,
+        } });
+      }
+    });
     await t.test('position-addressed navigation rejects stale actions and validates history entries', async () => {
       const list = await request(ccm, 'GET', '/call-list?search=due6&limit=50');
       const [first, second] = list.body.records;
@@ -685,6 +703,105 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
     });
     const browserPath = process.env.CUSTOMER_NAVIGATION_BROWSER
       || (process.platform === 'win32' ? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' : '/usr/bin/google-chrome');
+    await t.test('browser starts navigation before the profile finishes and reveals both together', { skip: !existsSync(browserPath) }, async () => {
+      const { chromium } = await import('playwright-core');
+      const localBrowser = await chromium.launch({ executablePath: browserPath, headless: true });
+      let releaseProfile;
+      let releaseNavigation;
+      let navigationStarted;
+      const profileGate = new Promise((resolve) => { releaseProfile = resolve; });
+      const navigationGate = new Promise((resolve) => { releaseNavigation = resolve; });
+      const navigationRequest = new Promise((resolve) => { navigationStarted = resolve; });
+      try {
+        const page = await localBrowser.newPage();
+        const list = await request(ccm, 'GET', '/call-list/due?window=6m&search=due6');
+        const [first, second] = list.body.records;
+        const authorization = `Bearer ${await bearer(ccm)}`;
+        await page.route('**/api/v1/**', (route) => route.continue({
+          headers: { ...route.request().headers(), authorization },
+        }));
+        await page.route(`**/api/v1/customers/${first.customerId}`, async (route) => {
+          await profileGate;
+          await route.continue({ headers: { ...route.request().headers(), authorization } });
+        });
+        await page.route('**/api/v1/customer-navigation', async (route) => {
+          navigationStarted();
+          await navigationGate;
+          await route.continue({ headers: { ...route.request().headers(), authorization } });
+        });
+        await page.goto(`${base.replace('/api/v1', '')}/customers/due-6-month`);
+        await Promise.all([
+          page.waitForResponse((response) => response.url().includes('search=due6') && response.url().includes('/call-list/due')),
+          page.getByRole('searchbox').first().fill('due6'),
+        ]);
+        await page.getByRole('button', { name: first.name, exact: true }).click();
+        let timer;
+        try {
+          await Promise.race([
+            navigationRequest,
+            new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Navigation waited for the profile request.')), 10000); }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+        const profileResponse = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/v1/customers/${first.customerId}`);
+        releaseProfile();
+        await profileResponse;
+        assert.equal(await page.getByRole('heading', { name: first.name, exact: true, level: 3 }).count(), 0);
+        releaseNavigation();
+        const navigation = page.getByRole('navigation', { name: 'Customer list navigation' });
+        await page.getByRole('heading', { name: first.name, exact: true, level: 3 }).waitFor({ timeout: 20000 });
+        const previousButton = navigation.getByRole('button', { name: 'Previous' });
+        const nextButton = navigation.getByRole('button', { name: 'Next' });
+        const header = page.locator('.customer-profile-topbar');
+        const back = header.getByRole('button', { name: 'Back' });
+        const [headerBox, navigationBox, backBox, previousBox, nextBox] = await Promise.all([
+          header.boundingBox(), navigation.boundingBox(), back.boundingBox(), previousButton.boundingBox(), nextButton.boundingBox(),
+        ]);
+        assert.ok(Math.abs((navigationBox.x + navigationBox.width / 2) - (headerBox.x + headerBox.width / 2)) < 1);
+        assert.ok(Math.abs((navigationBox.y + navigationBox.height / 2) - (backBox.y + backBox.height / 2)) < 1);
+        assert.ok(Math.abs(previousBox.width - nextBox.width) < 1);
+        assert.equal(await previousButton.locator('svg').count(), 1);
+        assert.equal(await nextButton.locator('svg').count(), 1);
+        await page.setViewportSize({ width: 375, height: 800 });
+        const [mobileHeader, mobileNavigation, mobileBack, mobilePrevious, mobileNext] = await Promise.all([
+          header.boundingBox(), navigation.boundingBox(), back.boundingBox(), previousButton.boundingBox(), nextButton.boundingBox(),
+        ]);
+        assert.ok(mobileNavigation.x >= mobileHeader.x && mobileNavigation.x + mobileNavigation.width <= mobileHeader.x + mobileHeader.width);
+        assert.ok(Math.abs((mobileNavigation.y + mobileNavigation.height / 2) - (mobileBack.y + mobileBack.height / 2)) < 1);
+        assert.ok(Math.abs(mobilePrevious.width - mobileNext.width) < 1);
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await navigation.getByRole('button', { name: 'Next' }).click();
+        await page.getByRole('heading', { name: second.name, exact: true, level: 3 }).waitFor({ timeout: 20000 });
+        await page.goBack();
+        await page.getByRole('heading', { name: first.name, exact: true, level: 3 }).waitFor({ timeout: 20000 });
+        await page.goForward();
+        await page.getByRole('heading', { name: second.name, exact: true, level: 3 }).waitFor({ timeout: 20000 });
+        await page.reload();
+        await page.getByRole('heading', { name: second.name, exact: true, level: 3 }).waitFor({ timeout: 20000 });
+
+        await page.route('**/api/v1/customer-navigation/validate', (route) =>
+          route.fulfill({ status: 403, json: { message: 'Navigation access revoked' } }));
+        await page.goBack();
+        await page.getByText('Navigation access revoked', { exact: true }).waitFor({ timeout: 20000 });
+        assert.equal(await page.getByRole('heading', { name: first.name, exact: true, level: 3 }).count(), 0);
+
+        await page.goto(`${base.replace('/api/v1', '')}/customers/due-6-month`);
+        await Promise.all([
+          page.waitForResponse((response) => response.url().includes('search=due6') && response.url().includes('/call-list/due')),
+          page.getByRole('searchbox').first().fill('due6'),
+        ]);
+        await page.route('**/api/v1/customer-navigation', (route) => route.abort('failed'));
+        await page.getByRole('button', { name: first.name, exact: true }).click();
+        await page.getByText('Customer navigation is unavailable.', { exact: true }).waitFor({ timeout: 20000 });
+        await page.getByRole('heading', { name: first.name, exact: true, level: 3 }).waitFor({ timeout: 20000 });
+        assert.equal(await page.getByRole('navigation', { name: 'Customer list navigation' }).count(), 0);
+      } finally {
+        releaseProfile();
+        releaseNavigation();
+        await localBrowser.close();
+      }
+    });
     await t.test('browser opens all five lists and moves between profiles', { skip: !existsSync(browserPath) }, async () => {
       const { chromium } = await import('playwright-core');
       browser = await chromium.launch({
@@ -856,17 +973,22 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         await allowDenial;
         await route.fulfill({ status: 403, json: { message: 'Navigation access revoked' } });
       };
-      const callHistory = (route) => route.fulfill({ json: { callLogs: [{
-        id: 'sensitive-call', customerId: witnessFirst.customerId, createdAt: new Date().toISOString(),
-        outcome: 'CONNECTED', notes: 'Sensitive call history marker',
-      }] } });
+      let historyLoaded;
+      const historyResponse = new Promise((resolve) => { historyLoaded = resolve; });
+      const callHistory = async (route) => {
+        await route.fulfill({ json: { callLogs: [{
+          id: 'sensitive-call', customerId: witnessFirst.customerId, createdAt: new Date().toISOString(),
+          outcome: 'CONNECTED', notes: 'Sensitive call history marker',
+        }] } });
+        historyLoaded();
+      };
       await page.route('**/api/v1/call-logs?*', callHistory);
       await page.route('**/api/v1/customer-navigation/validate', denyAfterHistory);
       try {
         await openDueForNavigation();
         await validationHeld;
-        await page.getByRole('tab', { name: 'Call history' }).click();
-        await page.getByText('Sensitive call history marker', { exact: true }).waitFor({ timeout: 20000 });
+        await historyResponse;
+        assert.equal(await page.getByText('Sensitive call history marker', { exact: true }).count(), 0);
         releaseValidation();
         await page.getByText('Navigation access revoked', { exact: true }).waitFor({ timeout: 20000 });
         assert.equal(await page.getByText('Sensitive call history marker', { exact: true }).count(), 0);
@@ -2163,6 +2285,103 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         assert.equal(next.body.customer.id, second.customerId);
       } finally {
         process.env.MASTER_CALL_LIST_SQL_ENABLED = 'false';
+      }
+    });
+    await t.test('CRE SQL navigation identities match the full Master record builder', async () => {
+      const { loadCallListPageTwoPhase } = await import('../src/controllers/recordsController.js');
+      const { runMasterCallListPagePrisma } = await import('../src/utils/masterCallListSql.js');
+      const now = new Date();
+      const pagination = { limit: 100001, offset: 0, hasPagination: true };
+      await prisma.masterCallList.createMany({ data: [
+        { id: 'identity-duplicate', customerName: 'due6 duplicate', mobileNumber: '123', vin: 'VIN-due6-a',
+          ccmId: 'team', ownerUserId: cre.id, vehicleId: 'vehicle-due6-a' },
+        { id: 'identity-unlinked', customerName: 'due6 unlinked', mobileNumber: '123', vin: 'VIN-identity-unlinked',
+          ccmId: 'team', ownerUserId: cre.id },
+        { id: 'identity-inactive', customerName: 'due6 inactive', mobileNumber: '123', vin: 'VINIDENTITYINACTIVE',
+          ccmId: 'team', ownerUserId: cre.id },
+      ] });
+      await prisma.physicalVehicle.create({ data: {
+        id: 'identity-inactive-physical', vin: 'VINIDENTITYINACTIVE', deactivatedAt: now,
+      } });
+      try {
+        for (const filters of [
+          { creId: '', dueCategory: '', repairType: '', search: '' },
+          { creId: '', dueCategory: '', repairType: '', search: 'due6' },
+          { creId: '', dueCategory: '', repairType: 'Paid', search: '' },
+        ]) {
+          await prisma.$transaction(async (db) => {
+            const common = { user: cre, filters, pagination, now, today: now, db,
+              runPage: (params) => runMasterCallListPagePrisma(db, params) };
+            const full = await loadCallListPageTwoPhase(common);
+            const lean = await loadCallListPageTwoPhase({ ...common, navigationOnly: true });
+            assert.deepEqual(lean.records, full.records.map(({ id, customerId, vehicleId }) => ({ id, customerId, vehicleId })));
+            assert.equal(lean.total, full.total);
+            assert.equal(lean.hasMore, full.hasMore);
+          }, { isolationLevel: 'RepeatableRead', timeout: 60000 });
+        }
+      } finally {
+        await prisma.masterCallList.deleteMany({ where: { id: { in: ['identity-duplicate', 'identity-unlinked', 'identity-inactive'] } } });
+        await prisma.physicalVehicle.delete({ where: { id: 'identity-inactive-physical' } });
+      }
+    });
+    await t.test('CRE Master navigation scale benchmark', { skip: process.env.NAVIGATION_SCALE_TEST !== '1' }, async () => {
+      const { loadCallListPageTwoPhase } = await import('../src/controllers/recordsController.js');
+      const { runMasterCallListPagePrisma } = await import('../src/utils/masterCallListSql.js');
+      const team = 'navigation-scale-team';
+      const owner = await prisma.user.create({ data: {
+        id: 'navigation-scale-cre', name: 'Scale CRE', password: 'unused', role: 'CRE', ccmId: team,
+      } });
+      const ids = Array.from({ length: 5000 }, (_, i) => `navigation-scale-${i}`);
+      process.env.MASTER_CALL_LIST_SQL_ENABLED = 'true';
+      try {
+        await prisma.customer.createMany({ data: ids.map((id) => ({ id, customerCode: id, fullName: id, ccmId: team })) });
+        await prisma.physicalVehicle.createMany({ data: ids.map((id) => ({ id: `physical-${id}`, vin: `VIN-${id}` })) });
+        await prisma.vehicle.createMany({ data: ids.map((id) => ({
+          id: `vehicle-${id}`, vin: `VIN-${id}`, physicalVehicleId: `physical-${id}`, customerId: id, ccmId: team,
+        })) });
+        await prisma.masterCallList.createMany({ data: ids.map((id) => ({
+          id: `row-${id}`, customerName: id, mobileNumber: '1234567890', vin: `VIN-${id}`,
+          vehicleId: `vehicle-${id}`, ownerUserId: owner.id, ccmId: team,
+        })) });
+        const now = new Date();
+        const pagination = { limit: 100001, offset: 0, hasPagination: true };
+        const filters = { creId: '', dueCategory: '', repairType: '', search: '' };
+        let legacyMs;
+        let leanMs;
+        let lean;
+        await prisma.$transaction(async (db) => {
+          const common = { user: owner, filters, pagination, now, today: now, db,
+            runPage: (params) => runMasterCallListPagePrisma(db, params) };
+          let start = performance.now();
+          const full = await loadCallListPageTwoPhase(common);
+          legacyMs = performance.now() - start;
+          start = performance.now();
+          lean = await loadCallListPageTwoPhase({ ...common, navigationOnly: true });
+          leanMs = performance.now() - start;
+          assert.deepEqual(lean.records, full.records.map(({ id, customerId, vehicleId }) => ({ id, customerId, vehicleId })));
+          assert.equal(lean.records.length, 5000);
+        }, { isolationLevel: 'RepeatableRead', timeout: 120000 });
+        const first = lean.records[0];
+        const start = performance.now();
+        const created = await request(owner, 'POST', '/customer-navigation', {
+          origin: { list: 'master', rowId: first.id, filters }, customerId: first.customerId,
+        });
+        const createMs = performance.now() - start;
+        assert.equal(created.status, 200, JSON.stringify(created.body));
+        const hash = createHash('sha256').update(created.body.token, 'ascii').digest('hex');
+        const stored = await admin.query('SELECT entries FROM customer_navigation_sequences WHERE "tokenHash" = $1', [hash]);
+        assert.deepEqual(stored.rows[0].entries, lean.records.map(({ id, customerId, vehicleId }) => ({
+          rowId: id, customerId, vehicleId, milestoneId: null,
+        })));
+        console.log(JSON.stringify({ kind: 'cre-master-navigation-scale', rows: ids.length, legacyMs, leanMs, createMs }));
+      } finally {
+        process.env.MASTER_CALL_LIST_SQL_ENABLED = 'false';
+        await prisma.customerNavigationSequence.deleteMany({ where: { ownerId: owner.id } });
+        await prisma.masterCallList.deleteMany({ where: { ccmId: team } });
+        await prisma.vehicle.deleteMany({ where: { ccmId: team } });
+        await prisma.physicalVehicle.deleteMany({ where: { id: { in: ids.map((id) => `physical-${id}`) } } });
+        await prisma.customer.deleteMany({ where: { ccmId: team } });
+        await prisma.user.delete({ where: { id: owner.id } });
       }
     });
     await t.test('removing a list row does not revoke CCM customer access', async () => {
@@ -3932,6 +4151,37 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         assert.ok(p99 < 5000);
       });
     }
+    await t.test('profile Already Serviced records an assigned vehicle without a list row', async () => {
+      const team = 'profile-service-team';
+      await prisma.user.create({ data: { id: team, name: 'Profile CCM', password: 'unused', role: 'CCM', ccmId: team } });
+      const owner = await prisma.user.create({ data: {
+        id: 'profile-service-cre', name: 'Profile CRE', password: 'unused', role: 'CRE', ccmId: team,
+      } });
+      await prisma.customer.create({ data: { id: 'profile-service-customer', customerCode: 'profile-service-customer', fullName: 'Profile customer', ccmId: team } });
+      await prisma.physicalVehicle.create({ data: { id: 'profile-service-physical', vin: 'PROFILESERVICEVIN' } });
+      await prisma.vehicle.create({ data: {
+        id: 'profile-service-vehicle', vin: 'PROFILESERVICEVIN', physicalVehicleId: 'profile-service-physical',
+        customerId: 'profile-service-customer', ccmId: team,
+      } });
+      await prisma.allocation.create({ data: {
+        id: 'profile-service-allocation', vehicleId: 'profile-service-vehicle', ccmId: team, creId: owner.id, serviceType: 'SERVICE', status: 'assigned',
+      } });
+      const body = {
+        customerId: 'profile-service-customer', vehicleId: 'profile-service-vehicle',
+        outcome: 'ALREADY_SERVICED', callOrigin: 'PROFILE', notes: 'Profile service',
+      };
+      const denied = await request(cre, 'POST', '/call-logs', body);
+      assert.equal(denied.status, 404);
+      const saved = await request(owner, 'POST', '/call-logs', body);
+      assert.equal(saved.status, 201, JSON.stringify(saved.body));
+      const vehicle = await prisma.vehicle.findUniqueOrThrow({ where: { id: body.vehicleId } });
+      assert.equal(vehicle.serviceContactStatus, 'serviced');
+      const audit = await prisma.auditLog.findFirstOrThrow({ where: { entityType: 'CallLog', entityId: saved.body.callLog.id } });
+      const details = JSON.parse(audit.details);
+      assert.equal(details.callOrigin, 'PROFILE');
+      assert.equal(details.originRecordId, null);
+      assert.equal(details.milestoneId, null);
+    });
   } finally {
     if (browser) await browser.close();
     if (vite) await vite.close();

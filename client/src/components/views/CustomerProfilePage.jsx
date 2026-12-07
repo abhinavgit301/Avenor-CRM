@@ -41,7 +41,7 @@ export default function CustomerProfilePage(props) {
     function openProfileEditor() {
       setProfileEditForm({
         fullName: profileName === 'Customer' ? '' : profileName,
-        mobileNumber: '',
+        mobileNumber: profilePhoneMissing ? '' : profileMobile,
         email: profileEmail || '',
         address: profileAddress,
         city: profileCity,
@@ -94,14 +94,14 @@ export default function CustomerProfilePage(props) {
                     onClick={() => startCall(
                       customerProfile,
                       customerProfileVehicleId || vehicles.find((vehicle) => vehicle.allocations?.some((allocation) => allocation.creId === currentUser?.id))?.id,
+                      { callOrigin: 'PROFILE' },
                     )}
                   ><PhoneCall size={16} aria-hidden="true" />Call customer</button>
                   <button
                     type="button"
                     className="outline-btn customer-profile-edit-btn"
-                    disabled={!profilePhoneMissing}
-                    aria-label={profilePhoneMissing ? 'Edit customer profile' : 'Edit customer profile, disabled because a phone number is on file'}
-                    title={profilePhoneMissing ? 'Add the missing customer contact details' : 'Editing is disabled because a phone number is on file.'}
+                    aria-label="Edit customer profile"
+                    title="Edit customer contact details"
                     onClick={openProfileEditor}
                   ><Pencil size={15} aria-hidden="true" />Edit</button>
                 </div>
@@ -335,7 +335,7 @@ export default function CustomerProfilePage(props) {
               <header className="customer-profile-edit-heading">
                 <div>
                   <p className="eyebrow">Customer details</p>
-                  <h2 id="customer-profile-edit-title">Complete customer profile</h2>
+                  <h2 id="customer-profile-edit-title">Edit customer profile</h2>
                 </div>
                 <button type="button" className="icon-btn" aria-label="Close edit profile dialog" disabled={customerProfileSaving} onClick={() => setProfileEditOpen(false)}>
                   <X size={18} aria-hidden="true" />
@@ -343,7 +343,7 @@ export default function CustomerProfilePage(props) {
               </header>
               <form className="customer-form customer-profile-edit-form" onSubmit={submitProfileEdit}>
                 {profileEditError && <p className="form-alert error" role="alert">{profileEditError}</p>}
-                <p className="performance-note">A phone number is required. After it is saved, profile editing will be disabled.</p>
+                <p className="performance-note">A phone number is required.</p>
                 <div className="form-grid">
                   <label>Name<input required maxLength="200" value={profileEditForm.fullName} onChange={(event) => setProfileEditForm({ ...profileEditForm, fullName: event.target.value })} /></label>
                   <label>Phone number<input required maxLength="50" type="tel" value={profileEditForm.mobileNumber} onChange={(event) => setProfileEditForm({ ...profileEditForm, mobileNumber: event.target.value })} /></label>

@@ -1,6 +1,6 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
-import { Activity, ArrowLeft, BarChart3, BookOpen, CalendarDays, CalendarPlus2, ChevronDown, ClipboardList, Clock3, Download, Gift, LayoutDashboard, ListFilter, LogOut, Plus, Upload, UserCog, UserRoundPlus, UsersRound } from 'lucide-react';
+import { Activity, ArrowLeft, ArrowRight, BarChart3, BookOpen, CalendarDays, CalendarPlus2, ChevronDown, ClipboardList, Clock3, Download, Gift, LayoutDashboard, ListFilter, LogOut, Plus, Upload, UserCog, UserRoundPlus, UsersRound } from 'lucide-react';
 import api from './lib/api.js';
 import usePickerCustomers from './hooks/usePickerCustomers.js';
 import { beginRequest, isCanceled } from './lib/requestControl.js';
@@ -27,6 +27,7 @@ const MasterCallListPanel = lazy(() => import('./components/views/MasterCallList
 const CUSTOMER_PAGE_SIZE = 50;
 const PERFORMANCE_CALLS_PAGE_SIZE = 25;
 const CUSTOMER_NAVIGATION_ENABLED = import.meta.env.VITE_CUSTOMER_NAVIGATION_ENABLED === 'true';
+const CUSTOMER_NAVIGATION_TIMEOUT_MS = 60000;
 const CustomerListsPanel = lazy(() => import('./components/views/CustomerListsPanel.jsx'));
 const FreeServiceCreDashboard = lazy(() => import('./components/views/FreeServiceCreDashboard.jsx'));
 const CreDashboard = lazy(() => import('./components/views/CreDashboard.jsx'));
@@ -1613,12 +1614,13 @@ function App() {
   async function submitCall(event) {
     event.preventDefault();
     const alreadyServiced = callForm.outcome === 'ALREADY_SERVICED';
-    if (alreadyServiced && (!['MASTER', 'SIX_MONTH', 'ONE_YEAR', 'FREE_SERVICE'].includes(callForm.callOrigin)
-      || !callForm.originalVehicleId || callForm.vehicleId !== callForm.originalVehicleId
-      || !callForm.originRecordId || callForm.nextAction !== 'none'
+    if (alreadyServiced && (!['MASTER', 'SIX_MONTH', 'ONE_YEAR', 'FREE_SERVICE', 'PROFILE'].includes(callForm.callOrigin)
+      || !callForm.vehicleId || callForm.nextAction !== 'none'
+      || (callForm.callOrigin !== 'PROFILE' && (!callForm.originalVehicleId
+        || callForm.vehicleId !== callForm.originalVehicleId || !callForm.originRecordId))
       || (callForm.callOrigin === 'FREE_SERVICE' && !callForm.milestoneId)
       || (['SIX_MONTH', 'ONE_YEAR'].includes(callForm.callOrigin) && !callForm.expectedCohortKey))) {
-      setCallError('Already Serviced requires the original list record and vehicle, with no follow-up or appointment. Reload the list and try again if its context is unavailable.');
+      setCallError('Already Serviced requires a vehicle and, for list calls, the original list record. It cannot include a follow-up or appointment.');
       return;
     }
     setCallSaving(true);
@@ -1638,7 +1640,7 @@ function App() {
         followUpAt: callForm.nextAction === 'followup' ? scheduledAt : undefined,
         ...(alreadyServiced ? {
           callOrigin: callForm.callOrigin,
-          originRecordId: callForm.originRecordId,
+          ...(callForm.callOrigin !== 'PROFILE' ? { originRecordId: callForm.originRecordId } : {}),
           ...(['SIX_MONTH', 'ONE_YEAR'].includes(callForm.callOrigin) ? { expectedCohortKey: callForm.expectedCohortKey } : {}),
         } : {}),
       });
@@ -3200,7 +3202,7 @@ function App() {
     customerNavigationRouteRef.current = location.key;
     if (!CUSTOMER_NAVIGATION_ENABLED || activeView !== 'CustomerProfile'
       || !currentUserId || !location.state?.listOrigin
-      || !customerProfile?.id || customerProfile.id !== activeRoute.customerId) {
+      || !activeRoute.customerId) {
       return undefined;
     }
     const controller = new AbortController();
@@ -3226,10 +3228,10 @@ function App() {
             ...(Number.isSafeInteger(location.state.navigationPosition)
               ? { position: location.state.navigationPosition }
               : {}),
-          }, { signal: controller.signal })
+          }, { signal: controller.signal, timeout: CUSTOMER_NAVIGATION_TIMEOUT_MS })
           : await api.post('/customer-navigation', {
             origin: location.state.listOrigin, customerId: activeRoute.customerId,
-          }, { signal: controller.signal });
+          }, { signal: controller.signal, timeout: CUSTOMER_NAVIGATION_TIMEOUT_MS });
         if (controller.signal.aborted) return;
         if (typeof data.hasPrevious !== 'boolean' || typeof data.hasNext !== 'boolean'
           || !Number.isSafeInteger(data.position) || typeof data.version !== 'string'
@@ -3266,7 +3268,7 @@ function App() {
     }
     prepareNavigation();
     return () => controller.abort();
-  }, [activeView, activeRoute.customerId, authChecked, currentUserId, customerProfile?.id, location.key, location.pathname, location.state, navigate, navigationType]);
+  }, [activeView, activeRoute.customerId, authChecked, currentUserId, location.key, location.pathname, location.state, navigate, navigationType]);
 
   useEffect(() => {
     if (customerPanel.mode !== 'call') return undefined;
@@ -3448,7 +3450,7 @@ function App() {
       </aside>
 
       <main className="main-panel">
-        <header className="topbar">
+        <header className={activeView === 'CustomerProfile' ? 'topbar customer-profile-topbar' : 'topbar'}>
           <div>
             <p className="eyebrow">{activeView === 'Deactivation' ? 'Vehicle lifecycle' : activeView === 'Free-Service Import' ? 'Free Service' : activeView.startsWith('Free-Service Customer') ? 'Free-Service customers' : activeView.startsWith('Free-Service Follow-up') ? 'Free-Service follow-up' : activeView in dueViews ? 'Service follow-up' : activeView in followUpViews ? 'Next actions' : activeView === 'Performance Board' ? 'Team activity' : activeView === 'User Management' ? 'Administration' : activeView === 'CcmProfile' ? 'CCM profile' : activeView === 'CustomerProfile' ? 'Customer record' : activeView === 'Master list' ? 'Customer follow-up' : activeView === 'Customers' ? 'Customer records' : activeView === 'Follow-ups' ? 'Next actions' : activeView === 'Appointments' ? 'Workshop schedule' : activeView === 'Allocations' ? 'CRE workload' : activeView === 'Imports' ? 'Repair orders' : activeView === 'Performance' ? 'Your activity' : activeView === 'Reports' ? 'CRM activity' : activeView === 'Workshop Performance' ? 'Service analytics' : 'Overview'}</p>
             <h2>{activeView === 'Deactivation' ? 'Deactivation' : activeView === 'Free-Service Import' ? 'Import' : activeView.startsWith('Free-Service Customer') ? activeView.replace('Free-Service Customer · ', '') : activeView.startsWith('Free-Service Follow-up') ? `Follow-up · ${activeView.replace('Free-Service Follow-up · ', '')}` : activeView in dueViews ? dueViews[activeView].label : activeView in followUpViews ? `Follow-ups · ${followUpViews[activeView].label}` : activeView === 'Performance Board' ? 'Performance Board' : activeView === 'User Management' ? 'User Management' : activeView === 'CcmProfile' ? selectedCcm?.name || 'Monthly Customer Data' : activeView === 'CustomerProfile' ? customerProfile?.name || customerProfile?.fullName || 'Customer profile' : activeView === 'Master list' ? 'Master call list' : activeView === 'Customers' ? 'Customers and vehicles' : activeView === 'Follow-ups' ? 'Follow-up queue' : activeView === 'Appointments' ? 'Appointments' : activeView === 'Allocations' ? 'Vehicle allocations' : activeView === 'Imports' ? 'Repair-order imports' : activeView === 'Performance' ? 'Performance' : activeView === 'Reports' ? 'Reports' : activeView === 'Workshop Performance' ? 'Workshop Performance' : 'Service operations dashboard'}</h2>
@@ -3458,10 +3460,22 @@ function App() {
           ) : activeView === 'CcmProfile' ? (
             <button type="button" className="outline-btn" onClick={() => setActiveView(currentRole === 'ADMIN' ? 'User Management' : 'Dashboard')}><ArrowLeft size={16} aria-hidden="true" />{currentRole === 'ADMIN' ? 'Users' : 'Dashboard'}</button>
           ) : activeView === 'CustomerProfile' ? (
-            <button type="button" className="outline-btn customer-profile-back-btn" onClick={() => navigate(-1)}>
-              <ArrowLeft size={16} aria-hidden="true" />
-              <span>Back</span>
-            </button>
+            <>
+              <div className="customer-profile-navigation-slot">
+                {customerNavigation?.routeKey === location.key && customerNavigation.token && (
+                  <nav className="customer-profile-navigation" aria-label="Customer list navigation">
+                    <button type="button" className="outline-btn" disabled={customerNavigation.loading || !customerNavigation.hasPrevious}
+                      onClick={() => moveCustomerNavigation('previous')}><ArrowLeft size={15} aria-hidden="true" />Previous</button>
+                    <button type="button" className="outline-btn" disabled={customerNavigation.loading || !customerNavigation.hasNext}
+                      onClick={() => moveCustomerNavigation('next')}>Next<ArrowRight size={15} aria-hidden="true" /></button>
+                  </nav>
+                )}
+              </div>
+              <button type="button" className="outline-btn customer-profile-back-btn" onClick={() => navigate(-1)}>
+                <ArrowLeft size={16} aria-hidden="true" />
+                <span>Back</span>
+              </button>
+            </>
           ) : activeView in followUpViews ? (
             <span className="live-indicator">{followUpsLoading ? 'Loading…' : `${followUps.length} pending`}</span>
           ) : activeView === 'Allocations' ? (
@@ -3629,21 +3643,16 @@ function App() {
               && <p className="form-alert error" role="alert">{customerNavigation.error}</p>}
             {customerNavigation?.routeKey === location.key && customerNavigation.loading && !customerNavigation.token
               && <p role="status">Loading customer navigation…</p>}
-            {customerNavigation?.routeKey === location.key && customerNavigation.token && (
-              <nav aria-label="Customer list navigation">
-                <button type="button" className="outline-btn" disabled={customerNavigation.loading || !customerNavigation.hasPrevious}
-                  onClick={() => moveCustomerNavigation('previous')}>Previous</button>
-                <button type="button" className="outline-btn" disabled={customerNavigation.loading || !customerNavigation.hasNext}
-                  onClick={() => moveCustomerNavigation('next')}>Next</button>
-                {customerNavigation.loading && <span role="status">Loading customer…</span>}
-              </nav>
-            )}
+            {customerNavigation?.routeKey === location.key && customerNavigation.token && customerNavigation.loading
+              && <p role="status">Loading customer…</p>}
             {customerProfileLoading && <p className="performance-note" role="status">Loading customer profile…</p>}
             {customerProfileError && <p className="form-alert error" role="alert">{customerProfileError}</p>}
             {!customerProfileLoading && !customerProfileError && !customerProfile && (
               <p className="empty-state">Customer profile is not available.</p>
             )}
-            {renderCustomerProfilePage()}
+            {!(CUSTOMER_NAVIGATION_ENABLED && location.state?.listOrigin
+              && (customerNavigation?.routeKey !== location.key || customerNavigation.loading))
+              && renderCustomerProfilePage()}
           </section>
         ) : activeView === 'CcmProfile' ? (
           <Suspense fallback={<p className="panel service-empty">Loading…</p>}>

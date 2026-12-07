@@ -1245,6 +1245,7 @@ async function readCallList(req, res, navigation, db = prisma) {
           filters: validated.filters,
           pagination: paginationResult,
           db,
+          navigationOnly: navigation && role === 'CRE',
           runPage: (params) => runMasterCallListPagePrisma(db, params),
         });
         // Not cached: a forbidden team request must be re-evaluated against the current GM team list.
@@ -1287,11 +1288,49 @@ export async function loadCallListPageTwoPhase({
   options = {},
   db = prisma,
   runPage,
+  navigationOnly = false,
 }) {
   const role = normalizeRole(user?.role);
   if (role === 'FREE_SERVICE_CRE') return { error: 'Free-Service CRE accounts cannot access the Master Call List.' };
   const page = await runPage({ user, filters, pagination, requestedCcmId, now, today, options });
   if (page.forbidden) return { error: 'You are not permitted to view this CCM team.' };
+
+  // The SQL page already selects the canonical, filtered order; navigation needs only its identities.
+  if (navigationOnly && role === 'CRE') {
+    if (page.total > 100000) {
+      return { records: [], total: page.total, limit: pagination.limit, offset: pagination.offset, hasMore: true };
+    }
+    if (page.queueIds.length) throw new Error('Unexpected allocation queue in CRE Master Call List page.');
+    const byId = new Map();
+    const canonicalKeys = new Set();
+    for (const ids of splitIntoChunks(page.ids, RELATED_ID_QUERY_CHUNK_SIZE)) {
+      const rows = await db.masterCallList.findMany({
+        where: { AND: [getVisibilityWhere(user), { id: { in: ids } }] },
+        select: {
+          id: true, vin: true, ccmId: true,
+          vehicle: { select: { id: true, customerId: true, physicalVehicle: { select: { deactivatedAt: true } } } },
+        },
+      });
+      for (const row of await activeMasterRows(rows, db)) {
+        const key = `${row.ccmId}\u0000${row.vin}`;
+        if (canonicalKeys.has(key)) throw new Error('Duplicate canonical Master Call List entry.');
+        canonicalKeys.add(key);
+        byId.set(row.id, { id: row.id, customerId: row.vehicle?.customerId || null, vehicleId: row.vehicle?.id || null });
+      }
+    }
+    const missing = page.ids.filter((id) => !byId.has(id));
+    if (missing.length) {
+      throw Object.assign(
+        new Error(`Master Call List page could not be assembled: ${missing.length} selected record(s) were not loadable.`),
+        { code: 'MASTER_CALL_LIST_PAGE_INCOMPLETE', missingIds: missing },
+      );
+    }
+    return {
+      records: page.ids.map((id) => byId.get(id)),
+      total: page.total, limit: pagination.limit, offset: pagination.offset,
+      hasMore: pagination.offset + page.ids.length < page.total,
+    };
+  }
 
   const queueIds = new Set(page.queueIds);
   const masterIds = page.ids.filter((id) => !queueIds.has(id));
