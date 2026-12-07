@@ -2,9 +2,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import { prisma } from '../config/prisma.js';
 import {
   discoverNavigationCustomerProfile,
-  getCustomerById,
   getNavigationDueCallList,
   getNavigationMasterList,
+  hasAccessibleNavigationCustomer,
   revalidateNavigationCustomerProfile,
   withNavigationListSnapshot,
 } from './recordsController.js';
@@ -15,6 +15,7 @@ import { lockNavigationRows } from '../utils/navigationRowLocks.js';
 import { retryTransactionConflict, TransactionConflictExhausted } from '../utils/transactionConflictRetry.js';
 import { lockCcmAllocationTeams } from '../utils/customerAllocation.js';
 import { canAccessServiceSource } from '../utils/creServicePermissions.js';
+import { createTimingTrace, traceDashboardPhase } from '../utils/dashboardTrace.js';
 
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const MAX_ROWS = 100000;
@@ -272,14 +273,6 @@ async function revalidateListAccess(transaction, user, list, entries, plan) {
   });
 }
 
-async function readProfile(user, entry) {
-  const result = await capture(getCustomerById, { user, params: { id: entry.customerId } });
-  const customer = result.body?.customer;
-  if (result.status !== 200 || !customer || customer.id !== entry.customerId
-    || (entry.vehicleId && !customer.vehicles?.some((vehicle) => vehicle.id === entry.vehicleId))) return null;
-  return customer;
-}
-
 function tokenHash(token) {
   if (typeof token !== 'string' || !TOKEN.test(token)
     || Buffer.from(token, 'base64url').toString('base64url') !== token) return null;
@@ -302,7 +295,8 @@ export async function createCustomerNavigation(req, res) {
   }
   const user = await currentUser(req.user.id);
   if (!user) return res.status(401).json({ message: 'Account is unavailable.' });
-  const result = await readList(user, origin.list, origin.filters);
+  const trace = createTimingTrace('customer_navigation_create', process.env.CUSTOMER_NAVIGATION_TIMING_LOG);
+  const result = await traceDashboardPhase(trace, 'list_snapshot', () => readList(user, origin.list, origin.filters));
   if (result.error) return response(res, result);
   let position = result.entries.findIndex((entry) => entry.rowId === origin.rowId && entry.customerId === customerId);
   if (position < 0 && origin.list === 'free_service'
@@ -310,7 +304,8 @@ export async function createCustomerNavigation(req, res) {
     position = result.entries.findIndex((entry) => entry.customerId === customerId
       && entry.vehicleId === origin.vehicleId && entry.milestoneId === origin.milestoneId);
   }
-  if (position < 0 || !await readProfile(user, result.entries[position])) {
+  if (position < 0 || !await traceDashboardPhase(trace, 'customer_preflight', () =>
+    hasAccessibleNavigationCustomer(user, result.entries[position]))) {
     return res.status(404).json({ message: 'This list record is no longer available.' });
   }
   const finalUser = await currentUser(user.id);
@@ -322,7 +317,7 @@ export async function createCustomerNavigation(req, res) {
   if (Buffer.byteLength(encodedEntries, 'utf8') > 16 * 1024 * 1024) {
     return res.status(413).json({ message: 'This list is too large for navigation.' });
   }
-  const inserted = await prisma.$transaction(async (tx) => {
+  const inserted = await traceDashboardPhase(trace, 'sequence_insert', () => prisma.$transaction(async (tx) => {
     await tx.$queryRaw`
       SELECT 1::int AS locked
       FROM (SELECT pg_advisory_xact_lock(hashtextextended(${`customer-navigation:${user.id}`}, 0))) AS owner_lock
@@ -347,7 +342,7 @@ export async function createCustomerNavigation(req, res) {
         clock_timestamp() + interval '15 minutes')
     `;
     return true;
-  });
+  }));
   if (!inserted) return res.status(429).json({ message: 'Too many active navigation contexts. Try again later.' });
   return res.json({
     token,
@@ -547,7 +542,9 @@ export async function navigateCustomer(req, res) {
   };
   let outcome;
   try {
-    outcome = await retryTransactionConflict(attemptNavigation, 'customer_navigation');
+    const trace = createTimingTrace(`customer_navigation_${direction}`, process.env.CUSTOMER_NAVIGATION_TIMING_LOG);
+    outcome = await traceDashboardPhase(trace, 'navigation', () =>
+      retryTransactionConflict(attemptNavigation, 'customer_navigation'));
   } catch (error) {
     if (!(error instanceof TransactionConflictExhausted)) throw error;
     return res.status(409).json({ message: 'Navigation encountered a concurrent change. Please retry.' });

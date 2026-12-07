@@ -125,6 +125,39 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
       });
       return { status: result.status, body: result.status === 204 ? null : await result.json() };
     }
+    await t.test('navigation customer preflight matches profile access and vehicle visibility', async () => {
+      const { hasAccessibleNavigationCustomer } = await import('../src/controllers/recordsController.js');
+      const unassigned = await prisma.user.create({ data: {
+        id: 'preflight-unassigned-cre', name: 'Unassigned CRE', password: 'unused', role: 'CRE', ccmId: 'team',
+      } });
+      const adminUser = await prisma.user.create({ data: {
+        id: 'preflight-admin', name: 'Admin', password: 'unused', role: 'ADMIN',
+      } });
+      const gmUser = await prisma.user.create({ data: {
+        id: 'preflight-gm', name: 'GM', password: 'unused', role: 'GM',
+      } });
+      const freeCre = await prisma.user.create({ data: {
+        id: 'preflight-free-cre', name: 'Free CRE', password: 'unused', role: 'FREE_SERVICE_CRE', ccmId: 'team',
+      } });
+      try {
+        for (const user of [ccm, cre, other, unassigned, adminUser, gmUser, freeCre]) {
+          for (const [customerId, vehicleId] of [
+            ['due6-a', 'vehicle-due6-a'],
+            ['due6-a', 'vehicle-due6-b'],
+            ['due6-a', null],
+            ['missing', 'vehicle-due6-a'],
+          ]) {
+            const profile = await request(user, 'GET', `/customers/${customerId}`);
+            const expected = profile.status === 200 && (!vehicleId
+              || profile.body.customer.vehicles.some((vehicle) => vehicle.id === vehicleId));
+            assert.equal(await hasAccessibleNavigationCustomer(user, { customerId, vehicleId }), expected,
+              `${user.id}: ${customerId}, ${vehicleId}`);
+          }
+        }
+      } finally {
+        await prisma.user.deleteMany({ where: { id: { in: [unassigned.id, adminUser.id, gmUser.id, freeCre.id] } } });
+      }
+    });
     const cases = [
       { list: 'due_6_month', path: '/call-list/due?window=6m&search=due6', search: 'due6' },
       { list: 'due_1_year', path: '/call-list/due?window=1y&search=due12', search: 'due12' },
@@ -2287,7 +2320,7 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         process.env.MASTER_CALL_LIST_SQL_ENABLED = 'false';
       }
     });
-    await t.test('CRE SQL navigation identities match the full Master record builder', async () => {
+    await t.test('SQL navigation identities match the full Master record builder for every role', async () => {
       const { loadCallListPageTwoPhase } = await import('../src/controllers/recordsController.js');
       const { runMasterCallListPagePrisma } = await import('../src/utils/masterCallListSql.js');
       const now = new Date();
@@ -2303,25 +2336,51 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
       await prisma.physicalVehicle.create({ data: {
         id: 'identity-inactive-physical', vin: 'VINIDENTITYINACTIVE', deactivatedAt: now,
       } });
+      await prisma.customer.create({ data: {
+        id: 'identity-queue-customer', customerCode: 'identity-queue-customer', fullName: 'Queue customer', ccmId: 'team',
+      } });
+      await prisma.physicalVehicle.create({ data: { id: 'identity-queue-physical', vin: 'VINIDENTITYQUEUE' } });
+      await prisma.vehicle.create({ data: {
+        id: 'identity-queue-vehicle', vin: 'VINIDENTITYQUEUE', physicalVehicleId: 'identity-queue-physical',
+        customerId: 'identity-queue-customer', ccmId: 'team',
+      } });
+      await prisma.allocation.createMany({ data: ['a', 'b'].map((suffix) => ({
+        id: `identity-queue-${suffix}`, vehicleId: 'identity-queue-vehicle', ccmId: 'team', serviceType: 'SERVICE',
+      })) });
+      const users = [
+        cre, ccm,
+        { id: 'identity-admin', role: 'ADMIN' },
+        { id: 'identity-gm', role: 'GM' },
+      ];
       try {
-        for (const filters of [
-          { creId: '', dueCategory: '', repairType: '', search: '' },
-          { creId: '', dueCategory: '', repairType: '', search: 'due6' },
-          { creId: '', dueCategory: '', repairType: 'Paid', search: '' },
-        ]) {
-          await prisma.$transaction(async (db) => {
-            const common = { user: cre, filters, pagination, now, today: now, db,
-              runPage: (params) => runMasterCallListPagePrisma(db, params) };
-            const full = await loadCallListPageTwoPhase(common);
-            const lean = await loadCallListPageTwoPhase({ ...common, navigationOnly: true });
-            assert.deepEqual(lean.records, full.records.map(({ id, customerId, vehicleId }) => ({ id, customerId, vehicleId })));
-            assert.equal(lean.total, full.total);
-            assert.equal(lean.hasMore, full.hasMore);
-          }, { isolationLevel: 'RepeatableRead', timeout: 60000 });
+        for (const user of users) {
+          for (const filters of [
+            { creId: '', dueCategory: '', repairType: '', search: '' },
+            { creId: '', dueCategory: '', repairType: '', search: 'due6' },
+            { creId: '', dueCategory: '', repairType: '', search: 'ro-due6' },
+            { creId: '', dueCategory: '', repairType: 'Paid', search: '' },
+          ]) {
+            await prisma.$transaction(async (db) => {
+              const common = { user, filters, pagination, now, today: now, db,
+                runPage: (params) => runMasterCallListPagePrisma(db, params) };
+              const full = await loadCallListPageTwoPhase(common);
+              const lean = await loadCallListPageTwoPhase({ ...common, navigationOnly: true });
+              assert.deepEqual(lean.records, full.records.map(({ id, customerId, vehicleId }) => ({ id, customerId, vehicleId })), user.role);
+              assert.equal(lean.total, full.total);
+              assert.equal(lean.hasMore, full.hasMore);
+              if (user.role === 'CCM' && !filters.search && !filters.repairType) {
+                assert.ok(lean.records.some(({ id }) => id === 'allocation:identity-queue-a'));
+              }
+            }, { isolationLevel: 'RepeatableRead', timeout: 60000 });
+          }
         }
       } finally {
         await prisma.masterCallList.deleteMany({ where: { id: { in: ['identity-duplicate', 'identity-unlinked', 'identity-inactive'] } } });
         await prisma.physicalVehicle.delete({ where: { id: 'identity-inactive-physical' } });
+        await prisma.allocation.deleteMany({ where: { vehicleId: 'identity-queue-vehicle' } });
+        await prisma.vehicle.delete({ where: { id: 'identity-queue-vehicle' } });
+        await prisma.physicalVehicle.delete({ where: { id: 'identity-queue-physical' } });
+        await prisma.customer.delete({ where: { id: 'identity-queue-customer' } });
       }
     });
     await t.test('CRE Master navigation scale benchmark', { skip: process.env.NAVIGATION_SCALE_TEST !== '1' }, async () => {
@@ -2343,11 +2402,26 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
           id: `row-${id}`, customerName: id, mobileNumber: '1234567890', vin: `VIN-${id}`,
           vehicleId: `vehicle-${id}`, ownerUserId: owner.id, ccmId: team,
         })) });
+        const historyCustomerId = ids[0];
+        await prisma.workshopVisit.createMany({ data: Array.from({ length: 100 }, (_, index) => ({
+          id: `scale-history-${index}`, repairOrderNo: `SCALE-HISTORY-${index}`,
+          normalizedRepairOrderNo: `SCALE-HISTORY-${index}`, customerId: historyCustomerId,
+          vehicleId: `vehicle-${historyCustomerId}`, physicalVehicleId: `physical-${historyCustomerId}`,
+          ccmId: team, visitDate: new Date('2025-01-15T00:00:00Z'),
+        })) });
+        await prisma.workshopVisit.createMany({ data: ids.flatMap((id) => [0, 1].map((index) => ({
+          id: `scale-visit-${id}-${index}`, repairOrderNo: `SCALE-${id}-${index}`,
+          normalizedRepairOrderNo: `SCALE-${id}-${index}`.toUpperCase(), customerId: id,
+          vehicleId: `vehicle-${id}`, physicalVehicleId: `physical-${id}`, ccmId: team,
+          visitDate: new Date('2025-01-15T00:00:00Z'),
+        }))) });
         const now = new Date();
         const pagination = { limit: 100001, offset: 0, hasPagination: true };
         const filters = { creId: '', dueCategory: '', repairType: '', search: '' };
         let legacyMs;
         let leanMs;
+        let ccmFullMs;
+        let ccmLeanMs;
         let lean;
         await prisma.$transaction(async (db) => {
           const common = { user: owner, filters, pagination, now, today: now, db,
@@ -2360,7 +2434,85 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
           leanMs = performance.now() - start;
           assert.deepEqual(lean.records, full.records.map(({ id, customerId, vehicleId }) => ({ id, customerId, vehicleId })));
           assert.equal(lean.records.length, 5000);
+          const ccmCommon = { ...common, user: { id: 'navigation-scale-ccm', role: 'CCM', ccmId: team } };
+          start = performance.now();
+          const ccmFull = await loadCallListPageTwoPhase(ccmCommon);
+          ccmFullMs = performance.now() - start;
+          start = performance.now();
+          const ccmLean = await loadCallListPageTwoPhase({ ...ccmCommon, navigationOnly: true });
+          ccmLeanMs = performance.now() - start;
+          assert.deepEqual(ccmLean.records, ccmFull.records.map(({ id, customerId, vehicleId }) => ({ id, customerId, vehicleId })));
         }, { isolationLevel: 'RepeatableRead', timeout: 120000 });
+        const batchBefore = [];
+        const batchAfter = [];
+        const profileBefore = [];
+        const profileAfter = [];
+        const searchSamples = [];
+        const { getCustomerById, hasAccessibleNavigationCustomer } = await import('../src/controllers/recordsController.js');
+        await prisma.$transaction(async (db) => {
+          const common = { user: owner, filters, pagination, now, today: now };
+          const selected = await runMasterCallListPagePrisma(db, common);
+          for (let round = 0; round < 5; round += 1) {
+            const start = performance.now();
+            const searchPage = await runMasterCallListPagePrisma(db, {
+              ...common, filters: { ...filters, search: 'navigation-scale' },
+            });
+            searchSamples.push(performance.now() - start);
+            assert.deepEqual(searchPage.ids, selected.ids);
+          }
+          const legacyDb = {
+            physicalVehicle: db.physicalVehicle,
+            masterCallList: { findMany: async (args) => {
+              const rows = [];
+              const allIds = args.where.AND[1].id.in;
+              for (let offset = 0; offset < allIds.length; offset += 500) {
+                rows.push(...await db.masterCallList.findMany({
+                  ...args, where: { ...args.where, AND: [args.where.AND[0], { id: { in: allIds.slice(offset, offset + 500) } }] },
+                }));
+              }
+              return rows;
+            } },
+          };
+          for (let round = 0; round < 5; round += 1) {
+            for (const [samples, database] of round % 2
+              ? [[batchAfter, db], [batchBefore, legacyDb]]
+              : [[batchBefore, legacyDb], [batchAfter, db]]) {
+              const start = performance.now();
+              const result = await loadCallListPageTwoPhase({
+                ...common, db: database, navigationOnly: true, runPage: async () => selected,
+              });
+              samples.push(performance.now() - start);
+              assert.deepEqual(result.records, lean.records);
+            }
+          }
+        }, { isolationLevel: 'RepeatableRead', timeout: 120000 });
+        const entry = { customerId: historyCustomerId, vehicleId: `vehicle-${historyCustomerId}` };
+        for (let round = 0; round < 5; round += 1) {
+          const checks = [
+            [profileBefore, async () => {
+              let customer;
+              await getCustomerById({ user: owner, params: { id: entry.customerId } }, {
+                status() { return this; },
+                json(body) { customer = body.customer; return this; },
+              });
+              assert.equal(customer?.vehicles.some(({ id }) => id === entry.vehicleId), true);
+            }],
+            [profileAfter, async () => assert.equal(await hasAccessibleNavigationCustomer(owner, entry), true)],
+          ];
+          if (round % 2) checks.reverse();
+          for (const [samples, check] of checks) {
+            const start = performance.now();
+            await check();
+            samples.push(performance.now() - start);
+          }
+        }
+        const median = (samples) => [...samples].sort((a, b) => a - b)[Math.floor(samples.length / 2)];
+        console.log(JSON.stringify({
+          kind: 'customer-navigation-paired-performance', rows: ids.length, historyVisits: 100,
+          batchBeforeMs: median(batchBefore), batchAfterMs: median(batchAfter),
+          profileBeforeMs: median(profileBefore), profileAfterMs: median(profileAfter),
+          searchMs: median(searchSamples),
+        }));
         const first = lean.records[0];
         const start = performance.now();
         const created = await request(owner, 'POST', '/customer-navigation', {
@@ -2373,11 +2525,12 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         assert.deepEqual(stored.rows[0].entries, lean.records.map(({ id, customerId, vehicleId }) => ({
           rowId: id, customerId, vehicleId, milestoneId: null,
         })));
-        console.log(JSON.stringify({ kind: 'cre-master-navigation-scale', rows: ids.length, legacyMs, leanMs, createMs }));
+        console.log(JSON.stringify({ kind: 'cre-master-navigation-scale', rows: ids.length, legacyMs, leanMs, createMs, ccmFullMs, ccmLeanMs }));
       } finally {
         process.env.MASTER_CALL_LIST_SQL_ENABLED = 'false';
         await prisma.customerNavigationSequence.deleteMany({ where: { ownerId: owner.id } });
         await prisma.masterCallList.deleteMany({ where: { ccmId: team } });
+        await prisma.workshopVisit.deleteMany({ where: { ccmId: team } });
         await prisma.vehicle.deleteMany({ where: { ccmId: team } });
         await prisma.physicalVehicle.deleteMany({ where: { id: { in: ids.map((id) => `physical-${id}`) } } });
         await prisma.customer.deleteMany({ where: { ccmId: team } });

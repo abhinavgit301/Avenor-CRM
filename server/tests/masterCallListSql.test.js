@@ -31,6 +31,27 @@ test('CRE navigation rejects oversized and incomplete SQL snapshots', async () =
   }), /Unexpected allocation queue/);
 });
 
+test('CRE navigation loads large ordered snapshots in bounded batches', async () => {
+  const ids = Array.from({ length: 5001 }, (_, index) => `row-${index}`);
+  const batches = [];
+  const db = { masterCallList: { findMany: async ({ where }) => {
+    const batch = where.AND[1].id.in;
+    batches.push(batch.length);
+    return batch.map((id) => ({
+      id, vin: `VIN-${id}`, ccmId: 'team',
+      vehicle: { id: `vehicle-${id}`, customerId: `customer-${id}`, physicalVehicle: { deactivatedAt: null } },
+    }));
+  } } };
+  const page = await loadCallListPageTwoPhase({
+    user: { id: 'cre', role: 'CRE', ccmId: 'team' },
+    pagination: { limit: 100001, offset: 0 }, db, navigationOnly: true,
+    runPage: async () => ({ total: ids.length, ids, queueIds: [] }),
+  });
+  assert.deepEqual(batches, [5000, 1]);
+  assert.deepEqual(page.records.map(({ id }) => id), ids);
+  assert.equal(page.records.at(-1).customerId, 'customer-row-5000');
+});
+
 function row(id, vin, overrides = {}) {
   return {
     id,

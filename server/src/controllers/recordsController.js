@@ -49,6 +49,7 @@ import { createDashboardTrace, createTimingTrace, traceDashboardPhase } from '..
 
 const CALL_LIST_QUERY_CHUNK_SIZE = 100;
 const RELATED_ID_QUERY_CHUNK_SIZE = 500;
+const NAVIGATION_ID_QUERY_CHUNK_SIZE = 5000;
 const CALL_LIST_SELECTION_CHUNK_SIZE = 500;
 const DUE_TRACE = Symbol('dueTrace');
 const DUE_AS_OF = Symbol('dueAsOf');
@@ -1245,7 +1246,7 @@ async function readCallList(req, res, navigation, db = prisma) {
           filters: validated.filters,
           pagination: paginationResult,
           db,
-          navigationOnly: navigation && role === 'CRE',
+          navigationOnly: navigation,
           runPage: (params) => runMasterCallListPagePrisma(db, params),
         });
         // Not cached: a forbidden team request must be re-evaluated against the current GM team list.
@@ -1296,14 +1297,15 @@ export async function loadCallListPageTwoPhase({
   if (page.forbidden) return { error: 'You are not permitted to view this CCM team.' };
 
   // The SQL page already selects the canonical, filtered order; navigation needs only its identities.
-  if (navigationOnly && role === 'CRE') {
+  if (navigationOnly) {
     if (page.total > 100000) {
       return { records: [], total: page.total, limit: pagination.limit, offset: pagination.offset, hasMore: true };
     }
-    if (page.queueIds.length) throw new Error('Unexpected allocation queue in CRE Master Call List page.');
+    if (role !== 'CCM' && page.queueIds.length) throw new Error('Unexpected allocation queue in Master Call List page.');
+    const queueIds = new Set(page.queueIds);
     const byId = new Map();
     const canonicalKeys = new Set();
-    for (const ids of splitIntoChunks(page.ids, RELATED_ID_QUERY_CHUNK_SIZE)) {
+    for (const ids of splitIntoChunks(page.ids.filter((id) => !queueIds.has(id)), NAVIGATION_ID_QUERY_CHUNK_SIZE)) {
       const rows = await db.masterCallList.findMany({
         where: { AND: [getVisibilityWhere(user), { id: { in: ids } }] },
         select: {
@@ -1316,6 +1318,26 @@ export async function loadCallListPageTwoPhase({
         if (canonicalKeys.has(key)) throw new Error('Duplicate canonical Master Call List entry.');
         canonicalKeys.add(key);
         byId.set(row.id, { id: row.id, customerId: row.vehicle?.customerId || null, vehicleId: row.vehicle?.id || null });
+      }
+    }
+    for (const ids of splitIntoChunks(page.queueIds, NAVIGATION_ID_QUERY_CHUNK_SIZE)) {
+      const allocationIds = ids.map((id) => {
+        if (!id.startsWith('allocation:')) throw new Error('Invalid allocation queue ID in Master Call List page.');
+        return id.slice('allocation:'.length);
+      });
+      const allocations = await db.allocation.findMany({
+        where: {
+          id: { in: allocationIds }, ccmId: user?.ccmId || 'no-access', status: 'assigned', creId: null,
+          vehicle: { is: activePhysicalVehicleWhere },
+        },
+        select: { id: true, ccmId: true, vehicle: { select: { id: true, vin: true, customerId: true } } },
+      });
+      for (const allocation of allocations) {
+        const key = `${allocation.ccmId}\u0000${allocation.vehicle.vin}`;
+        if (!allocation.vehicle.vin || canonicalKeys.has(key)) throw new Error('Duplicate or invalid canonical Master Call List entry.');
+        canonicalKeys.add(key);
+        const id = `allocation:${allocation.id}`;
+        byId.set(id, { id, customerId: allocation.vehicle.customerId || null, vehicleId: allocation.vehicle.id });
       }
     }
     const missing = page.ids.filter((id) => !byId.has(id));
@@ -2214,10 +2236,8 @@ function customerReadScope(user) {
 }
 
 function createCustomerBatchLoader(user, database = prisma, bounds = null) {
-  const { role, where, allocationWhere } = customerReadScope(user);
-  const vehicleWhere = role === 'CCM'
-    ? { ccmId: user?.ccmId || 'no-access' }
-    : role === 'CRE' ? creVehicleWhere(user) : {};
+  const { where, allocationWhere } = customerReadScope(user);
+  const vehicleWhere = customerVehicleScope(user);
   const visitWhere = workshopVisitVisibilityWhere(user);
   const loadCustomerBatch = (ids) => database.customer.findMany({
     where: { AND: [where, { id: { in: ids } }] },
@@ -2543,6 +2563,22 @@ function customerVehicleScope(user) {
   if (role === 'CCM') return { ccmId: user?.ccmId || 'no-access' };
   if (role === 'CRE') return creVehicleWhere(user);
   return {};
+}
+
+export async function hasAccessibleNavigationCustomer(user, entry, database = prisma) {
+  if (normalizeRole(user?.role) === 'FREE_SERVICE_CRE') return false;
+  const { where } = customerReadScope(user);
+  const customer = await database.customer.findFirst({
+    where: {
+      AND: [
+        where,
+        { id: entry.customerId },
+        ...(entry.vehicleId ? [{ vehicles: { some: { AND: [customerVehicleScope(user), { id: entry.vehicleId }] } } }] : []),
+      ],
+    },
+    select: { id: true },
+  });
+  return Boolean(customer);
 }
 
 // Case-insensitive contains match in PostgreSQL. Vehicle fields only match the vehicles the caller may see.

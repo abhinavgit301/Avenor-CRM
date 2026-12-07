@@ -1556,7 +1556,7 @@ function App() {
         };
     const origin = activeView === 'Master list' && Object.values(masterDateFilters).some(Boolean)
       ? null : customerListOrigin(activeView, listRecord, filters);
-    navigate(`/customers/${encodeURIComponent(customerId)}`, origin ? { state: { listOrigin: origin } } : undefined);
+    navigate(`/customers/${encodeURIComponent(customerId)}`, origin ? { state: { listOrigin: origin, profileBackSteps: 1 } } : undefined);
     await loadCustomerProfile(customerId);
   }
 
@@ -1586,6 +1586,8 @@ function App() {
           listOrigin: location.state.listOrigin,
           navigationToken: customerNavigation.token,
           navigationPosition: data.position,
+          profileBackSteps: (Number.isSafeInteger(location.state.profileBackSteps) && location.state.profileBackSteps > 0
+            ? location.state.profileBackSteps : 1) + 1,
         },
       });
     } catch (error) {
@@ -3471,7 +3473,10 @@ function App() {
                   </nav>
                 )}
               </div>
-              <button type="button" className="outline-btn customer-profile-back-btn" onClick={() => navigate(-1)}>
+              <button type="button" className="outline-btn customer-profile-back-btn" onClick={() => {
+                const steps = location.state?.profileBackSteps;
+                navigate(Number.isSafeInteger(steps) && steps > 0 && steps <= window.history.state?.idx ? -steps : -1);
+              }}>
                 <ArrowLeft size={16} aria-hidden="true" />
                 <span>Back</span>
               </button>
