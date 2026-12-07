@@ -43,7 +43,9 @@ test('deactivation navigation, unread state, tabs and role controls', { skip: !b
     else if (path === '/deactivation-tickets') {
       requests.push(Object.fromEntries(url.searchParams));
       const offset = Number(url.searchParams.get('offset'));
-      body = { tickets: [{ ...ticket, ticketCode: offset ? 'DT-002' : 'DT-001' }], total: 21, hasMore: !offset };
+      body = url.searchParams.get('search') === 'EMPTY'
+        ? { tickets: [], total: 0, hasMore: false }
+        : { tickets: [{ ...ticket, ticketCode: offset ? 'DT-002' : 'DT-001' }], total: 21, hasMore: !offset };
     } else if (path === '/deactivation-tickets/ticket') body = { ticket };
     else if (path === '/dashboard/summary') body = {};
     else body = { records: [], cres: [], ccms: [] };
@@ -55,6 +57,9 @@ test('deactivation navigation, unread state, tabs and role controls', { skip: !b
     await page.getByRole('button', { name: /Deactivation/ }).click();
     await page.getByRole('heading', { name: 'Deactivation', exact: true }).waitFor();
     await page.getByText('DT-001').waitFor();
+    await page.getByRole('tab', { name: 'Pending' }).click();
+    assert.equal(await page.getByText('DT-001').count(), 1);
+    assert.equal(await page.getByText('21 requests').count(), 1);
     assert.equal(await page.getByLabel('Unread deactivation tickets').count(), 0);
     await page.getByRole('button', { name: 'Next', exact: true }).click();
     await page.getByText('DT-002').waitFor();
@@ -62,9 +67,20 @@ test('deactivation navigation, unread state, tabs and role controls', { skip: !b
     await page.getByLabel('Search ticket ID, registration or customer').fill('REG');
     await page.waitForTimeout(500);
     assert.ok(requests.some((query) => query.status === 'ACCEPTED' && query.search === 'REG' && query.offset === '0'));
+    await page.getByLabel('Search ticket ID, registration or customer').fill('EMPTY');
+    await page.getByRole('heading', { name: 'No matching requests' }).waitFor();
+    assert.equal(await page.getByText('No pages').count(), 1);
+    assert.equal(await page.getByRole('button', { name: 'Next', exact: true }).isDisabled(), true);
+    await page.getByRole('button', { name: 'Clear search', exact: true }).click();
+    await page.getByText('DT-001').waitFor();
+    assert.equal(await page.getByLabel('Search ticket ID, registration or customer').inputValue(), '');
     await page.getByRole('tab', { name: 'Pending' }).click();
     await page.getByText('DT-002').waitFor();
     assert.equal(await page.getByLabel('Search ticket ID, registration or customer').inputValue(), '');
+    await page.setViewportSize({ width: 390, height: 844 });
+    const searchBox = await page.getByLabel('Search ticket ID, registration or customer').boundingBox();
+    assert.ok(searchBox && searchBox.x >= 0 && searchBox.x + searchBox.width <= 390);
+    assert.equal(await page.getByRole('button', { name: 'Previous', exact: true }).isVisible(), true);
     await page.getByRole('button', { name: 'View' }).click();
     await page.getByRole('button', { name: 'Approve' }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Reject' }).isDisabled(), true);

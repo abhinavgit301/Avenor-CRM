@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { ClipboardList, Search, X } from 'lucide-react';
 import api from '../../lib/api.js';
 import DeactivationRequestButton from '../DeactivationRequestButton.jsx';
 
@@ -10,7 +11,7 @@ export default function DeactivationPage({ role, onChanged }) {
   const [tab, setTab] = useState('Pending');
   const [filters, setFilters] = useState(initialFilters);
   const [result, setResult] = useState({ tickets: [], total: 0 });
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState(null);
   const [detailError, setDetailError] = useState('');
@@ -73,36 +74,77 @@ export default function DeactivationPage({ role, onChanged }) {
   }
 
   const pages = Math.ceil(result.total / 20);
-  const updateFilter = (changes) => setFilters((current) => ({ ...current, [tab]: { ...current[tab], ...changes } }));
+  const updateFilter = (changes) => {
+    setLoading(true);
+    setError('');
+    setFilters((current) => ({ ...current, [tab]: { ...current[tab], ...changes } }));
+  };
   return (
-    <section className="panel">
-      <div className="customer-profile-tabs" role="tablist" aria-label="Deactivation tickets">
+    <section className="panel deactivation-panel">
+      <div className="deactivation-intro">
+        <div>
+          <h3>Deactivation requests</h3>
+          <p>Track and review vehicle deactivation requests.</p>
+        </div>
+      </div>
+      <div className="customer-profile-tabs deactivation-tabs" role="tablist" aria-label="Deactivation tickets">
         {tabs.map((name) => <button key={name} type="button" role="tab" aria-selected={tab === name}
           className={`customer-profile-tab ${tab === name ? 'active' : ''}`}
-          onClick={() => { setTab(name); setSelected(null); setResult({ tickets: [], total: 0 }); }}>{name}</button>)}
+          onClick={() => {
+            if (name === tab) return;
+            setLoading(true);
+            setError('');
+            setTab(name);
+            setSelected(null);
+            setResult({ tickets: [], total: 0 });
+          }}>{name}</button>)}
       </div>
-      <label>Search ticket ID, registration or customer
-        <input value={search} maxLength="200" onChange={(event) => updateFilter({ search: event.target.value, page: 0 })} />
-      </label>
+      <div className="deactivation-toolbar">
+        <div className="deactivation-search">
+          <label htmlFor="deactivation-search">Search ticket ID, registration or customer</label>
+          <span className="deactivation-search-field">
+            <Search size={18} aria-hidden="true" />
+            <input id="deactivation-search" type="search" value={search} maxLength="200" placeholder="Search requests"
+              onChange={(event) => updateFilter({ search: event.target.value, page: 0 })} />
+            {search && <button type="button" className="deactivation-clear-search" aria-label="Clear search input"
+              onClick={() => updateFilter({ search: '', page: 0 })}><X size={16} aria-hidden="true" /></button>}
+          </span>
+        </div>
+        {!loading && !error && <p className="deactivation-count" aria-live="polite">
+          {result.total} {result.total === 1 ? 'request' : 'requests'}
+        </p>}
+      </div>
       {error && <p className="form-alert error" role="alert">{error}</p>}
-      {loading && <p role="status">Loading tickets…</p>}
-      <div className="table-scroll"><table>
-        <thead><tr><th>Ticket</th><th>Customer</th><th>Registration</th><th>Status</th><th>Submitted</th><th /></tr></thead>
+      {loading && <p className="deactivation-loading" role="status">Loading tickets…</p>}
+      {result.tickets.length > 0 && <div className="table-scroll deactivation-table"><table>
+        <thead><tr><th>Ticket</th><th>Customer</th><th>Registration</th><th>Status</th><th>Submitted</th><th><span className="deactivation-visually-hidden">Actions</span></th></tr></thead>
         <tbody>
           {result.tickets.map((ticket) => <tr key={ticket.id}>
-            <td>{ticket.ticketCode}</td><td>{ticket.customerNameSnapshot}</td><td>{ticket.registrationSnapshot || '—'}</td>
-            <td>{ticket.status}</td><td>{dateText(ticket.createdAt)}</td>
-            <td><button type="button" className="outline-btn compact-btn" onClick={() => openTicket(ticket)}>View</button></td>
+            <td className="deactivation-ticket-code">{ticket.ticketCode}</td><td>{ticket.customerNameSnapshot}</td><td>{ticket.registrationSnapshot || '—'}</td>
+            <td><span className={`deactivation-status deactivation-status-${ticket.status.toLowerCase()}`}>{ticket.status}</span></td><td>{dateText(ticket.createdAt)}</td>
+            <td><button type="button" className="outline-btn compact-btn" aria-label={`View ${ticket.ticketCode}`} onClick={() => openTicket(ticket)}>View</button></td>
           </tr>)}
-          {!loading && !result.tickets.length && <tr><td colSpan="6" className="empty-state">No tickets found.</td></tr>}
         </tbody>
-      </table></div>
-      <div className="form-actions">
-        <button type="button" className="outline-btn" disabled={loading || page === 0} onClick={() => updateFilter({ page: page - 1 })}>Previous</button>
-        <span>Page {pages ? page + 1 : 0} of {pages}</span>
-        <button type="button" className="outline-btn" disabled={loading || !result.hasMore} onClick={() => updateFilter({ page: page + 1 })}>Next</button>
+      </table></div>}
+      {!loading && !error && !result.tickets.length && <div className="deactivation-empty">
+        <span className="deactivation-empty-icon"><ClipboardList size={23} aria-hidden="true" /></span>
+        <h4>{search ? 'No matching requests' : `No ${tab === 'All' ? '' : `${tab.toLowerCase()} `}requests yet`}</h4>
+        <p>{search ? 'Try a different ticket ID, registration or customer name.' : 'Requests will appear here when they are available.'}</p>
+        {search && <button type="button" className="text-link" onClick={() => updateFilter({ search: '', page: 0 })}>Clear search</button>}
+      </div>}
+      <div className="deactivation-pagination">
+        <span className="deactivation-pagination-summary">
+          {!loading && !error && result.total > 0
+            ? `Showing ${page * 20 + 1}–${Math.min(page * 20 + result.tickets.length, result.total)} of ${result.total}`
+            : ''}
+        </span>
+        <div className="deactivation-pagination-controls">
+          <button type="button" className="outline-btn" disabled={loading || page === 0} onClick={() => updateFilter({ page: page - 1 })}>Previous</button>
+          <span>{pages ? `Page ${page + 1} of ${pages}` : 'No pages'}</span>
+          <button type="button" className="outline-btn" disabled={loading || !result.hasMore} onClick={() => updateFilter({ page: page + 1 })}>Next</button>
+        </div>
       </div>
-      {selected && <section className="panel" aria-label="Ticket details">
+      {selected && <section className="panel deactivation-details" aria-label="Ticket details">
         <div className="panel-header"><h3>{selected.ticketCode}</h3><button type="button" className="outline-btn" onClick={() => setSelected(null)}>Close</button></div>
         {detailError && <p className="form-alert error" role="alert">{detailError}</p>}
         <dl className="master-detail-grid">
