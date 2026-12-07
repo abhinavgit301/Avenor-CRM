@@ -47,6 +47,7 @@ function row(id, { customerId = 'customer-shared', saleDate = null, visits = [],
 function installMocks(t, rows, milestones = []) {
   const calls = { master: [], events: [], milestones: [] };
   const replacements = [
+    [prisma.physicalVehicle, 'findMany', async () => []],
     [prisma.masterCallList, 'findMany', async ({ select, where }) => {
       calls.master.push({ select, where });
       if (!select.vehicle) return rows.map(({ id, vin }) => ({ id, vin }));
@@ -141,6 +142,62 @@ test('due list status ordering precedes due-date ordering when enabled', async (
   const first = await request(getDueCallList, { window: '6m', limit: '1' });
   const second = await request(getDueCallList, { window: '6m', limit: '1', cursor: first.nextCursor });
   assert.deepEqual([...first.records, ...second.records].map(({ id }) => id), ['pending', 'contacted']);
+});
+
+test('Already Serviced uses existing cohort resolution on Master and due lists when status flag is off', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const visit = {
+    id: 'serviced-visit', ccmId: 'ccm-test', visitDate: new Date(2026, 5, 5),
+    importedDetails: { workType: 'Paid Service' },
+  };
+  const serviced = row('serviced', { visits: [visit] });
+  serviced.vehicle.serviceContactStatus = 'serviced';
+  serviced.vehicle.serviceStatusCohort = '6m:2026-12';
+  const nextCohort = row('later', { visits: [visit] });
+  nextCohort.vehicle.serviceContactStatus = 'serviced';
+  nextCohort.vehicle.serviceStatusCohort = '1y:2026-06';
+  const legacy = row('legacy', { visits: [visit] });
+  legacy.status = 'follow-up';
+  legacy.vehicle.serviceContactStatus = 'contacted';
+  installMocks(t, [serviced, nextCohort, legacy]);
+
+  const master = await request(getCallList, {});
+  const due = await request(getDueCallList, { window: '6m' });
+  for (const result of [master, due]) {
+    const records = new Map(result.records.map((record) => [record.id, record]));
+    assert.equal(records.get('serviced').status, 'serviced');
+    assert.equal(records.get('later').status, 'pending');
+    assert.equal(records.get('legacy').status, 'follow-up');
+  }
+  assert.equal(due.records.find(({ id }) => id === 'serviced').serviceCohortKey, '6m:2026-12');
+});
+
+test('master and due reads reflect an Already Serviced call without stale caches', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const visit = {
+    id: 'fresh-visit', ccmId: 'ccm-test', visitDate: new Date(2026, 5, 5),
+    importedDetails: { workType: 'Paid Service' },
+  };
+  const entry = row('fresh', { visits: [visit] });
+  installMocks(t, [entry]);
+  const originalTransaction = prisma.$transaction;
+  prisma.$transaction = async (fn) => fn({
+    $executeRaw: async () => {},
+    masterCallList: prisma.masterCallList,
+    user: prisma.user,
+  });
+  t.after(() => { prisma.$transaction = originalTransaction; });
+
+  assert.equal((await request(getCallList, {})).records[0].status, 'pending');
+  assert.equal((await request(getDueCallList, { window: '6m' })).records[0].status, 'pending');
+  entry.vehicle.serviceContactStatus = 'serviced';
+  entry.vehicle.serviceStatusCohort = '6m:2026-12';
+  assert.equal((await request(getCallList, {})).records[0].status, 'serviced');
+  assert.equal((await request(getDueCallList, { window: '6m' })).records[0].status, 'serviced');
+  assert.equal((await request(getCallList, { fresh: '1' })).records[0].status, 'serviced');
+  assert.equal((await request(getDueCallList, { window: '6m', fresh: '1' })).records[0].status, 'serviced');
+  assert.equal((await request(getCallList, {})).records[0].status, 'serviced');
+  assert.equal((await request(getDueCallList, { window: '6m' })).records[0].status, 'serviced');
 });
 
 test('due classification uses shared physical-vehicle history with the existing CCM visit scope', async (t) => {

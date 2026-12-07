@@ -22,6 +22,25 @@ test('service outcomes update only the intended status', () => {
   }
   assert.equal(statusForServiceCall('FOLLOW_UP_LATER', new Date()), 'follow-up');
   assert.equal(statusForServiceCall('CALLBACK', new Date()), 'follow-up');
+  assert.equal(statusForServiceCall('ALREADY_SERVICED', null), 'serviced');
+});
+
+test('serviced applies to its current cohort and a later due cohort starts pending', () => {
+  const now = new Date(2026, 10, 14);
+  const vehicle = { serviceContactStatus: 'serviced', serviceStatusCohort: serviceCohortKey('6m', now) };
+  assert.equal(resolveServiceContactStatus(vehicle, '6m', now), 'serviced');
+  assert.equal(resolveServiceContactStatus(vehicle, '1y', new Date(2027, 4, 14)), 'pending');
+});
+
+test('serviced sorts after existing statuses and can be used in a due cursor', () => {
+  const records = ['serviced', 'pending', 'appointment'].map((status) => ({
+    id: status, status, dueDate: new Date(2026, 10, 15),
+  })).sort(compareByServiceStatusThenDueDate);
+  assert.deepEqual(records.map(({ status }) => status), ['pending', 'appointment', 'serviced']);
+  const serviced = records.at(-1);
+  const cursor = decodeDueCursor(Buffer.from(JSON.stringify([serviced.dueDate.toISOString(), serviced.id, serviced.status])).toString('base64url'));
+  assert.equal(cursor.status, 'serviced');
+  assert.deepEqual(paginateByCursor(records, { limit: 1, cursor, statusOrdering: true }).records, []);
 });
 
 test('new cohorts reset earlier statuses and master status matches the active cohort', () => {

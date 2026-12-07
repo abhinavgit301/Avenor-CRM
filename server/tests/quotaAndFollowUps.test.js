@@ -30,7 +30,7 @@ test('actuals can exceed targets and are never capped', () => {
 });
 
 test('a call is picked up unless nobody answered or the number was wrong', () => {
-  for (const outcome of ['CONTACTED', 'CALLBACK', 'NOT_INTERESTED', 'APPOINTMENT_SET', 'FOLLOW_UP_LATER', 'OTHER']) assert.equal(isAnsweredOutcome(outcome), true, outcome);
+  for (const outcome of ['CONTACTED', 'CALLBACK', 'NOT_INTERESTED', 'APPOINTMENT_SET', 'FOLLOW_UP_LATER', 'OTHER', 'ALREADY_SERVICED']) assert.equal(isAnsweredOutcome(outcome), true, outcome);
   for (const outcome of ['NO_RESPONSE', 'WRONG_NUMBER', null, undefined]) assert.equal(isAnsweredOutcome(outcome), false, String(outcome));
 });
 
@@ -143,6 +143,25 @@ test('warranty and free-service calls must name the vehicle that the case belong
   const free = validateCallLogPayload({ ...base, callSource: 'FREE_SERVICE', vehicleId: 'v1', milestoneId: 'm1' }).value;
   assert.equal(free.milestoneId, 'm1');
   assert.equal(validateCallLogPayload({ ...base, callSource: 'SERVICE', vehicleId: 'v1', milestoneId: 'm1' }).value.milestoneId, null, 'milestones only attach to free-service calls');
+});
+
+test('Already Serviced requires an originating list, vehicle, and matching cohort or milestone', () => {
+  const base = { customerId: 'c1', outcome: 'ALREADY_SERVICED', vehicleId: 'v1', originRecordId: 'r1' };
+  assert.match(validateCallLogPayload({ ...base, vehicleId: '' }).error, /vehicle/);
+  assert.match(validateCallLogPayload({ ...base, callOrigin: 'WARRANTY' }).error, /originating list/);
+  assert.match(validateCallLogPayload({ ...base, callOrigin: 'SIX_MONTH' }).error, /cohort/);
+  assert.match(validateCallLogPayload({ ...base, callOrigin: 'SIX_MONTH', expectedCohortKey: '1y:2026-11' }).error, /cohort/);
+  assert.match(validateCallLogPayload({ ...base, callOrigin: 'MASTER', followUpAt: '2026-11-05T10:00:00Z' }).error, /follow-up/);
+  assert.match(validateCallLogPayload({ ...base, callOrigin: 'MASTER', nextAction: 'appointment' }).error, /appointment/);
+  assert.match(validateCallLogPayload({ ...base, callOrigin: 'FREE_SERVICE', callSource: 'FREE_SERVICE' }).error, /milestone/);
+  for (const context of [
+    { callOrigin: 'MASTER' },
+    { callOrigin: 'SIX_MONTH', expectedCohortKey: '6m:2026-11' },
+    { callOrigin: 'ONE_YEAR', expectedCohortKey: '1y:2026-11' },
+    { callOrigin: 'FREE_SERVICE', callSource: 'FREE_SERVICE', milestoneId: 'm1' },
+  ]) {
+    assert.equal(validateCallLogPayload({ ...base, ...context }).value.outcome, 'ALREADY_SERVICED');
+  }
 });
 
 test('follow-ups carry their source, vehicle and milestone', () => {

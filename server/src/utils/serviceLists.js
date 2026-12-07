@@ -278,6 +278,7 @@ export async function findMissedWarrantyCases({
   year,
   month,
   now = new Date(),
+  eligibilityAsOf = null,
   timeZone = getWorkshopTimezone(),
   db = prisma,
 }) {
@@ -290,6 +291,9 @@ export async function findMissedWarrantyCases({
   const vehicles = await db.vehicle.findMany({
     where: {
       ...vehicleScope,
+      physicalVehicle: { is: eligibilityAsOf
+        ? { OR: [{ deactivatedAt: null }, { deactivatedAt: { gt: eligibilityAsOf } }] }
+        : { deactivatedAt: null } },
       saleDate: { gte: saleFrom, lt: saleTo },
       masterCallListEntries: { some: scope },
     },

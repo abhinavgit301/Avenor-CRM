@@ -593,6 +593,7 @@ export async function importRepairOrders(req, res) {
               data: {
                 vin,
                 physicalVehicleId: physicalVehicle.id,
+                status: physicalVehicle.deactivatedAt ? 'INACTIVE' : 'ACTIVE',
                 registrationNumber,
                 make: String(row.make || '').trim() || '-',
                 model: String(row.model || '').trim() || '-',

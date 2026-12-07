@@ -34,7 +34,7 @@ const ServiceListRow = memo(function ServiceListRow({
             </span>
           </td>
           <td>{formatDate(record.callingStartDate)}</td>
-          <td>{record.lastCall ? `${formatDate(record.lastCall.createdAt)} · ${formatOutcome(record.lastCall.outcome)}` : record.callStatus}</td>
+          <td>{record.callStatus === 'Contacted' || record.lastCall?.outcome === 'ALREADY_SERVICED' ? <><div>Contacted</div>{record.lastCall && <div>{formatDate(record.lastCall.createdAt)} · {formatOutcome(record.lastCall.outcome)}</div>}</> : record.lastCall ? `${formatDate(record.lastCall.createdAt)} · ${formatOutcome(record.lastCall.outcome)}` : record.callStatus}</td>
         </>
       ) : (
         <>
@@ -47,7 +47,7 @@ const ServiceListRow = memo(function ServiceListRow({
       <td>{record.followUp ? `Scheduled ${followUpQueue ? formatWorkshopDate(record.followUp.followUpAt, workshopTimeZone, true) : new Date(record.followUp.followUpAt).toLocaleString()}` : '—'}</td>
       <td>
         {isCcm ? record.assigneeName || 'Unassigned' : (
-          <button type="button" className="icon-btn call-icon-btn" aria-label={`Call ${record.name}`} title="Call customer" disabled={!record.customerId} onClick={() => onOpenCustomer({ ...record, callSource: isFree ? 'FREE_SERVICE' : 'WARRANTY' }, 'call')}>
+          <button type="button" className="icon-btn call-icon-btn" aria-label={`Call ${record.name}`} title="Call customer" disabled={!record.customerId} onClick={() => onOpenCustomer({ ...record, callSource: isFree ? 'FREE_SERVICE' : 'WARRANTY' }, 'call', !followUpQueue && isFree)}>
             <PhoneCall size={17} aria-hidden="true" />
           </button>
         )}

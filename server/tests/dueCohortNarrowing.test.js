@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prisma } from '../src/config/prisma.js';
+
 import { classifyDueCohorts, loadCallListRecords, loadDueCohorts } from '../src/controllers/recordsController.js';
 import {
   compareByDueDateThenId,
@@ -10,6 +11,12 @@ import {
 } from '../src/utils/pagination.js';
 import { classifyServiceDue, dueCohortServiceDateRanges } from '../src/utils/serviceDue.js';
 import { getServiceLifecycle } from '../src/utils/serviceCalendar.js';
+
+test.beforeEach((t) => {
+  const original = prisma.physicalVehicle.findMany;
+  prisma.physicalVehicle.findMany = async () => [];
+  t.after(() => { prisma.physicalVehicle.findMany = original; });
+});
 
 test('cohort date ranges contain every lastServiceDate classifyServiceDue accepts', () => {
   let accepted = 0;

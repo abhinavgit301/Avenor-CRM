@@ -14,15 +14,15 @@ function fakeTransaction(existing) {
   };
 }
 
-test('findOrCreatePhysicalVehicle selects only id and vin so it works before the lastServiceDate migration', async () => {
+test('findOrCreatePhysicalVehicle selects the lifecycle marker without selecting lastServiceDate', async () => {
   const found = fakeTransaction({ id: 'pv1', vin: 'VIN1' });
   assert.deepEqual(await findOrCreatePhysicalVehicle(found, 'vin1'), { id: 'pv1', vin: 'VIN1' });
-  assert.deepEqual(found.calls[0][1].select, { id: true, vin: true });
+  assert.deepEqual(found.calls[0][1].select, { id: true, vin: true, deactivatedAt: true });
 
   const created = fakeTransaction(null);
   await findOrCreatePhysicalVehicle(created, 'vin2');
   assert.deepEqual(created.calls.map(([name]) => name), ['findUnique', 'create']);
-  for (const [, args] of created.calls) assert.deepEqual(args.select, { id: true, vin: true });
+  for (const [, args] of created.calls) assert.deepEqual(args.select, { id: true, vin: true, deactivatedAt: true });
 });
 
 test('multi-VIN locks use normalized, deduplicated keys in sequential order', async () => {

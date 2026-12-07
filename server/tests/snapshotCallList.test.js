@@ -93,6 +93,7 @@ test('snapshot loader canonicalizes before loading scoped shared history and pre
   let query;
   const db = {
     masterCallList: { findMany: async ({ take }) => { assert.equal(take, 500); return rows; } },
+    physicalVehicle: { findMany: async () => [] },
     workshopVisit: { findMany: async (args) => {
       query = args;
       return [{ physicalVehicleId: 'physical', visitDate: date, importedDetails: { workType: 'Paid Service' } }];

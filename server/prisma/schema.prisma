@@ -20,6 +20,17 @@ enum VehicleStatus {
   ARCHIVED
 }
 
+enum DeactivationTicketStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+}
+
+enum DeactivationReason {
+  CAR_SOLD
+  OTHER
+}
+
 enum AppointmentStatus {
   PENDING
   CONFIRMED
@@ -37,6 +48,7 @@ enum CallOutcome {
   FOLLOW_UP_LATER
   NO_RESPONSE
   OTHER
+  ALREADY_SERVICED
 }
 
 // Which customer list a call or follow-up originated from. 1-Year and 6-Month Due both use SERVICE.
@@ -143,6 +155,7 @@ model Customer {
   followUps          FollowUp[]
   appointments       Appointment[]
   monthlyDataEntries MonthlyCustomerDataEntry[]
+  deactivationTickets VehicleDeactivationTicket[]
 
   @@map("customers")
 }
@@ -150,12 +163,14 @@ model Customer {
 model PhysicalVehicle {
   id        String   @id @default(cuid())
   vin       String   @unique
+  deactivatedAt DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   vehicles       Vehicle[]
   workshopVisits WorkshopVisit[]
   milestones     FreeServiceMilestone[]
+  deactivationTickets VehicleDeactivationTicket[]
 
   @@map("physical_vehicles")
 }
@@ -190,6 +205,7 @@ model Vehicle {
   masterCallListEntries MasterCallList[]
   monthlyDataEntries    MonthlyCustomerDataEntry[]
   freeServiceMilestones FreeServiceMilestone[]
+  deactivationTickets   VehicleDeactivationTicket[]
 
   @@unique([physicalVehicleId, ccmId])
   @@unique([ccmId, registrationNumber])
@@ -198,6 +214,63 @@ model Vehicle {
   @@index([saleDate])
   @@index([physicalVehicleId])
   @@map("vehicles")
+}
+
+model VehicleDeactivationTicket {
+  id                    String                   @id @default(cuid())
+  ticketNumber          Int                      @unique @default(autoincrement())
+  ticketCode            String                   @unique @default(dbgenerated())
+  vehicleId             String
+  physicalVehicleId     String
+  customerId            String
+  registrationSnapshot  String?
+  vinSnapshot           String
+  customerNameSnapshot  String
+  customerMobileSnapshot String?
+  createdById           String
+  createdByNameSnapshot String
+  createdByUsernameSnapshot String?
+  submittedCcmId        String
+  reason                DeactivationReason
+  reportedSaleDate      DateTime?
+  remarks               String?
+  status                DeactivationTicketStatus @default(PENDING)
+  assignmentVersion     Int                      @default(0)
+  previousTicketId      String?
+  decisionById          String?
+  decisionByNameSnapshot String?
+  decisionByUsernameSnapshot String?
+  decisionAt            DateTime?
+  rejectionRemarks      String?
+  createdAt             DateTime                 @default(now())
+  updatedAt             DateTime                 @updatedAt
+
+  vehicle         Vehicle @relation(fields: [vehicleId, physicalVehicleId], references: [id, physicalVehicleId], onDelete: Restrict)
+  physicalVehicle PhysicalVehicle @relation(fields: [physicalVehicleId], references: [id], onDelete: Restrict)
+  customer        Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  previousTicket  VehicleDeactivationTicket? @relation("DeactivationResubmission", fields: [previousTicketId], references: [id], onDelete: Restrict)
+  resubmissions   VehicleDeactivationTicket[] @relation("DeactivationResubmission")
+  reads           DeactivationTicketRead[]
+
+  @@index([createdById, status, createdAt, id], map: "vehicle_deactivation_tickets_creator_status_time_idx")
+  @@index([vehicleId, status, createdAt, id], map: "vehicle_deactivation_tickets_vehicle_status_time_idx")
+  @@index([status, createdAt, id], map: "vehicle_deactivation_tickets_status_time_idx")
+  @@index([previousTicketId], map: "vehicle_deactivation_tickets_previous_idx")
+  @@map("vehicle_deactivation_tickets")
+}
+
+model DeactivationTicketRead {
+  ticketId  String
+  ccmUserId String
+  ccmId     String
+  assignmentVersion Int @default(0)
+  readAt    DateTime @default(now())
+
+  ticket VehicleDeactivationTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@id([ticketId, ccmUserId, ccmId])
+  @@index([ccmUserId, ccmId], map: "deactivation_ticket_reads_user_ccm_idx")
+  @@map("deactivation_ticket_reads")
 }
 
 // One row per vehicle per free-service milestone (1 = sale + 2 months, 2 = sale + 1 year, 3 = sale + 2 years).

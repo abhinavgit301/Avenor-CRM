@@ -31,7 +31,7 @@ test('service actions and appointment retries are transactional', { skip: !datab
       importedDetails: { workType: 'Paid Service' },
     },
   });
-  await prisma.masterCallList.create({
+  const masterEntry = await prisma.masterCallList.create({
     data: { customerName: customer.fullName, mobileNumber: '0000000000', vin: id, ccmId: id, vehicleId: vehicle.id },
   });
   const response = () => ({
@@ -153,6 +153,22 @@ test('service actions and appointment retries are transactional', { skip: !datab
     await createAppointment({ user, body: disabledBody }, disabledRetry);
     assert.equal(disabledRetry.body.appointment.id, disabledFirst.body.appointment.id);
     assert.equal((await state()).serviceContactStatus, 'follow-up');
+    const saved = await call('ALREADY_SERVICED', {
+      callOrigin: 'SIX_MONTH',
+      originRecordId: masterEntry.id,
+      expectedCohortKey: `6m:${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`,
+    });
+    assert.equal((await state()).serviceContactStatus, 'serviced');
+    const audit = await prisma.auditLog.findFirst({ where: { entityType: 'CallLog', entityId: saved.body.callLog.id } });
+    assert.equal(JSON.parse(audit.details).callOrigin, 'SIX_MONTH');
+    invalidateCallListCache();
+    const updatedMaster = response();
+    const updatedDue = response();
+    await getCallList({ user, query: {} }, updatedMaster);
+    await getDueCallList({ user, query: { window: '6m' } }, updatedDue);
+    assert.equal(updatedMaster.body.records.find((row) => row.vehicleId === vehicle.id)?.status, 'serviced');
+    assert.equal(updatedDue.body.records.find((row) => row.vehicleId === vehicle.id)?.status, 'serviced');
+    assert.equal(await prisma.workshopVisit.count({ where: { physicalVehicleId: physical.id } }), 1);
   } finally {
     await prisma.$disconnect();
   }

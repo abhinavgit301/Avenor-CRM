@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { assertRealRelease, consumeNonce, verifiedClaims } from '../migration-authorization.mjs';
 
@@ -14,7 +16,7 @@ const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' });
 function signedAuthorization(overrides = {}) {
   const claims = {
     version: 1,
-    repository: 'abhinavgit301/Lakshmi-Hyundai-CRM',
+    repository: 'abhinavgit301/Avenor-CRM',
     event: 'workflow_dispatch',
     ref: 'refs/heads/main',
     environment: 'production',
@@ -45,6 +47,43 @@ test('rejects authorization bound to another release', () => {
     publicKeyPem,
     1100,
   ), /claims are invalid/);
+});
+
+test('rejects authorization bound to the former repository name', () => {
+  assert.throws(() => verifiedClaims(
+    signedAuthorization({ repository: 'abhinavgit301/Lakshmi-Hyundai-CRM' }),
+    releaseId,
+    commitSha,
+    publicKeyPem,
+    1100,
+  ), /claims are invalid/);
+});
+
+test('creates a signed authorization only for the renamed repository', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'avenor-auth-'));
+  try {
+    const output = path.join(root, 'authorization.json');
+    const script = fileURLToPath(new URL('../create-migration-authorization.mjs', import.meta.url));
+    const env = {
+      ...process.env,
+      MIGRATION_AUTH_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+      GITHUB_EVENT_NAME: 'workflow_dispatch',
+      GITHUB_REF: 'refs/heads/main',
+      GITHUB_REPOSITORY: 'abhinavgit301/Avenor-CRM',
+    };
+    const args = [script, output, releaseId, commitSha, '123', '1'];
+    const result = spawnSync(process.execPath, args, { env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(verifiedClaims(readFileSync(output, 'utf8'), releaseId, commitSha, publicKeyPem).repository, env.GITHUB_REPOSITORY);
+    const wrongRepository = spawnSync(process.execPath, [script, path.join(root, 'rejected.json'), releaseId, commitSha, '123', '1'], {
+      env: { ...env, GITHUB_REPOSITORY: 'abhinavgit301/Lakshmi-Hyundai-CRM' },
+      encoding: 'utf8',
+    });
+    assert.notEqual(wrongRepository.status, 0);
+    assert.match(wrongRepository.stderr, /approved manual main-branch deployment/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('rejects invalid release identifiers', () => {

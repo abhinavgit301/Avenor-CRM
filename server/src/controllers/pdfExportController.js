@@ -22,7 +22,7 @@ function drawReportHeader(doc, { title, subtitle, meta }) {
   doc.rect(40, 36, 515, 5).fill(PRIMARY_COLOR);
 
   doc.fontSize(18).fillColor(PRIMARY_COLOR).font('Helvetica-Bold')
-    .text('Lakshmi Hyundai Workshop CRM', 40, 48);
+    .text('AVENOR | WORKSHOP CRM', 40, 48);
 
   doc.fontSize(13).fillColor(TEXT_DARK).font('Helvetica-Bold')
     .text(title, 40, 72);
@@ -102,7 +102,7 @@ function applyPageNumbers(doc, reportName) {
     doc.switchToPage(i);
     doc.fontSize(8).fillColor(TEXT_MUTED).font('Helvetica')
       .text(
-        `Lakshmi Hyundai Workshop CRM · ${reportName} · Page ${i + 1} of ${range.count} · Generated on ${timestamp}`,
+        `AVENOR | WORKSHOP CRM · ${reportName} · Page ${i + 1} of ${range.count} · Generated on ${timestamp}`,
         40,
         785,
         { align: 'center', width: 515, lineBreak: false },

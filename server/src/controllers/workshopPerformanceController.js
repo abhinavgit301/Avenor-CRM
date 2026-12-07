@@ -2,7 +2,7 @@ import { prisma } from '../config/prisma.js';
 import { consolidateMasterCallListEntries } from '../utils/masterCallList.js';
 import { classifyServiceDue, getLatestServiceDate, getYearlyDueDate } from '../utils/serviceDue.js';
 
-const OUTCOMES = ['CONTACTED', 'CALLBACK', 'NOT_INTERESTED', 'WRONG_NUMBER', 'APPOINTMENT_SET', 'FOLLOW_UP_LATER', 'NO_RESPONSE', 'OTHER'];
+const OUTCOMES = ['CONTACTED', 'CALLBACK', 'NOT_INTERESTED', 'WRONG_NUMBER', 'APPOINTMENT_SET', 'FOLLOW_UP_LATER', 'NO_RESPONSE', 'OTHER', 'ALREADY_SERVICED'];
 
 function percent(part, whole) {
   return whole ? Math.min(100, Math.round((part / whole) * 100)) : 0;

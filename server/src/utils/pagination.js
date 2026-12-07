@@ -30,7 +30,7 @@ export function compareByDueDateThenId(left, right) {
   return left.dueDate - right.dueDate || String(left.id).localeCompare(String(right.id));
 }
 
-const STATUS_ORDER = { pending: 0, contacted: 1, 'follow-up': 2, appointment: 3 };
+const STATUS_ORDER = { pending: 0, contacted: 1, 'follow-up': 2, appointment: 3, serviced: 4 };
 
 export function compareByServiceStatusThenDueDate(left, right) {
   return (STATUS_ORDER[left.status] ?? 0) - (STATUS_ORDER[right.status] ?? 0)

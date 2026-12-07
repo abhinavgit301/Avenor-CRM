@@ -219,12 +219,14 @@ test('Free Service call status requires an answered attempt for that milestone',
   const today = workshopToday(new Date());
   const saleDate = new Date(today.getFullYear(), today.getMonth() - 2, today.getDate());
   const row = masterRow('call-status', saleDate);
-  const calls = installPrismaMocks(t, [row], [
+  const callLogs = [
     { milestoneId: 'milestone-1', outcome: 'NO_RESPONSE', createdAt: new Date('2026-12-01T10:00:00Z') },
     { milestoneId: 'milestone-1', outcome: 'WRONG_NUMBER', createdAt: new Date('2026-12-02T10:00:00Z') },
     { milestoneId: 'milestone-2', outcome: 'CONTACTED', createdAt: new Date('2026-12-01T10:00:00Z') },
     { milestoneId: 'milestone-2', outcome: 'NO_RESPONSE', createdAt: new Date('2026-12-02T10:00:00Z') },
-  ]);
+    { milestoneId: 'milestone-3', outcome: 'ALREADY_SERVICED', createdAt: new Date('2026-12-01T10:00:00Z') },
+  ];
+  const calls = installPrismaMocks(t, [row], callLogs);
   const originals = {
     transaction: prisma.$transaction,
     milestones: prisma.freeServiceMilestone.findMany,
@@ -254,7 +256,22 @@ test('Free Service call status requires an answered attempt for that milestone',
   assert.equal(byMilestone.get(1).lastCall.outcome, 'WRONG_NUMBER');
   assert.equal(byMilestone.get(2).callStatus, 'Called');
   assert.equal(byMilestone.get(2).lastCall.outcome, 'NO_RESPONSE');
-  assert.equal(byMilestone.get(3).callStatus, 'Not called');
+  assert.equal(byMilestone.get(3).callStatus, 'Contacted');
+  assert.equal(byMilestone.get(3).lastCall.outcome, 'ALREADY_SERVICED');
   assert.ok(milestones.every((milestone) => milestone.status === 'pending'));
   assert.ok(calls.callLog[0].where.milestoneId.in.includes('milestone-1'));
+  assert.equal(calls.callLog[0].where.callSource, 'FREE_SERVICE');
+  callLogs.push({ milestoneId: 'milestone-1', outcome: 'ALREADY_SERVICED', createdAt: new Date('2026-12-03T10:00:00Z') });
+  const refreshed = mockResponse();
+  await getFreeServiceList({
+    user: { id: 'free-call-status-test', role: 'CCM', ccmId: 'ccm-test' },
+    query: { fresh: '1' },
+  }, refreshed);
+  assert.equal(refreshed.body.records.find((record) => record.milestone === 1).callStatus, 'Contacted');
+  const normal = mockResponse();
+  await getFreeServiceList({
+    user: { id: 'free-call-status-test', role: 'CCM', ccmId: 'ccm-test' },
+    query: {},
+  }, normal);
+  assert.equal(normal.body.records.find((record) => record.milestone === 1).callStatus, 'Contacted');
 });

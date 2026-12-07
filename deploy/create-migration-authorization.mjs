@@ -11,7 +11,7 @@ if (!outputPath || !/^[0-9a-f]{40}$/.test(releaseId ?? '') ||
     !/^[0-9a-f]{40}$/.test(commitSha ?? '') ||
     !/^[0-9]+$/.test(runId ?? '') || !/^[0-9]+$/.test(runAttempt ?? '') ||
     eventName !== 'workflow_dispatch' || ref !== 'refs/heads/main' ||
-    repository !== 'abhinavgit301/Lakshmi-Hyundai-CRM' || !privateKeyPem) {
+    repository !== 'abhinavgit301/Avenor-CRM' || !privateKeyPem) {
   throw new Error('Migration authorization can only be created for an approved manual main-branch deployment.');
 }
 

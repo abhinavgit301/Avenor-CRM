@@ -73,6 +73,7 @@ function createDatabase({
       ...snapshotInvalidationMock(draft.invalidation),
       $queryRaw: async () => [],
       $queryRawUnsafe: async () => [],
+      vehicleDeactivationTicket: { count: async () => referenceCounts.vehicleDeactivationTicket || 0 },
       importBatch: {
         findUnique: async () => ({
           ...draft.batch,

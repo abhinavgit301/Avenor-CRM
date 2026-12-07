@@ -23,7 +23,6 @@ import { getWorkshopTimezone, workshopToday, zonedDateKey } from '../utils/works
 import { canAccessServiceSource } from '../utils/creServicePermissions.js';
 import { creCustomerWhere, creVehicleWhere } from '../utils/creAccess.js';
 import { filterServiceListRecords, paginateRecords, parsePagination } from '../utils/pagination.js';
-import { withCachedResponse } from '../utils/callListCache.js';
 import { readByIdBatches } from '../utils/readByIdBatches.js';
 import { creDueWhere, getVisibilityWhere, loadCallListRecords } from './recordsController.js';
 
@@ -99,7 +98,9 @@ function workflowVisibilityWhere(user) {
   return { id: 'no-access' };
 }
 
-export const getFreeServiceList = withCachedResponse('free-service', loadFreeServiceList, { kind: 'workflow' });
+export function getFreeServiceList(req, res) {
+  return loadFreeServiceList(req, res);
+}
 
 export async function loadFreeServiceList(req, res, { readOnly = false, db = prisma } = {}) {
   if (!canAccessServiceSource(req.user, 'FREE_SERVICE')) {
@@ -181,7 +182,7 @@ export async function loadFreeServiceList(req, res, { readOnly = false, db = pri
     }));
   const [calls, followUps] = ids.length
     ? await Promise.all([
-      readByIdBatches(ids, (batch) => db.callLog.findMany({ where: { ...workflowWhere, milestoneId: { in: batch } }, orderBy: { createdAt: 'desc' }, select: { milestoneId: true, outcome: true, createdAt: true } })),
+      readByIdBatches(ids, (batch) => db.callLog.findMany({ where: { ...workflowWhere, callSource: 'FREE_SERVICE', milestoneId: { in: batch } }, orderBy: { createdAt: 'desc' }, select: { milestoneId: true, outcome: true, createdAt: true } })),
       hasOpenFreeServiceFollowUps
         ? Promise.resolve(allOpenFollowUps)
         : readByIdBatches(ids, (batch) => db.followUp.findMany({ where: { ...workflowWhere, milestoneId: { in: batch }, status: 'pending' }, orderBy: { followUpAt: 'asc' }, select: { id: true, milestoneId: true, followUpAt: true } })),
@@ -196,7 +197,7 @@ export async function loadFreeServiceList(req, res, { readOnly = false, db = pri
     const followUp = openFollowUp.get(record.milestoneId);
     return {
       ...record,
-      callStatus: answeredCall ? 'Called' : 'Not called',
+      callStatus: answeredCall ? (answeredCall.outcome === 'ALREADY_SERVICED' ? 'Contacted' : 'Called') : 'Not called',
       lastCall: call ? { createdAt: call.createdAt, outcome: call.outcome } : null,
       followUp: followUp ? { id: followUp.id, followUpAt: followUp.followUpAt } : null,
     };
@@ -208,7 +209,9 @@ export async function loadFreeServiceList(req, res, { readOnly = false, db = pri
   });
 }
 
-export const getWarrantyList = withCachedResponse('warranty', loadWarrantyList, { kind: 'workflow' });
+export function getWarrantyList(req, res) {
+  return loadWarrantyList(req, res);
+}
 
 export async function loadWarrantyList(req, res, db = prisma) {
   if (!canAccessServiceSource(req.user, 'WARRANTY')) {

@@ -14,9 +14,9 @@ const safeEnvironment = {
 const ciEnvironment = {
   CI: 'true',
   GITHUB_ACTIONS: 'true',
-  GITHUB_REPOSITORY: 'abhinavgit301/Lakshmi-Hyundai-CRM',
+  GITHUB_REPOSITORY: 'abhinavgit301/Avenor-CRM',
   GITHUB_WORKFLOW: 'CI and controlled production deployment',
-  GITHUB_WORKFLOW_REF: 'abhinavgit301/Lakshmi-Hyundai-CRM/.github/workflows/deploy.yml@refs/heads/main',
+  GITHUB_WORKFLOW_REF: 'abhinavgit301/Avenor-CRM/.github/workflows/deploy.yml@refs/heads/main',
   NODE_ENV: 'test',
   DATABASE_URL: ['postgresql:', '', 'ci:ci@127.0.0.1:5432/status_test_ci?schema=public'].join('/'),
 };
@@ -57,6 +57,10 @@ test('refuses CI pushes for production, remote, or unapproved database targets',
   assert.match(getSchemaMutationError('push', {
     ...ciEnvironment,
     GITHUB_WORKFLOW_REF: 'other/repository/.github/workflows/deploy.yml@refs/heads/main',
+  }), /approved disposable local database/);
+  assert.match(getSchemaMutationError('push', {
+    ...ciEnvironment,
+    GITHUB_REPOSITORY: 'abhinavgit301/Lakshmi-Hyundai-CRM',
   }), /approved disposable local database/);
   assert.match(getSchemaMutationError('reset', ciEnvironment), /approved disposable local database/);
 });

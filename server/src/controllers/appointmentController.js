@@ -1,4 +1,5 @@
 import { prisma } from '../config/prisma.js';
+import { lockCallableVehicle } from '../utils/deactivationEligibility.js';
 import { appointmentVisibilityWhere, normalizeAppointmentRole } from '../utils/appointmentAccess.js';
 import { scopeCacheInvalidation } from '../utils/callListCache.js';
 import { validateAppointmentPayload, validateAppointmentUpdate } from '../utils/appointmentRules.js';
@@ -117,6 +118,7 @@ export async function createAppointment(req, res) {
   let result;
   try {
     result = await prisma.$transaction(async (transaction) => {
+      if (vehicle && !await lockCallableVehicle(transaction, vehicle)) return null;
       const appointment = await transaction.appointment.create({
         data: {
           customerId: customer?.id || null,
@@ -160,6 +162,7 @@ export async function createAppointment(req, res) {
     if (!result) throw error;
   }
 
+  if (!result) return res.status(409).json({ message: 'Vehicle is no longer active. Reload and try again.' });
   signalSnapshotRefresh();
   scopeCacheInvalidation(res, { ccmIds: [ccmId] });
   return res.status(201).json({ appointment: result });

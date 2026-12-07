@@ -38,8 +38,9 @@ import { lockNavigationRows } from '../utils/navigationRowLocks.js';
 import { conflictSqlstate } from '../utils/transactionConflictRetry.js';
 import { findOrCreatePhysicalVehicle } from '../utils/physicalVehicle.js';
 import { lockPhysicalVehicles, reconcilePhysicalVehicleMilestones } from '../utils/physicalVehicleMilestones.js';
-import { cachedCallList, cacheScopeCcm, scopeCacheInvalidation, withCachedResponse } from '../utils/callListCache.js';
-import { isServiceContactStatusEnabled, resolveServiceContactStatus } from '../utils/serviceContactStatus.js';
+import { cacheScopeCcm, invalidateCallListCache, scopeCacheInvalidation, withCachedResponse } from '../utils/callListCache.js';
+import { activeMasterRows, activePhysicalVehicleWhere } from '../utils/deactivationEligibility.js';
+import { isServiceContactStatusEnabled, resolveServiceContactStatus, serviceCohortKey } from '../utils/serviceContactStatus.js';
 import { invalidateSnapshotSourceWrite } from '../utils/performanceSnapshotState.js';
 import { signalSnapshotRefresh } from '../utils/performanceRefreshSignal.js';
 import { noteCreOwnershipChange } from '../utils/creCallAggregates.js';
@@ -676,7 +677,7 @@ async function loadDashboardSummary(req, res) {
         where: {
           createdAt: { gte: dayRange.start, lt: dayRange.end },
           callSource: { not: 'WARRANTY' },
-          outcome: { in: ['CONTACTED', 'CALLBACK', 'NOT_INTERESTED', 'APPOINTMENT_SET', 'FOLLOW_UP_LATER', 'OTHER'] },
+          outcome: { in: ['CONTACTED', 'CALLBACK', 'NOT_INTERESTED', 'APPOINTMENT_SET', 'FOLLOW_UP_LATER', 'OTHER', 'ALREADY_SERVICED'] },
         },
       }),
       prisma.appointment.groupBy({
@@ -811,6 +812,7 @@ export async function loadCallListRecords(
     snapshotTrace = null,
     selectionOnly = false,
     includeUpcomingAppointments = true,
+    eligibilityAsOf = null,
     db = prisma,
     maxSourceRows = null,
     maxVisitsPerVehicle = null,
@@ -860,11 +862,13 @@ export async function loadCallListRecords(
         customerId: true,
         model: true,
         saleDate: true,
-        ...(serviceStatusEnabled ? { serviceContactStatus: true, serviceStatusCohort: true } : {}),
+        serviceContactStatus: true,
+        serviceStatusCohort: true,
         registrationNumber: true,
         physicalVehicleId: true,
         physicalVehicle: {
           select: {
+            deactivatedAt: true,
             workshopVisits: {
               where: visitWhere,
               orderBy: latestWorkshopVisitOrderBy,
@@ -957,32 +961,33 @@ export async function loadCallListRecords(
       }
       : where;
     const take = maxSourceRows === null ? queryChunkSize : Math.min(queryChunkSize, maxSourceRows - sourceRows + 1);
-    const page = await db.masterCallList.findMany({
+    const rawPage = await db.masterCallList.findMany({
       where: pageWhere,
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take,
       select,
     });
-    sourceRows += page.length;
+    sourceRows += rawPage.length;
     if (maxSourceRows !== null && sourceRows > maxSourceRows) {
       throw new Error('Call list exceeds maxSourceRows.');
     }
     if (snapshotTrace) {
       snapshotPages += 1;
-      snapshotRows += page.length;
-      if (snapshotPages === 1 || snapshotPages % 10 === 0 || page.length < take) {
+      snapshotRows += rawPage.length;
+      if (snapshotPages === 1 || snapshotPages % 10 === 0 || rawPage.length < take) {
         snapshotTrace.emit('call_list_progress', { pages: snapshotPages, rows: snapshotRows });
       }
     }
-    if (!page.length) break;
+    if (!rawPage.length) break;
     if (memoryTracker) {
       const sample = callListMemorySnapshot();
       updateCallListMemoryPeak(memoryTracker.peak, sample);
       memoryTracker.metrics.memory = sample;
     }
-    const lastRow = page.at(-1);
-    const hasMoreRows = page.length === take;
+    const lastRow = rawPage.at(-1);
+    const hasMoreRows = rawPage.length === take;
     if (hasMoreRows) cursor = { createdAt: lastRow.createdAt, id: lastRow.id };
+    const page = await activeMasterRows(rawPage, db, eligibilityAsOf);
 
     const visitCcmIds = new Set();
     for (const row of page) {
@@ -1048,7 +1053,7 @@ export async function loadCallListRecords(
           ...(row.vehicle?.customer?.appointments || []),
         ].sort((left, right) => left.scheduledAt - right.scheduledAt)[0] || null,
         ccm: row.ccmId || 'Unassigned',
-        status: serviceStatusEnabled && row.vehicle
+        status: row.vehicle && (serviceStatusEnabled || row.vehicle.serviceContactStatus === 'serviced')
           ? resolveServiceContactStatus(row.vehicle, classifyServiceDue(serviceLifecycle.referenceDate, now), now)
           : row.status,
         assigneeId: row.ownerUserId,
@@ -1223,8 +1228,9 @@ async function readCallList(req, res, navigation, db = prisma) {
   if (validated.error) return res.status(400).json({ message: validated.error });
   const paginationResult = parsePagination(req.query);
   if (paginationResult.error) return res.status(400).json({ message: paginationResult.error });
+  if (req.query.fresh === '1') invalidateCallListCache({ ccmIds: [cacheScopeCcm(req.user)], kinds: ['master'] });
   if (navigation) Object.assign(paginationResult, { limit: 100001, offset: 0, hasPagination: true });
-  const loadPage = (key, loader, meta) => navigation ? loader() : cachedCallList(key, loader, meta);
+  const loadPage = (_key, loader) => loader();
   const role = normalizeRole(req.user?.role);
   const lifecycleDueFilter = ['6m', '1y', 'allDue', 'pastDue'].includes(validated.filters.dueCategory);
   if (isMasterCallListSqlEnabled() && !lifecycleDueFilter && !hasDateComponents(validated.filters)) {
@@ -1308,7 +1314,7 @@ export async function loadCallListPageTwoPhase({
       ...(selectedAllocationIds.length ? [{ id: { in: selectedAllocationIds } }] : []),
     ];
     const unassignedAllocations = queueScope.length ? await db.allocation.findMany({
-      where: { ccmId, status: 'assigned', creId: null, OR: queueScope },
+      where: { ccmId, status: 'assigned', creId: null, vehicle: { is: activePhysicalVehicleWhere }, OR: queueScope },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: {
         id: true,
@@ -1365,7 +1371,7 @@ async function loadCallListPageResponse({ user, scope, pagination, filters, narr
   if (normalizeRole(user?.role) === 'CCM') {
     const ccmId = user?.ccmId || 'no-access';
     const unassignedAllocations = await db.allocation.findMany({
-      where: { ccmId, status: 'assigned', creId: null },
+      where: { ccmId, status: 'assigned', creId: null, vehicle: { is: activePhysicalVehicleWhere } },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: {
         id: true,
@@ -1681,6 +1687,7 @@ export function classifyDueCohorts(records, asOf = new Date(), getLifecycle = ge
     .map(({ record, lastServiceDate }) => ({
       ...record,
       lastServiceDate,
+      serviceCohortKey: serviceCohortKey(window, asOf),
       dueDate: addMonths(lastServiceDate, window === '1y' ? 12 : 6),
     }))
     .sort(compareByDueDateThenId);
@@ -1696,14 +1703,6 @@ export function countOverdueRecords(records, now = new Date()) {
 
 // Only the CRE's own assigned vehicles (or, for a CCM, their whole team), classified from the
 // latest dated repair order.
-function dueMonthKey(asOf) {
-  return `${asOf.getFullYear()}-${asOf.getMonth()}`;
-}
-
-const cachedDueCallList = withCachedResponse('due', loadDueCallListResponse, {
-  cacheKeySuffix: (req) => dueMonthKey(req[DUE_AS_OF]),
-});
-
 export async function getDueCallList(req, res) {
   return readDueCallList(req, res, false);
 }
@@ -1715,11 +1714,12 @@ export async function getNavigationDueCallList(req, res) {
 async function readDueCallList(req, res, navigation) {
   const trace = createTimingTrace('due_call_list', process.env.DUE_CALL_LIST_TIMING_LOG);
   req[DUE_AS_OF] = new Date(Date.now());
-  req[DUE_BYPASS_CACHE] = navigation || process.env.DUE_CALL_LIST_CACHE_BYPASS === 'true'
+  if (req.query.fresh === '1') invalidateCallListCache({ ccmIds: [cacheScopeCcm(req.user)], kinds: ['master'] });
+  req[DUE_BYPASS_CACHE] = navigation || req.query.fresh === '1' || process.env.DUE_CALL_LIST_CACHE_BYPASS === 'true'
     || isDueConsistentReadsEnabled();
   if (trace) req[DUE_TRACE] = trace;
   try {
-    const handler = req[DUE_BYPASS_CACHE] ? loadDueCallListResponse : cachedDueCallList;
+    const handler = loadDueCallListResponse;
     return trace
       ? await traceDashboardPhase(trace, 'request', () => handler(req, res))
       : await handler(req, res);
@@ -1755,7 +1755,6 @@ async function loadDueCallListResponse(req, res) {
     ? getVisibilityWhere(req.user)
     : creDueWhere(req.user?.id, req.user?.ccmId);
   const asOf = req[DUE_AS_OF];
-  const cohortKey = `due-cohorts|${req.user?.id}|${role}|${req.user?.ccmId || ''}|${dueMonthKey(asOf)}`;
   const trace = req[DUE_TRACE];
   const loadCohorts = (db = prisma) => loadDueCohorts(where, asOf, req.user, { db, trace });
   const cohorts = await traceDashboardPhase(trace, 'cohort_cache', () => (
@@ -1770,7 +1769,7 @@ async function loadDueCallListResponse(req, res) {
         timeout: DUE_CONSISTENT_READ_TIMEOUT_MS,
         maxWait: DUE_CONSISTENT_READ_MAX_WAIT_MS,
       }))
-      : cachedCallList(cohortKey, loadCohorts, { kind: 'master', ccmId: cacheScopeCcm(req.user) })
+      : loadCohorts()
   ));
   const due = dueWindow === '1y' ? cohorts.oneYear : cohorts.sixMonth;
   const filtered = filterServiceListRecords(due, req.query);
@@ -2037,6 +2036,7 @@ export async function createManualCallListEntry(req, res) {
           data: {
             vin,
             physicalVehicleId: physicalVehicle.id,
+            status: physicalVehicle.deactivatedAt ? 'INACTIVE' : 'ACTIVE',
             registrationNumber: String(row.registrationNumber || '').trim().toUpperCase() || null,
             make: String(row.make || '').trim() || null,
             model: String(row.model || '').trim() || null,
@@ -2312,6 +2312,7 @@ async function serializeCustomerBatch(rows, { detail, database = prisma, dealerU
         vehicleCount: customer.vehicles?.length || 0,
         vehicles: (customer.vehicles || []).map(({ physicalVehicle, ...vehicle }) => ({
           ...vehicle,
+          status: physicalVehicle?.deactivatedAt ? 'INACTIVE' : vehicle.status,
           vehicleAgeMonths: getAgeInMonths(vehicle.saleDate, now),
           ...(detail ? {
             workshopVisits: (physicalVehicle?.workshopVisits || [])

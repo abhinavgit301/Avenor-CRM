@@ -7,6 +7,12 @@ import { getCreCallCounts } from '../src/utils/callMetrics.js';
 import { workshopDayRange } from '../src/utils/workshopTime.js';
 import { latestWorkshopVisitOrderBy } from '../src/utils/workshopVisitOrdering.js';
 
+test.beforeEach((t) => {
+  const original = prisma.physicalVehicle.findMany;
+  prisma.physicalVehicle.findMany = async () => [];
+  t.after(() => { prisma.physicalVehicle.findMany = original; });
+});
+
 async function getLegacyCallList(req, res) {
   const previousSqlFlag = process.env.MASTER_CALL_LIST_SQL_ENABLED;
   process.env.MASTER_CALL_LIST_SQL_ENABLED = 'false';

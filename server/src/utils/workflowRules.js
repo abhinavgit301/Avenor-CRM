@@ -7,6 +7,7 @@ export const CALL_OUTCOMES = [
   'FOLLOW_UP_LATER',
   'NO_RESPONSE',
   'OTHER',
+  'ALREADY_SERVICED',
 ];
 
 export const CALL_SOURCES = ['SERVICE', 'FREE_SERVICE', 'WARRANTY'];
@@ -18,6 +19,9 @@ export function validateCallLogPayload(payload = {}) {
   const vehicleId = payload.vehicleId ? String(payload.vehicleId).trim() : null;
   const milestoneId = payload.milestoneId ? String(payload.milestoneId).trim() : null;
   const notes = payload.notes == null ? null : String(payload.notes).trim();
+  const callOrigin = payload.callOrigin ? String(payload.callOrigin).trim().toUpperCase() : null;
+  const originRecordId = payload.originRecordId ? String(payload.originRecordId).trim() : null;
+  const expectedCohortKey = payload.expectedCohortKey ? String(payload.expectedCohortKey).trim() : null;
 
   if (!customerId) {
     return { error: 'Customer ID is required.' };
@@ -51,6 +55,21 @@ export function validateCallLogPayload(payload = {}) {
     }
   }
 
+  if (outcome === 'ALREADY_SERVICED') {
+    if (!vehicleId || !originRecordId) return { error: 'A vehicle and originating list entry are required for Already Serviced.' };
+    if (!['MASTER', 'SIX_MONTH', 'ONE_YEAR', 'FREE_SERVICE'].includes(callOrigin)
+      || (callOrigin === 'FREE_SERVICE' ? callSource !== 'FREE_SERVICE' : callSource !== 'SERVICE')) {
+      return { error: 'The originating list is invalid for Already Serviced.' };
+    }
+    if (['SIX_MONTH', 'ONE_YEAR'].includes(callOrigin)
+      && !new RegExp(`^${callOrigin === 'SIX_MONTH' ? '6m' : '1y'}:\\d{4}-(0[1-9]|1[0-2])$`).test(expectedCohortKey || '')) {
+      return { error: 'The originating service cohort is required for Already Serviced.' };
+    }
+    if (followUpAt || payload.nextAction && payload.nextAction !== 'none') {
+      return { error: 'Already Serviced cannot be combined with a follow-up or appointment.' };
+    }
+  }
+
   if (['CALLBACK', 'FOLLOW_UP_LATER'].includes(outcome) && !followUpAt) {
     return { error: 'A follow-up date is required for this outcome.' };
   }
@@ -64,6 +83,7 @@ export function validateCallLogPayload(payload = {}) {
       milestoneId: callSource === 'FREE_SERVICE' ? milestoneId : null,
       notes: notes || null,
       followUpAt,
+      ...(outcome === 'ALREADY_SERVICED' ? { callOrigin, originRecordId, expectedCohortKey } : {}),
     },
   };
 }

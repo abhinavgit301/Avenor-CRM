@@ -2,6 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { findMissedWarrantyCases } from '../src/utils/serviceLists.js';
 
+test('historical warranty calculations retain vehicles deactivated after the reporting period', async () => {
+  const asOf = new Date('2026-01-31T23:59:59.999Z');
+  let where;
+  await findMissedWarrantyCases({
+    scope: {}, year: 2026, month: 1, eligibilityAsOf: asOf,
+    db: { vehicle: { findMany: async (query) => { where = query.where; return []; } } },
+  });
+  assert.deepEqual(where.physicalVehicle, { is: { OR: [
+    { deactivatedAt: null }, { deactivatedAt: { gt: asOf } },
+  ] } });
+});
+
 test('missed warranty reads bounded, scoped batches and keeps answered-call classification', async () => {
   const vehicles = Array.from({ length: 1001 }, (_, index) => ({
     id: `vehicle-${index}`, vin: `vin-${index}`, saleDate: new Date(2023, 5, 15),

@@ -4,6 +4,7 @@ import { workshopVisitVisibilityWhere } from './creAccess.js';
 import { freeServiceCustomerIdsForMonth, getServiceLifecycle } from './serviceCalendar.js';
 import { classifyServiceDue, getYearlyDueDate } from './serviceDue.js';
 import { latestWorkshopVisitOrderBy } from './workshopVisitOrdering.js';
+import { activeMasterRows } from './deactivationEligibility.js';
 
 const PAGE_SIZE = 500;
 
@@ -27,7 +28,7 @@ export function createSnapshotLifecycleResolver(calculate = getServiceLifecycle)
   };
 }
 
-async function loadCanonicalRecords(where, db, snapshotTrace) {
+async function loadCanonicalRecords(where, db, snapshotTrace, asOf) {
   const canonical = new Map();
   let cursor = null;
   let pages = 0;
@@ -45,7 +46,7 @@ async function loadCanonicalRecords(where, db, snapshotTrace) {
       take: PAGE_SIZE,
       select: {
         id: true, createdAt: true, ccmId: true, vin: true, ownerUserId: true,
-        vehicle: { select: { customerId: true, saleDate: true, physicalVehicleId: true } },
+        vehicle: { select: { customerId: true, saleDate: true, physicalVehicleId: true, physicalVehicle: { select: { deactivatedAt: true } } } },
       },
     });
     pages += 1;
@@ -53,7 +54,7 @@ async function loadCanonicalRecords(where, db, snapshotTrace) {
     if (snapshotTrace && (pages === 1 || pages % 10 === 0 || page.length < PAGE_SIZE)) {
       snapshotTrace.emit('call_list_progress', { pages, rows });
     }
-    for (const row of page) {
+    for (const row of await activeMasterRows(page, db, asOf)) {
       addCanonicalMasterCallListEntry(canonical, {
         id: row.id,
         createdAt: row.createdAt,
@@ -82,9 +83,9 @@ async function loadVisitBatch(db, user, ids) {
 }
 
 export async function loadSnapshotCallListRecords(where, now, user, {
-  snapshotTrace, db = prisma, resolveLifecycle = getServiceLifecycle,
+  snapshotTrace, db = prisma, resolveLifecycle = getServiceLifecycle, eligibilityAsOf = null,
 } = {}) {
-  const { records, rows } = await loadCanonicalRecords(where, db, snapshotTrace);
+  const { records, rows } = await loadCanonicalRecords(where, db, snapshotTrace, eligibilityAsOf);
   const ids = [...new Set(records.map((record) => record.physicalVehicleId).filter(Boolean))];
   const visitsByVehicle = new Map();
   let visitsLoaded = 0;
@@ -114,7 +115,7 @@ export async function loadSnapshotCallListRecords(where, now, user, {
 export async function summarizeSnapshotCallList(where, now, user, {
   year, month, includeFreeService, asOf = now, db = prisma, snapshotTrace,
 }) {
-  const { records, rows } = await loadCanonicalRecords(where, db, snapshotTrace);
+  const { records, rows } = await loadCanonicalRecords(where, db, snapshotTrace, asOf);
   const byPhysical = new Map();
   for (const record of records) {
     if (!record.physicalVehicleId) continue;

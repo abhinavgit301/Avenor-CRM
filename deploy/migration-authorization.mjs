@@ -77,7 +77,7 @@ export function verifiedClaims(serialized, releaseId, commitSha, publicKeyText, 
   const claims = JSON.parse(Buffer.from(envelope.payload, 'base64url').toString('utf8'));
   if (
     claims.version !== 1 ||
-    claims.repository !== 'abhinavgit301/Lakshmi-Hyundai-CRM' ||
+    claims.repository !== 'abhinavgit301/Avenor-CRM' ||
     claims.event !== 'workflow_dispatch' ||
     claims.ref !== 'refs/heads/main' ||
     claims.environment !== 'production' ||

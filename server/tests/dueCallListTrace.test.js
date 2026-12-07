@@ -51,9 +51,9 @@ test('due request tracing preserves responses and excludes request data on misse
   await getDueCallList(request, second);
   assert.equal(first.statusCode, 200);
   assert.deepEqual(second.body, first.body);
-  assert.equal(queries, 1);
+  assert.equal(queries, 2);
   assert.equal(logs.filter((entry) => entry.event === 'phase_end' && entry.phase === 'request').length, 2);
-  assert.equal(logs.filter((entry) => entry.event === 'phase_end' && entry.phase === 'candidate_selection').length, 1);
+  assert.equal(logs.filter((entry) => entry.event === 'phase_end' && entry.phase === 'candidate_selection').length, 2);
   const counts = logs.find((entry) => entry.event === 'cohort_counts');
   assert.deepEqual([counts.candidateVins, counts.oneYearRecords, counts.sixMonthRecords], [0, 0, 0]);
   assert.doesNotMatch(JSON.stringify(logs), /private-user|private-team|private-search/);
@@ -273,7 +273,7 @@ test('due cache bypass propagates source failures and clears request state', asy
   assert.equal(Object.getOwnPropertySymbols(request).length, 0);
 });
 
-test('due response and cohort caches do not reuse the previous calendar month', async (t) => {
+test('due responses are freshly rebuilt across repeated requests and calendar months', async (t) => {
   invalidateCallListCache();
   const originalFindMany = prisma.masterCallList.findMany;
   t.after(() => {
@@ -311,14 +311,14 @@ test('due response and cohort caches do not reuse the previous calendar month', 
   assert.deepEqual(first.body.records.map(({ id }) => id), ['m']);
   await getDueCallList(request('1y'), response());
   await getDueCallList(request('6m'), response());
-  assert.equal(candidateQueries, 1, 'same-month requests share their cohort');
+  assert.equal(candidateQueries, 3, 'each request refreshes its cohort');
 
   now += 20;
   const next = response();
   await getDueCallList(request('1y'), next);
   assert.deepEqual(next.body.records, []);
   await getDueCallList(request('6m'), response());
-  assert.equal(candidateQueries, 2, 'new-month response and cohort must both be rebuilt');
+  assert.equal(candidateQueries, 5, 'new-month requests also rebuild their cohorts');
 });
 
 test('new-month requests do not coalesce with an in-flight previous-month due load', async (t) => {

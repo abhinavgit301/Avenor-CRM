@@ -1,5 +1,6 @@
 import { PhoneCall, X } from 'lucide-react';
 import { formatOutcome, sortRepairOrderVisits } from '../../utils/crmHelpers.js';
+import DeactivationRequestButton from '../DeactivationRequestButton.jsx';
 
 export default function CustomerActionPanel(props) {
   const {
@@ -69,22 +70,26 @@ export default function CustomerActionPanel(props) {
               <p className="performance-note call-modal-context">{callForm.callSource === 'WARRANTY' ? 'Warranty call: it is tracked separately and does not count toward your daily call targets.' : 'Free-service call: the follow-up you arrange will appear under Follow-ups · Free Service.'}</p>
             )}
             <div className="form-grid">
-              <label><span>Vehicle <span className="call-modal-optional">(Optional)</span></span>
-                <select value={callForm.vehicleId} onChange={(event) => setCallForm({ ...callForm, vehicleId: event.target.value })}>
+              <label><span>Vehicle <span className="call-modal-optional">({callForm.outcome === 'ALREADY_SERVICED' ? 'Required' : 'Optional'})</span></span>
+                <select value={callForm.vehicleId} required={callForm.outcome === 'ALREADY_SERVICED'} disabled={callForm.outcome === 'ALREADY_SERVICED'} onChange={(event) => setCallForm({ ...callForm, vehicleId: event.target.value })}>
                   <option value="">No specific vehicle</option>
+                  {callForm.originalVehicleId && !(panelCustomer.vehicles || []).some((vehicle) => vehicle.id === callForm.originalVehicleId) && <option value={callForm.originalVehicleId}>{callForm.originalVehicleLabel || 'Original list vehicle'}</option>}
                   {(panelCustomer.vehicles || []).map((vehicle) => <option key={vehicle.id} value={vehicle.id}>{[vehicle.model, vehicle.registrationNumber, vehicle.vin].filter(Boolean).join(' / ')}</option>)}
                 </select>
               </label>
               <label>Call outcome
-                <select required value={callForm.outcome} onChange={(event) => setCallForm({ ...callForm, outcome: event.target.value })}>
-                  {['CONTACTED', 'NOT_INTERESTED', 'WRONG_NUMBER', 'NO_RESPONSE', 'OTHER'].map((outcome) => <option key={outcome} value={outcome}>{formatOutcome(outcome).replace(/\b\w/g, (letter) => letter.toUpperCase())}</option>)}
+                <select required value={callForm.outcome} onChange={(event) => {
+                  const outcome = event.target.value;
+                  setCallForm({ ...callForm, outcome, ...(outcome === 'ALREADY_SERVICED' ? { vehicleId: callForm.originalVehicleId, nextAction: 'none', scheduledAt: '' } : {}) });
+                }}>
+                  {[...['CONTACTED', 'NOT_INTERESTED', 'WRONG_NUMBER', 'NO_RESPONSE', 'OTHER'], ...(callForm.callOrigin ? ['ALREADY_SERVICED'] : [])].map((outcome) => <option key={outcome} value={outcome}>{formatOutcome(outcome).replace(/\b\w/g, (letter) => letter.toUpperCase())}</option>)}
                 </select>
               </label>
               <label className="full-width-field"><span>Feedback <span className="call-modal-optional">(Required)</span></span><textarea required rows="3" maxLength="2000" value={callForm.notes} onChange={(event) => setCallForm({ ...callForm, notes: event.target.value })} placeholder="Summarize the conversation and any important customer feedback." /></label>
               <fieldset className="full-width-field next-action call-modal-next-action">
                 <legend>What happens next?</legend>
                 {[['none', 'No further action'], ['followup', 'Arrange follow-up'], ['appointment', 'Arrange appointment']].map(([value, label]) => (
-                  <label key={value} className={`radio-option ${callForm.nextAction === value ? 'selected' : ''}`}><input type="radio" name="nextAction" value={value} checked={callForm.nextAction === value} onChange={() => setCallForm({ ...callForm, nextAction: value, scheduledAt: value === 'none' ? '' : callForm.scheduledAt })} /> <span>{label}</span></label>
+                  <label key={value} className={`radio-option ${callForm.nextAction === value ? 'selected' : ''}`}><input type="radio" name="nextAction" value={value} disabled={callForm.outcome === 'ALREADY_SERVICED' && value !== 'none'} checked={callForm.nextAction === value} onChange={() => setCallForm({ ...callForm, nextAction: value, scheduledAt: value === 'none' ? '' : callForm.scheduledAt })} /> <span>{label}</span></label>
                 ))}
               </fieldset>
               {callForm.nextAction !== 'none' && (
@@ -94,6 +99,7 @@ export default function CustomerActionPanel(props) {
               )}
             </div>
             <div className="form-actions call-modal-actions">
+              {currentRole === 'CRE' && <DeactivationRequestButton vehicleId={callForm.vehicleId} vehicleLabel={callForm.originalVehicleLabel} />}
               <button
                 type="button"
                 className="outline-btn"

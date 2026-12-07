@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="20 10 110 110">
+  <defs>
+    <linearGradient id="orange" x1="20" y1="10" x2="130" y2="120" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ec694b"/>
+      <stop offset="1" stop-color="#da3c30"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#orange)" fill-rule="evenodd" d="M41 10H109Q113 10 113 14V31H126Q130 31 130 35V116Q130 120 126 120H100Q96 120 96 116V99H54V116Q54 120 50 120H24Q20 120 20 116V35Q20 31 24 31H37V14Q37 10 41 10ZM63 46V62H87V46Z"/>
+</svg>

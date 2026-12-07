@@ -18,6 +18,7 @@ export function resolveServiceContactStatus(vehicle, window, now) {
 }
 
 export function statusForServiceCall(outcome, followUpAt) {
+  if (outcome === 'ALREADY_SERVICED') return 'serviced';
   if (followUpAt) return 'follow-up';
   if (['CONTACTED', 'NOT_INTERESTED', 'OTHER'].includes(outcome)) return 'contacted';
   return null;
@@ -49,4 +50,5 @@ export async function saveServiceContactStatus(transaction, { vehicleId, ccmId, 
     where: { id: vehicleId, ccmId },
     data: { serviceContactStatus: status, serviceStatusCohort: serviceCohortKey(window, now) },
   });
+  return serviceCohortKey(window, now);
 }

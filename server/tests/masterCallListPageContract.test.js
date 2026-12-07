@@ -62,11 +62,13 @@ async function requestCallList({ user, query = {}, rows = [], allocations = [], 
     master: prisma.masterCallList.findMany,
     user: prisma.user.findMany,
     allocation: prisma.allocation.findMany,
+    physical: prisma.physicalVehicle.findMany,
   };
   const calls = { master: [], allocation: [] };
   prisma.masterCallList.findMany = async (args) => { calls.master.push(args); return rows.slice(0, args.take); };
   prisma.user.findMany = async (args) => (args?.where?.role === 'CCM' ? teams : []);
   prisma.allocation.findMany = async (args) => { calls.allocation.push(args); return allocations; };
+  prisma.physicalVehicle.findMany = async () => [];
   const res = {
     statusCode: 200,
     status(code) { this.statusCode = code; return this; },
@@ -80,6 +82,7 @@ async function requestCallList({ user, query = {}, rows = [], allocations = [], 
     prisma.masterCallList.findMany = original.master;
     prisma.user.findMany = original.user;
     prisma.allocation.findMany = original.allocation;
+    prisma.physicalVehicle.findMany = original.physical;
     if (previousSqlFlag === undefined) delete process.env.MASTER_CALL_LIST_SQL_ENABLED;
     else process.env.MASTER_CALL_LIST_SQL_ENABLED = previousSqlFlag;
   }
@@ -165,7 +168,10 @@ test('CCM allocation queue: entries follow master rows ordered by id, honour fil
   const all = await run({});
   assert.deepEqual(ids(all), ['m-owned', 'm-unowned', 'allocation:al-q1a', 'allocation:al-q2']);
   assert.equal(all.body.total, 4);
-  assert.deepEqual(all.calls.allocation[0].where, { ccmId: 'ccm-a', status: 'assigned', creId: null });
+  assert.deepEqual(all.calls.allocation[0].where, {
+    ccmId: 'ccm-a', status: 'assigned', creId: null,
+    vehicle: { is: { physicalVehicle: { is: { deactivatedAt: null } } } },
+  });
   assert.equal(all.body.records[0].allocationQueue, false);
   assert.equal(all.body.records[1].allocationQueue, true);
   assert.equal(all.body.records[2].allocationOnly, true);

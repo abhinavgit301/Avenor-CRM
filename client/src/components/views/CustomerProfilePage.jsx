@@ -1,6 +1,7 @@
 import { Fragment, useState } from 'react';
 import { ClipboardList, Pencil, PhoneCall, X } from 'lucide-react';
 import { formatDate, formatVehicleAge, getImportedDetail, getLatestImportedDetails, sortRepairOrderVisits } from '../../utils/crmHelpers.js';
+import DeactivationRequestButton from '../DeactivationRequestButton.jsx';
 
 export default function CustomerProfilePage(props) {
   const {
@@ -209,6 +210,9 @@ export default function CustomerProfilePage(props) {
                   <dl className="customer-profile-vehicle-details">
                     {allVehicleFields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value == null || value === '' ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd></div>)}
                   </dl>
+                  {currentRole === 'CRE' && vehicle.status === 'ACTIVE' && (
+                    <DeactivationRequestButton vehicleId={vehicle.id} vehicleLabel={vehicle.registrationNumber || vehicle.vin} />
+                  )}
                   {allocations.length > 0 && (
                     <div className="customer-profile-allocation-list">
                       <h5>Assignments</h5>

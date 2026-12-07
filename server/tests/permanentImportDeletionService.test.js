@@ -219,6 +219,7 @@ function createDatabase({
       vehicleOwnershipHistory: workflows.vehicleOwnershipHistory || [],
       monthlyCustomerDataEntry: workflows.monthlyCustomerDataEntry || [],
       freeServiceMilestone: workflows.freeServiceMilestone || [],
+      vehicleDeactivationTicket: workflows.vehicleDeactivationTicket || [],
       monthlyCustomerDataset: [],
       physicalVehicle: targetRecords.PhysicalVehicle || [],
     },

@@ -26,6 +26,7 @@ const ID_COLLATIONS = {
 const TABLES = {
   master: 'master_call_lists',
   vehicles: 'vehicles',
+  physical: 'physical_vehicles',
   visits: 'workshop_visits',
   allocations: 'allocations',
   entries: 'monthly_customer_data_entries',
@@ -38,6 +39,7 @@ const TABLES = {
 const FIXTURE_TABLE_NAMES = {
   master: 'master_call_lists',
   vehicles: 'vehicles',
+  physical: 'physical_vehicles',
   visits: 'workshop_visits',
   allocations: 'allocations',
   entries: 'monthly_customer_data_entries',
@@ -317,6 +319,7 @@ function buildMasterCallListSql({
         FROM ${T.allocations} a
         JOIN ${T.vehicles} v ON v.id = a."vehicleId"
         WHERE a."ccmId" = ${ccmParam} AND a.status = 'assigned' AND a."creId" IS NULL AND NULLIF(v.vin, '') IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM ${T.physical} pv WHERE pv.id = v."physicalVehicleId" AND pv."deactivatedAt" IS NOT NULL)
           AND NOT EXISTS (SELECT 1 FROM scoped s WHERE s."ccmId" = a."ccmId" AND s.vin = v.vin)
         ORDER BY a."ccmId", v.vin, a.id ${collate}
       ), queue_filtered AS (SELECT * FROM queue q WHERE true ${queueWhere})`
@@ -332,7 +335,10 @@ function buildMasterCallListSql({
 
   const text = `WITH ${[
     ...fixtureCtes,
-    `scoped AS (SELECT m.* FROM ${T.master} m WHERE ${scopeSql})`,
+    `scoped AS (SELECT m.* FROM ${T.master} m WHERE (${scopeSql})
+      AND NOT EXISTS (SELECT 1 FROM ${T.physical} pv
+        WHERE pv.vin = regexp_replace(upper(btrim(m.vin)), '[^A-HJ-NPR-Z0-9]', '', 'g')
+          AND pv."deactivatedAt" IS NOT NULL))`,
     // masterCallList.addCanonicalMasterCallListEntry / compareCanonicalEntries: owned first, oldest, then id.
     `canonical AS (
        SELECT DISTINCT ON (m."ccmId", m.vin) m.*

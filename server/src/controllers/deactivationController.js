@@ -1,0 +1,280 @@
+import { prisma } from '../config/prisma.js';
+import { creVehicleWhere } from '../utils/creAccess.js';
+import { lockCcmAllocationTeam } from '../utils/customerAllocation.js';
+import { lockPhysicalVehicleIdentity } from '../utils/physicalVehicle.js';
+import { lockPhysicalVehicles } from '../utils/physicalVehicleMilestones.js';
+import { parsePagination } from '../utils/pagination.js';
+import { invalidateSnapshotSourceWrite } from '../utils/performanceSnapshotState.js';
+import { signalSnapshotRefresh } from '../utils/performanceRefreshSignal.js';
+
+const roleOf = (user) => String(user?.role || '').toUpperCase();
+
+function ticketScope(user) {
+  const role = roleOf(user);
+  if (role === 'CRE') return { createdById: user.id };
+  if (role === 'CCM' && user.ccmId) return { vehicle: { is: { ccmId: user.ccmId } } };
+  if (role === 'GM') return {};
+  return { id: 'no-access' };
+}
+
+function validDate(value) {
+  if (!value) return null;
+  const text = String(value);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const date = new Date(`${text}T00:00:00.000Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === text ? date : false;
+}
+
+export function validateDeactivationRequest(body) {
+  const vehicleId = typeof body?.vehicleId === 'string' ? body.vehicleId.trim() : '';
+  const reason = typeof body?.reason === 'string' ? body.reason.trim() : '';
+  const remarks = typeof body?.remarks === 'string' ? body.remarks.trim() : '';
+  const reportedSaleDate = validDate(body?.reportedSaleDate);
+  if (!vehicleId || vehicleId.length > 200) return { error: 'Select a vehicle.' };
+  if (!['CAR_SOLD', 'OTHER'].includes(reason)) return { error: 'Select a valid deactivation reason.' };
+  if (remarks.length > 2000) return { error: 'Remarks must be 2000 characters or fewer.' };
+  if (reason === 'OTHER' && !remarks) return { error: 'Remarks are required for Other.' };
+  if (reportedSaleDate === false) return { error: 'Sale date must be a valid YYYY-MM-DD date.' };
+  return { value: { vehicleId, reason, remarks: remarks || null, reportedSaleDate } };
+}
+
+async function audit(transaction, user, ticket, action, details = {}) {
+  await transaction.auditLog.create({
+    data: {
+      userId: user.id,
+      userIdSnapshot: user.id,
+      userNameSnapshot: user.name || null,
+      userUsernameSnapshot: user.username || null,
+      entityType: 'VehicleDeactivationTicket',
+      entityId: ticket.id,
+      action,
+      details: JSON.stringify({ vehicleId: ticket.vehicleId, ticketCode: ticket.ticketCode, ...details }),
+    },
+  });
+}
+
+export async function listDeactivationTickets(req, res) {
+  if (!['CRE', 'CCM', 'GM'].includes(roleOf(req.user))) {
+    return res.status(403).json({ message: 'You do not have permission to access deactivation tickets.' });
+  }
+  const pagination = parsePagination(req.query, 20);
+  if (pagination.error) return res.status(400).json({ message: pagination.error });
+  const status = String(req.query.status || '').trim().toUpperCase();
+  const search = String(req.query.search || '').trim();
+  if (status && !['PENDING', 'ACCEPTED', 'REJECTED'].includes(status)) {
+    return res.status(400).json({ message: 'Invalid ticket status.' });
+  }
+  if (search.length > 200) return res.status(400).json({ message: 'Search must be 200 characters or fewer.' });
+  const where = {
+    AND: [
+      ticketScope(req.user),
+      ...(status ? [{ status }] : []),
+      ...(search ? [{ OR: [
+        { ticketCode: { contains: search, mode: 'insensitive' } },
+        { registrationSnapshot: { contains: search, mode: 'insensitive' } },
+        { customerNameSnapshot: { contains: search, mode: 'insensitive' } },
+      ] }] : []),
+    ],
+  };
+  const [tickets, total] = await prisma.$transaction([
+    prisma.vehicleDeactivationTicket.findMany({
+      where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: pagination.offset, take: pagination.limit,
+    }),
+    prisma.vehicleDeactivationTicket.count({ where }),
+  ], { isolationLevel: 'RepeatableRead' });
+  return res.json({
+    tickets, total, limit: pagination.limit, offset: pagination.offset,
+    hasMore: pagination.offset + tickets.length < total,
+  });
+}
+
+export async function getDeactivationTicket(req, res) {
+  if (!['CRE', 'CCM', 'GM'].includes(roleOf(req.user))) {
+    return res.status(403).json({ message: 'You do not have permission to access deactivation tickets.' });
+  }
+  const ticket = await prisma.vehicleDeactivationTicket.findFirst({
+    where: { AND: [ticketScope(req.user), { id: String(req.params.id || '') }] },
+    include: { previousTicket: { select: { id: true, ticketCode: true } } },
+  });
+  if (!ticket) return res.status(404).json({ message: 'Ticket not found.' });
+  return res.json({ ticket });
+}
+
+async function createTicket(req, res, previousTicketId = null) {
+  if (roleOf(req.user) !== 'CRE' || !req.user.ccmId) {
+    return res.status(403).json({ message: 'Only a CRE can raise a deactivation ticket.' });
+  }
+  const validation = validateDeactivationRequest(req.body);
+  if (validation.error) return res.status(400).json({ message: validation.error });
+  const { vehicleId, reason, remarks, reportedSaleDate } = validation.value;
+  const identity = await prisma.vehicle.findFirst({
+    where: { id: vehicleId, ccmId: req.user.ccmId, ...creVehicleWhere(req.user) },
+    select: { vin: true, physicalVehicleId: true },
+  });
+  if (!identity) return res.status(404).json({ message: 'Vehicle not found.' });
+
+  let result;
+  try {
+    result = await prisma.$transaction(async (transaction) => {
+      await lockCcmAllocationTeam(transaction, req.user.ccmId);
+      await lockPhysicalVehicleIdentity(transaction, identity.vin);
+      await lockPhysicalVehicles(transaction, [identity.physicalVehicleId]);
+      await transaction.$queryRaw`SELECT "id" FROM "vehicles" WHERE "id" = ${vehicleId} FOR UPDATE`;
+      const vehicle = await transaction.vehicle.findFirst({
+        where: { id: vehicleId, ccmId: req.user.ccmId, physicalVehicleId: identity.physicalVehicleId, ...creVehicleWhere(req.user) },
+        include: { physicalVehicle: true, customer: true },
+      });
+      if (!vehicle) return { missing: true };
+      if (vehicle.status !== 'ACTIVE' || vehicle.physicalVehicle.deactivatedAt) return { conflict: 'Vehicle is already inactive.' };
+      if (previousTicketId) {
+        const previous = await transaction.vehicleDeactivationTicket.findFirst({
+          where: { id: previousTicketId, createdById: req.user.id, vehicleId, status: 'REJECTED' },
+        });
+        if (!previous) return { missing: true };
+      }
+      const pending = await transaction.vehicleDeactivationTicket.findFirst({
+        where: { physicalVehicleId: vehicle.physicalVehicleId, status: 'PENDING' },
+        select: { id: true },
+      });
+      if (pending) return { conflict: 'A pending deactivation ticket already exists for this vehicle.' };
+      const ccm = await transaction.user.findFirst({
+        where: { role: 'CCM', status: 'active', ccmId: vehicle.ccmId },
+        select: { id: true },
+      });
+      if (!ccm) return { conflict: 'The vehicle has no active responsible CCM.' };
+      const ticket = await transaction.vehicleDeactivationTicket.create({
+        data: {
+          vehicleId: vehicle.id,
+          physicalVehicleId: vehicle.physicalVehicleId,
+          customerId: vehicle.customerId,
+          registrationSnapshot: vehicle.registrationNumber,
+          vinSnapshot: vehicle.vin,
+          customerNameSnapshot: vehicle.customer.fullName,
+          customerMobileSnapshot: vehicle.customer.mobileNumber,
+          createdById: req.user.id,
+          createdByNameSnapshot: req.user.name,
+          createdByUsernameSnapshot: req.user.username || null,
+          submittedCcmId: vehicle.ccmId,
+          reason, remarks, reportedSaleDate, previousTicketId,
+        },
+      });
+      await audit(transaction, req.user, ticket, previousTicketId ? 'DEACTIVATION_RESUBMITTED' : 'DEACTIVATION_SUBMITTED', { previousTicketId });
+      return { ticket };
+    });
+  } catch (error) {
+    const target = Array.isArray(error?.meta?.target) ? error.meta.target.join(',') : String(error?.meta?.target || error?.meta?.driverAdapterError?.cause?.constraint?.index || '');
+    if (error?.code === 'P2002' && /physicalVehicleId|vehicle_deactivation_one_pending_per_physical/i.test(target)) {
+      return res.status(409).json({ message: 'A pending deactivation ticket already exists for this vehicle.' });
+    }
+    throw error;
+  }
+  if (result.missing) return res.status(404).json({ message: 'Vehicle or rejected ticket not found.' });
+  if (result.conflict) return res.status(409).json({ message: result.conflict });
+  return res.status(201).json(result);
+}
+
+export function createDeactivationTicket(req, res) {
+  return createTicket(req, res);
+}
+
+export function resubmitDeactivationTicket(req, res) {
+  const previousTicketId = String(req.params.id || '').trim();
+  if (!previousTicketId) return res.status(400).json({ message: 'A rejected ticket is required.' });
+  return createTicket(req, res, previousTicketId);
+}
+
+export async function decideDeactivationTicket(req, res) {
+  if (roleOf(req.user) !== 'CCM' || !req.user.ccmId) {
+    return res.status(403).json({ message: 'Only the responsible CCM can decide a ticket.' });
+  }
+  const decision = String(req.body?.decision || '').trim().toUpperCase();
+  const rejectionRemarks = typeof req.body?.rejectionRemarks === 'string' ? req.body.rejectionRemarks.trim() : '';
+  if (!['ACCEPTED', 'REJECTED'].includes(decision)) return res.status(400).json({ message: 'Select approve or reject.' });
+  if (decision === 'ACCEPTED' && String(process.env.DEACTIVATION_APPROVAL_ENABLED || '').trim().toLowerCase() !== 'true') {
+    return res.status(503).json({ message: 'Deactivation approval is temporarily unavailable.' });
+  }
+  if (rejectionRemarks.length > 2000 || (decision === 'REJECTED' && !rejectionRemarks)) {
+    return res.status(400).json({ message: 'Rejection remarks are required and must be 2000 characters or fewer.' });
+  }
+  const identity = await prisma.vehicleDeactivationTicket.findFirst({
+    where: { id: String(req.params.id || ''), ...ticketScope(req.user) },
+    select: { physicalVehicleId: true, vinSnapshot: true, vehicleId: true },
+  });
+  if (!identity) return res.status(404).json({ message: 'Ticket not found.' });
+  const result = await prisma.$transaction(async (transaction) => {
+    await lockCcmAllocationTeam(transaction, req.user.ccmId);
+    await lockPhysicalVehicleIdentity(transaction, identity.vinSnapshot);
+    await lockPhysicalVehicles(transaction, [identity.physicalVehicleId]);
+    await transaction.$queryRaw`SELECT "id" FROM "vehicles" WHERE "id" = ${identity.vehicleId} FOR UPDATE`;
+    const ticket = await transaction.vehicleDeactivationTicket.findFirst({
+      where: { id: String(req.params.id || ''), physicalVehicleId: identity.physicalVehicleId, ...ticketScope(req.user) },
+      include: { physicalVehicle: true, vehicle: true },
+    });
+    if (!ticket) return { missing: true };
+    if (ticket.status !== 'PENDING') return { conflict: 'This ticket has already been decided.' };
+    if (decision === 'ACCEPTED' && (ticket.physicalVehicle.deactivatedAt || ticket.vehicle.status !== 'ACTIVE')) {
+      return { conflict: 'Vehicle is already inactive.' };
+    }
+    const decisionAt = new Date();
+    const updated = await transaction.vehicleDeactivationTicket.updateMany({
+      where: { id: ticket.id, status: 'PENDING', vehicle: { is: { ccmId: req.user.ccmId } } },
+      data: {
+        status: decision, decisionAt, decisionById: req.user.id,
+        decisionByNameSnapshot: req.user.name,
+        decisionByUsernameSnapshot: req.user.username || null,
+        rejectionRemarks: decision === 'REJECTED' ? rejectionRemarks : null,
+      },
+    });
+    if (updated.count !== 1) return { conflict: 'Ticket ownership or status changed. Reload and retry.' };
+    if (decision === 'ACCEPTED') {
+      await transaction.physicalVehicle.update({ where: { id: ticket.physicalVehicleId }, data: { deactivatedAt: decisionAt } });
+      await transaction.vehicle.updateMany({
+        where: { physicalVehicleId: ticket.physicalVehicleId, status: 'ACTIVE' },
+        data: { status: 'INACTIVE' },
+      });
+      await invalidateSnapshotSourceWrite(transaction);
+    }
+    await audit(transaction, req.user, ticket, `DEACTIVATION_${decision}`, {
+      ccmId: req.user.ccmId, rejectionRemarks: decision === 'REJECTED' ? rejectionRemarks : null,
+    });
+    return { ticket: { id: ticket.id, ticketCode: ticket.ticketCode, status: decision } };
+  });
+  if (result.missing) return res.status(404).json({ message: 'Ticket not found.' });
+  if (result.conflict) return res.status(409).json({ message: result.conflict });
+  if (decision === 'ACCEPTED') signalSnapshotRefresh();
+  return res.json(result);
+}
+
+export async function getDeactivationUnread(req, res) {
+  if (roleOf(req.user) !== 'CCM' || !req.user.ccmId) return res.status(403).json({ message: 'CCM access required.' });
+  const rows = await prisma.$queryRaw`
+    SELECT EXISTS (
+      SELECT 1 FROM "vehicle_deactivation_tickets" t
+      JOIN "vehicles" v ON v."id" = t."vehicleId"
+      WHERE t."status" = 'PENDING' AND v."ccmId" = ${req.user.ccmId}
+        AND NOT EXISTS (
+          SELECT 1 FROM "deactivation_ticket_reads" r
+          WHERE r."ticketId" = t."id" AND r."ccmUserId" = ${req.user.id}
+            AND r."ccmId" = ${req.user.ccmId} AND r."assignmentVersion" = t."assignmentVersion"
+        )
+    ) AS unread
+  `;
+  return res.json({ unread: rows[0].unread });
+}
+
+export async function markDeactivationRead(req, res) {
+  if (roleOf(req.user) !== 'CCM' || !req.user.ccmId) return res.status(403).json({ message: 'CCM access required.' });
+  await prisma.$executeRaw`
+    INSERT INTO "deactivation_ticket_reads" ("ticketId", "ccmUserId", "ccmId", "assignmentVersion")
+    SELECT t."id", ${req.user.id}, ${req.user.ccmId}, t."assignmentVersion"
+    FROM "vehicle_deactivation_tickets" t
+    JOIN "vehicles" v ON v."id" = t."vehicleId"
+    WHERE v."ccmId" = ${req.user.ccmId} AND t."status" = 'PENDING'
+    ON CONFLICT ("ticketId", "ccmUserId", "ccmId") DO UPDATE
+      SET "assignmentVersion" = GREATEST("deactivation_ticket_reads"."assignmentVersion", EXCLUDED."assignmentVersion"),
+          "readAt" = CASE WHEN EXCLUDED."assignmentVersion" > "deactivation_ticket_reads"."assignmentVersion"
+                          THEN CURRENT_TIMESTAMP ELSE "deactivation_ticket_reads"."readAt" END
+  `;
+  return res.json({ success: true });
+}

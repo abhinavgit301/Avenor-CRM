@@ -147,6 +147,7 @@ export async function createCustomer(req, res) {
             ...vehicle,
             vin: normalizeVin(vehicle.vin),
             physicalVehicleId: physicalVehicle.id,
+            status: physicalVehicle.deactivatedAt ? 'INACTIVE' : 'ACTIVE',
             ccmId: vehicleCcmId,
             customerId: createdCustomer.id,
           },

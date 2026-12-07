@@ -88,7 +88,7 @@ test('paginated follow-up search retains CCM visibility constraints and returns 
     assert.equal(findArgs.where.ccmId, 'ccm-a');
     assert.ok(Array.isArray(findArgs.where.OR));
     assert.ok(Array.isArray(findArgs.where.AND));
-    assert.deepEqual(findArgs.where.AND[0].OR[0], { id: { contains: 'vin', mode: 'insensitive' } });
+    assert.ok(findArgs.where.AND.some((condition) => condition.OR?.some((item) => item.id?.contains === 'vin')));
     assert.deepEqual(countArgs.where, findArgs.where);
     assert.deepEqual(res.body, {
       followUps: [{ id: 'follow-up-2' }],

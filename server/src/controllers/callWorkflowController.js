@@ -10,6 +10,7 @@ import {
   freeServiceExpiryDate,
   getServiceLifecycle,
   isAnsweredOutcome,
+  isFreeServiceListVisible,
   warrantyExpiryDate,
 } from '../utils/serviceCalendar.js';
 import { excludeIneligibleFreeServiceFollowUps, findMissedWarrantyCases } from '../utils/serviceLists.js';
@@ -27,8 +28,12 @@ import { getSnapshot, requestSnapshotRefresh } from '../services/performanceSnap
 import { parsePagination } from '../utils/pagination.js';
 import { createDateComponentMatcher, dateComponentRange, hasDateComponents, impossibleDateComponents, parseDateComponents } from '../utils/dateComponents.js';
 import { classifyDueCohorts, countOverdueRecords, creDueWhere, getVisibilityWhere, loadCallListRecords } from './recordsController.js';
-import { isServiceContactStatusEnabled, saveServiceContactStatus, statusForServiceCall } from '../utils/serviceContactStatus.js';
+import { isServiceContactStatusEnabled, saveServiceContactStatus, serviceCohortKey, statusForServiceCall } from '../utils/serviceContactStatus.js';
 import { createSnapshotLifecycleResolver, isSnapshotSlimCallListEnabled, isSnapshotStreamedCallListEnabled, loadSnapshotCallListRecords, summarizeSnapshotCallList } from '../utils/snapshotCallList.js';
+import { classifyServiceDue } from '../utils/serviceDue.js';
+import { lockCcmAllocationTeam } from '../utils/customerAllocation.js';
+import { lockPhysicalVehicles } from '../utils/physicalVehicleMilestones.js';
+import { lockCallableVehicle } from '../utils/deactivationEligibility.js';
 
 function normalizeRole(role) {
   const value = String(role || '').toUpperCase();
@@ -70,8 +75,8 @@ function freeServiceCallScope(ccmId) {
   };
 }
 
-async function findAccessibleCustomer(customerId, user, vehicleId = null) {
-  const customer = await prisma.customer.findUnique({
+async function findAccessibleCustomer(customerId, user, vehicleId = null, db = prisma) {
+  const customer = await db.customer.findUnique({
     where: { id: customerId },
     include: {
       vehicles: {
@@ -165,9 +170,9 @@ export function followUpVisibility(user) {
   };
 }
 
-async function loadVisibleVehicleHistory(vehicle, user) {
+async function loadVisibleVehicleHistory(vehicle, user, db = prisma) {
   if (!vehicle?.physicalVehicleId) return [];
-  return prisma.workshopVisit.findMany({
+  return db.workshopVisit.findMany({
     where: {
       physicalVehicleId: vehicle.physicalVehicleId,
       ...workshopVisitVisibilityWhere(user),
@@ -185,6 +190,50 @@ async function isFreeServiceVehicleEligible(vehicle, user, milestone = null) {
     return false;
   }
   return true;
+}
+
+async function validateAlreadyServicedContext(transaction, { customerId, vehicle, ccmId, user, callOrigin, originRecordId, milestoneId, expectedCohortKey }) {
+  await lockCcmAllocationTeam(transaction, ccmId);
+  await lockPhysicalVehicles(transaction, [vehicle.physicalVehicleId]);
+  const customer = await findAccessibleCustomer(customerId, user, vehicle.id, transaction);
+  const currentVehicle = customer?.vehicles.find((entry) => entry.id === vehicle.id);
+  if (!currentVehicle || currentVehicle.ccmId !== ccmId || currentVehicle.physicalVehicleId !== vehicle.physicalVehicleId) {
+    return { error: 'Vehicle ownership or assignment changed. Reload the list and try again.' };
+  }
+  const role = normalizeRole(user.role);
+  const scope = callOrigin === 'MASTER' || role === 'CCM'
+    ? getVisibilityWhere(user)
+    : creDueWhere(user.id, user.ccmId);
+  const record = await transaction.masterCallList.findFirst({
+    where: { AND: [scope, { id: originRecordId, vehicleId: vehicle.id, ccmId }] },
+    select: { id: true },
+  });
+  if (!record) return { error: 'The originating list entry is no longer available. Reload the list and try again.' };
+
+  const now = new Date();
+  const visits = await loadVisibleVehicleHistory(currentVehicle, user, transaction);
+  const lifecycle = getServiceLifecycle({ saleDate: currentVehicle.saleDate, workshopVisits: visits }, now);
+  const window = classifyServiceDue(lifecycle.referenceDate, now);
+  const cohortKey = serviceCohortKey(window, now);
+  if (callOrigin === 'SIX_MONTH' || callOrigin === 'ONE_YEAR') {
+    const requiredWindow = callOrigin === 'SIX_MONTH' ? '6m' : '1y';
+    if (window !== requiredWindow || expectedCohortKey !== cohortKey) {
+      return { error: 'The service cohort has changed. Reload the list and try again.' };
+    }
+  }
+  let milestone = null;
+  if (callOrigin === 'FREE_SERVICE') {
+    milestone = await transaction.freeServiceMilestone.findUnique({
+      where: { id: milestoneId },
+      select: { id: true, vehicleId: true, milestone: true, dueDate: true },
+    });
+    if (!milestone || milestone.vehicleId !== vehicle.id || lifecycle.phase !== 'free'
+      || lifecycle.completedMilestones.includes(milestone.milestone)
+      || !isFreeServiceListVisible(milestone.dueDate, workshopToday(now))) {
+      return { error: 'The Free Service milestone is no longer eligible. Reload the list and try again.' };
+    }
+  }
+  return { now, cohortKey, milestone };
 }
 
 export async function listCallLogs(req, res) {
@@ -451,9 +500,9 @@ export async function computeCrePerformanceMetrics({ targetCre, viewer, year, mo
           year, month, asOf, includeFreeService: canAccessServiceSource(targetUser, 'FREE_SERVICE'), snapshotTrace: trace, db,
         })
         : slimCallList
-        ? loadSnapshotCallListRecords(dueWhere, now, targetUser, { snapshotTrace: trace, db, resolveLifecycle })
+        ? loadSnapshotCallListRecords(dueWhere, now, targetUser, { snapshotTrace: trace, db, resolveLifecycle, eligibilityAsOf: asOf })
         : loadCallListRecords(dueWhere, now, targetUser, {
-          snapshotTrace: trace, db, includeUpcomingAppointments: false,
+          snapshotTrace: trace, db, includeUpcomingAppointments: false, eligibilityAsOf: asOf,
         })
     )),
     traceSnapshotPhase(trace, 'pending_followups', () => db.followUp.count({ where: pendingFollowUpWhere })),
@@ -468,6 +517,7 @@ export async function computeCrePerformanceMetrics({ targetCre, viewer, year, mo
         year,
         month,
         now,
+        eligibilityAsOf: asOf,
         db,
       })
       : Promise.resolve([])),
@@ -832,7 +882,7 @@ export async function createCallLog(req, res) {
   const validation = validateCallLogPayload(req.body);
   if (validation.error) return res.status(400).json({ message: validation.error });
 
-  const { customerId, vehicleId, outcome, callSource, milestoneId, notes, followUpAt } = validation.value;
+  const { customerId, vehicleId, outcome, callSource, milestoneId, notes, followUpAt, callOrigin, originRecordId, expectedCohortKey } = validation.value;
   if (!canAccessServiceSource(req.user, callSource)) {
     return res.status(403).json({ message: 'You do not have permission to log calls for this service category.' });
   }
@@ -875,6 +925,13 @@ export async function createCallLog(req, res) {
   const creId = normalizeRole(req.user.role) === 'CRE' ? req.user.id : null;
 
   const result = await prisma.$transaction(async (transaction) => {
+    if (vehicle && !await lockCallableVehicle(transaction, vehicle)) {
+      return { error: 'Vehicle is no longer active. Reload the list and try again.' };
+    }
+    const context = outcome === 'ALREADY_SERVICED'
+      ? await validateAlreadyServicedContext(transaction, { customerId, vehicle, ccmId, user: req.user, callOrigin, originRecordId, milestoneId, expectedCohortKey })
+      : null;
+    if (context?.error) return context;
     const callLog = await transaction.callLog.create({
       data: {
         customerId,
@@ -924,17 +981,42 @@ export async function createCallLog(req, res) {
     }
 
     const serviceStatus = statusForServiceCall(outcome, followUpAt);
-    if (isServiceContactStatusEnabled() && callSource === 'SERVICE' && vehicleId && serviceStatus) {
-      await saveServiceContactStatus(transaction, { vehicleId, ccmId, user: req.user, status: serviceStatus });
+    if ((isServiceContactStatusEnabled() || outcome === 'ALREADY_SERVICED')
+      && callSource === 'SERVICE' && vehicleId && serviceStatus) {
+      await saveServiceContactStatus(transaction, { vehicleId, ccmId, user: req.user, status: serviceStatus, ...(context ? { now: context.now } : {}) });
+    }
+    if (context) {
+      await transaction.auditLog.create({
+        data: {
+          userId: req.user.id,
+          userIdSnapshot: req.user.id,
+          userNameSnapshot: req.user.name || null,
+          userUsernameSnapshot: req.user.username || null,
+          entityType: 'CallLog',
+          entityId: callLog.id,
+          action: 'ALREADY_SERVICED',
+          details: JSON.stringify({
+            callOrigin,
+            originRecordId,
+            vehicleId,
+            ccmId,
+            cohortKey: callOrigin === 'FREE_SERVICE' ? null : context.cohortKey,
+            milestoneId: context.milestone?.id || null,
+            milestone: context.milestone?.milestone || null,
+            createdAt: callLog.createdAt,
+          }),
+        },
+      });
     }
     await invalidateSnapshotSourceWrite(transaction, { ccmIds: [ccmId] });
     return { callLog, followUp };
   });
 
+  if (result.error) return res.status(409).json({ message: result.error });
   signalSnapshotRefresh();
   scopeCacheInvalidation(res, {
     ccmIds: [ccmId],
-    ...(isServiceContactStatusEnabled() && callSource === 'SERVICE' && vehicleId
+    ...((isServiceContactStatusEnabled() || outcome === 'ALREADY_SERVICED') && callSource === 'SERVICE' && vehicleId
       ? {} : { kinds: ['workflow'] }),
   });
   return res.status(201).json(result);
@@ -1291,7 +1373,12 @@ async function loadListFollowUps(req, res, db, { includeServiceRecords = true } 
     { vehicle: { is: { model: { contains: search, mode: 'insensitive' } } } },
     { vehicle: { is: { registrationNumber: { contains: search, mode: 'insensitive' } } } },
   ] : [];
-  const extraConditions = [];
+  const extraConditions = [{
+    OR: [
+      { vehicleId: null },
+      { vehicle: { is: { physicalVehicle: { is: { deactivatedAt: null } } } } },
+    ],
+  }];
   if (search) extraConditions.push({ OR: searchConditions });
   const assigneeId = String(req.query.assigneeId || '').trim();
   if (assigneeId) extraConditions.push({ creId: assigneeId });
@@ -1460,6 +1547,7 @@ export async function createFollowUp(req, res) {
   };
   const trackService = isServiceContactStatusEnabled() && source === 'SERVICE' && vehicleId;
   const followUp = await prisma.$transaction(async (transaction) => {
+    if (vehicle && !await lockCallableVehicle(transaction, vehicle)) return null;
     const created = await transaction.followUp.create(createData);
     if (trackService) {
       await saveServiceContactStatus(transaction, { vehicleId, ccmId, user: req.user, status: 'follow-up' });
@@ -1468,6 +1556,7 @@ export async function createFollowUp(req, res) {
     return created;
   });
 
+  if (!followUp) return res.status(409).json({ message: 'Vehicle is no longer active. Reload the list and try again.' });
   signalSnapshotRefresh();
   scopeCacheInvalidation(res, { ccmIds: [ccmId], ...(trackService ? {} : { kinds: ['workflow'] }) });
   return res.status(201).json({ followUp });

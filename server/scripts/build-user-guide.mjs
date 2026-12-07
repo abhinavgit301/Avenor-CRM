@@ -696,7 +696,7 @@ function drawHeader(doc, section, title, lead, pageNumber) {
   doc.addPage({ size: [pageWidth, pageHeight], margin: 0 });
   doc.rect(0, 0, pageWidth, 14).fill(palette.teal);
   doc.font('Helvetica-Bold').fontSize(13).fillColor(palette.slate)
-    .text('LAKSHMI HYUNDAI CRM  /  USER GUIDE', margin, 42, { characterSpacing: 0.6 });
+    .text('AVENOR | WORKSHOP CRM  /  USER GUIDE', margin, 42, { characterSpacing: 0.6 });
   doc.font('Helvetica-Bold').fontSize(13).fillColor(palette.coral)
     .text(section, margin, 95, { characterSpacing: 0.8 });
   doc.font('Helvetica-Bold').fontSize(37).fillColor(palette.ink)
@@ -758,7 +758,7 @@ function drawCover(doc) {
   doc.rect(0, 16, pageWidth, 7).fill(palette.coral);
   doc.rect(margin, 88, 8, 205).fill(palette.teal);
   doc.font('Helvetica-Bold').fontSize(17).fillColor(palette.slate)
-    .text('LAKSHMI HYUNDAI CRM', margin + 34, 96, { characterSpacing: 1.1 });
+    .text('AVENOR | WORKSHOP CRM', margin + 34, 96, { characterSpacing: 1.1 });
   doc.font('Helvetica-Bold').fontSize(58).fillColor(palette.ink)
     .text('User Guide', margin + 34, 145);
   doc.font('Helvetica').fontSize(25).fillColor(palette.teal)
@@ -796,8 +796,8 @@ async function renderUpdatedPages() {
     margin: 0,
     size: [pageWidth, pageHeight],
     info: {
-      Title: 'Lakshmi Hyundai CRM User Guide',
-      Author: 'Lakshmi Hyundai CRM',
+      Title: 'AVENOR Workshop CRM User Guide',
+      Author: 'AVENOR',
       Subject: 'CRM user workflows and operating guidance',
     },
   });
@@ -826,8 +826,8 @@ if (updatedPagesDocument.getPageCount() !== 16) {
 }
 
 const mergedDocument = await PdfLibDocument.create();
-mergedDocument.setTitle('Lakshmi Hyundai CRM User Guide');
-mergedDocument.setAuthor('Lakshmi Hyundai CRM');
+mergedDocument.setTitle('AVENOR Workshop CRM User Guide');
+mergedDocument.setAuthor('AVENOR');
 mergedDocument.setSubject('Updated CRM workflows with the original reference pages retained');
 const replacementPages = await mergedDocument.copyPages(updatedPagesDocument, updatedPagesDocument.getPageIndices());
 replacementPages.forEach((page) => mergedDocument.addPage(page));

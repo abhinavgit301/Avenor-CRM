@@ -96,19 +96,20 @@ async function findEntity(transaction, entityType, entityId) {
 
 async function ensureNoReferences(transaction, change) {
   if (change.entityType === 'Customer') {
-    const [vehicles, visits, calls, followUps, appointments, monthlyEntries] = await Promise.all([
+    const [vehicles, visits, calls, followUps, appointments, monthlyEntries, tickets] = await Promise.all([
       transaction.vehicle.count({ where: { customerId: change.entityId } }),
       transaction.workshopVisit.count({ where: { customerId: change.entityId } }),
       transaction.callLog.count({ where: { customerId: change.entityId } }),
       transaction.followUp.count({ where: { customerId: change.entityId } }),
       transaction.appointment.count({ where: { customerId: change.entityId } }),
       transaction.monthlyCustomerDataEntry.count({ where: { customerId: change.entityId } }),
+      transaction.vehicleDeactivationTicket.count({ where: { customerId: change.entityId } }),
     ]);
-    if (vehicles + visits + calls + followUps + appointments + monthlyEntries) {
+    if (vehicles + visits + calls + followUps + appointments + monthlyEntries + tickets) {
       throw new ImportRollbackConflict('The imported customer has later customer, vehicle, service, call, appointment, follow-up, or monthly-data dependencies. Remove or reassign those records before retrying rollback.');
     }
   } else if (change.entityType === 'Vehicle') {
-    const [visits, calls, followUps, appointments, ownership, allocations, callList, monthlyEntries, milestones] = await Promise.all([
+    const [visits, calls, followUps, appointments, ownership, allocations, callList, monthlyEntries, milestones, tickets] = await Promise.all([
       transaction.workshopVisit.count({ where: { vehicleId: change.entityId } }),
       transaction.callLog.count({ where: { vehicleId: change.entityId } }),
       transaction.followUp.count({ where: { vehicleId: change.entityId } }),
@@ -123,8 +124,9 @@ async function ensureNoReferences(transaction, change) {
       }),
       transaction.monthlyCustomerDataEntry.count({ where: { vehicleId: change.entityId } }),
       transaction.freeServiceMilestone.count({ where: { vehicleId: change.entityId } }),
+      transaction.vehicleDeactivationTicket.count({ where: { vehicleId: change.entityId } }),
     ]);
-    if (visits + calls + followUps + appointments + ownership + allocations + callList + monthlyEntries + milestones) {
+    if (visits + calls + followUps + appointments + ownership + allocations + callList + monthlyEntries + milestones + tickets) {
       throw new ImportRollbackConflict('The imported vehicle has later service, allocation, call-list, call, appointment, ownership, or monthly-data dependencies. Remove or reassign those records before retrying rollback.');
     }
   } else if (change.entityType === 'WorkshopVisit') {

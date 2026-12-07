@@ -281,6 +281,7 @@ async function findDependencies(transaction, targetBatch, targetCreatedRecords, 
     checkReferences('Customer', customerIds, 'FollowUp', 'followUp', { customerId: { in: customerIds } }, 'customerId'),
     checkReferences('Customer', customerIds, 'Appointment', 'appointment', { customerId: { in: customerIds } }, 'customerId'),
     checkReferences('Customer', customerIds, 'MonthlyCustomerDataEntry', 'monthlyCustomerDataEntry', { customerId: { in: customerIds } }, 'customerId'),
+    checkReferences('Customer', customerIds, 'VehicleDeactivationTicket', 'vehicleDeactivationTicket', { customerId: { in: customerIds } }, 'customerId'),
     checkReferences('Vehicle', vehicleIds, 'WorkshopVisit', 'workshopVisit', { vehicleId: { in: vehicleIds } }, 'vehicleId'),
     checkReferences('Vehicle', vehicleIds, 'Allocation', 'allocation', { vehicleId: { in: vehicleIds } }, 'vehicleId'),
     checkReferences('Vehicle', vehicleIds, 'CallLog', 'callLog', { vehicleId: { in: vehicleIds } }, 'vehicleId'),
@@ -289,6 +290,7 @@ async function findDependencies(transaction, targetBatch, targetCreatedRecords, 
     checkReferences('Vehicle', vehicleIds, 'VehicleOwnershipHistory', 'vehicleOwnershipHistory', { vehicleId: { in: vehicleIds } }, 'vehicleId'),
     checkReferences('Vehicle', vehicleIds, 'MonthlyCustomerDataEntry', 'monthlyCustomerDataEntry', { vehicleId: { in: vehicleIds } }, 'vehicleId'),
     checkReferences('Vehicle', vehicleIds, 'FreeServiceMilestone', 'freeServiceMilestone', { vehicleId: { in: vehicleIds } }, 'vehicleId'),
+    checkReferences('Vehicle', vehicleIds, 'VehicleDeactivationTicket', 'vehicleDeactivationTicket', { vehicleId: { in: vehicleIds } }, 'vehicleId'),
   ]);
 
   const vehicleScopes = vehicles

@@ -38,7 +38,7 @@ const MasterCallRow = memo(function MasterCallRow({
       <td>{record.vin || '—'}</td>
       <td>{formatVehicleAge(record.vehicleAgeMonths)}</td>
       <td>{record.registrationNumber || '—'}</td>
-      <td><span className="badge badge-neutral">{record.status || 'pending'}</span></td>
+      <td><span className="badge badge-neutral">{record.status === 'serviced' ? 'Serviced' : record.status || 'pending'}</span></td>
       <td>{record.scheduledAppointment ? new Date(record.scheduledAppointment.scheduledAt).toLocaleString() : '—'}</td>
       <td>{assignable ? (
         <select

@@ -30,7 +30,7 @@ async function startServer() {
 
   // Listen first so cold starts do not wait on the repairs.
   app.listen(port, () => {
-    console.log(`Lakshmi Hyundai CRM API listening on http://localhost:${port}`);
+    console.log(`AVENOR CRM API listening on http://localhost:${port}`);
   });
 
   if (startPerformanceSnapshotScheduler()) {

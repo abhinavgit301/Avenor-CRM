@@ -1,6 +1,6 @@
 import { normalizeVin } from './roleAccess.js';
 
-const physicalVehicleIdentitySelect = { id: true, vin: true };
+const physicalVehicleIdentitySelect = { id: true, vin: true, deactivatedAt: true };
 const physicalVehicleLockPrefix = 'physical-vehicle:';
 
 export async function lockPhysicalVehicleIdentity(transaction, vin) {

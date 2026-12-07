@@ -13,9 +13,15 @@
 
 
 
-# Lakshmi Hyundai CRM
+# AVENOR
 
-Lakshmi Hyundai CRM is an internal customer and workshop management application for Hyundai dealership service operations. It supports customer and vehicle records, repair-order history, service follow-ups, calls, appointments, allocations, imports, performance analytics, and PDF reports.
+**WORKSHOP CRM**
+
+Know who to call. And when.
+
+Service reminders, call tracking and follow-ups that bring customers back, so no lead goes cold and no service goes unbooked.
+
+AVENOR is an internal customer and workshop management application. It supports customer and vehicle records, repair-order history, service follow-ups, calls, appointments, allocations, imports, performance analytics, and PDF reports.
 
 
 ## Repository structure
@@ -273,4 +279,4 @@ Integration tests may require a separately configured test database. If a test f
 
 ## License and data ownership
 
-This is an internal Lakshmi Hyundai application. Follow organizational policy before sharing source code, customer data, or generated reports.
+This is an internal AVENOR application. Follow organizational policy before sharing source code, customer data, or generated reports.

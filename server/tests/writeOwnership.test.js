@@ -6,6 +6,8 @@ import { prisma } from '../src/config/prisma.js';
 import { isVehicleAssignedToCre } from '../src/utils/creAccess.js';
 import { snapshotInvalidationMock } from '../test-support/snapshotInvalidationMock.js';
 import { isPerformanceAggregateMaintenanceEnabled } from '../src/utils/performanceSnapshotState.js';
+import { serviceCohortKey } from '../src/utils/serviceContactStatus.js';
+import { workshopToday } from '../src/utils/workshopTime.js';
 
 function mockRes() {
   return {
@@ -22,7 +24,7 @@ function mockRes() {
 }
 
 function makeVehicle(id, ccmId, allocations = [], masterCallListEntries = []) {
-  return { id, ccmId, allocations, masterCallListEntries };
+  return { id, ccmId, physicalVehicleId: `physical-${id}`, allocations, masterCallListEntries };
 }
 
 function makeCustomer(id, ccmId, vehicles) {
@@ -148,6 +150,9 @@ test('CCM vehicle call ownership comes from the vehicle, not customer attributio
   const invalidation = {};
   const transaction = {
     ...snapshotInvalidationMock(invalidation),
+    $queryRaw: async () => [],
+    $queryRawUnsafe: async () => [],
+    vehicle: { findFirst: async () => ({ id: 'vehicle-a' }) },
     callLog: { create: async (args) => { createArgs = args; return { id: 'call-1' }; } },
     followUp: { findMany: async () => [] },
   };
@@ -166,6 +171,113 @@ test('CCM vehicle call ownership comes from the vehicle, not customer attributio
   });
 });
 
+test('Already Serviced records the originating list and changes only its call status', async () => {
+  const now = new Date();
+  const today = workshopToday(now);
+  const user = { id: 'cre-a', name: 'CRE A', role: 'CRE', ccmId: 'ccm-a', freeServiceEnabled: true };
+  for (const [origin, months] of [['MASTER', 6], ['SIX_MONTH', 6], ['ONE_YEAR', 12], ['FREE_SERVICE', null]]) {
+    const isFree = origin === 'FREE_SERVICE';
+    const visits = isFree ? [] : [{
+      visitDate: new Date(now.getFullYear(), now.getMonth() - months, 1),
+      importedDetails: { workType: 'Paid Service' },
+    }];
+    const vehicle = {
+      ...makeVehicle('vehicle-a', 'ccm-a', [], [{ ownerUserId: user.id, ccmId: 'ccm-a' }]),
+      physicalVehicleId: 'physical-a',
+      saleDate: isFree ? new Date(today.getFullYear(), today.getMonth() - 2, today.getDate()) : null,
+    };
+    const customer = makeCustomer('customer-a', 'ccm-a', [vehicle]);
+    const milestone = { id: 'milestone-a', vehicleId: vehicle.id, milestone: 1, dueDate: today };
+    const writes = { calls: [], statuses: [], audits: [] };
+    const transaction = {
+      ...snapshotInvalidationMock(),
+      $queryRaw: async () => [],
+      $queryRawUnsafe: async () => [],
+      customer: { findUnique: async () => customer },
+      masterCallList: { findFirst: async () => ({ id: 'record-a' }) },
+      workshopVisit: { findMany: async () => visits },
+      freeServiceMilestone: { findUnique: async () => milestone },
+      vehicle: {
+        findFirst: async () => ({ saleDate: vehicle.saleDate, physicalVehicle: { workshopVisits: visits } }),
+        update: async (args) => { writes.statuses.push(args.data); },
+      },
+      callLog: { create: async ({ data }) => {
+        writes.calls.push(data);
+        return { id: 'call-a', createdAt: now };
+      } },
+      followUp: { findMany: async () => [] },
+      auditLog: { create: async ({ data }) => { writes.audits.push(data); } },
+    };
+    const body = {
+      customerId: customer.id,
+      vehicleId: vehicle.id,
+      outcome: 'ALREADY_SERVICED',
+      callSource: isFree ? 'FREE_SERVICE' : 'SERVICE',
+      callOrigin: origin,
+      originRecordId: 'record-a',
+      ...(isFree ? { milestoneId: milestone.id } : {}),
+      ...(origin === 'SIX_MONTH' || origin === 'ONE_YEAR'
+        ? { expectedCohortKey: serviceCohortKey(origin === 'SIX_MONTH' ? '6m' : '1y', now) } : {}),
+    };
+    await withPrismaMocks({
+      'customer.findUnique': async () => customer,
+      'workshopVisit.findMany': async () => visits,
+      'freeServiceMilestone.findUnique': async () => milestone,
+      '$transaction': async (callback) => callback(transaction),
+    }, async () => {
+      const res = mockRes();
+      res.locals = {};
+      await createCallLog({ user, body }, res);
+      assert.equal(res.statusCode, 201, origin);
+      assert.equal(writes.calls[0].outcome, 'ALREADY_SERVICED');
+      assert.equal(writes.audits[0].entityId, 'call-a');
+      const details = JSON.parse(writes.audits[0].details);
+      assert.equal(details.callOrigin, origin);
+      assert.equal(details.vehicleId, vehicle.id);
+      assert.equal(details.milestoneId, isFree ? milestone.id : null);
+      assert.equal(writes.statuses.length, isFree ? 0 : 1);
+      if (!isFree) assert.equal(writes.statuses[0].serviceContactStatus, 'serviced');
+      assert.deepEqual(res.locals.cacheInvalidation, { ccmIds: ['ccm-a'], kinds: isFree ? ['workflow'] : undefined });
+    });
+  }
+});
+
+test('Already Serviced rejects a changed cohort or lost list assignment before writing', async () => {
+  const now = new Date();
+  const user = { id: 'cre-a', role: 'CRE', ccmId: 'ccm-a' };
+  const vehicle = {
+    ...makeVehicle('vehicle-a', 'ccm-a', [], [{ ownerUserId: user.id, ccmId: 'ccm-a' }]),
+    physicalVehicleId: 'physical-a',
+    saleDate: null,
+  };
+  const customer = makeCustomer('customer-a', 'ccm-a', [vehicle]);
+  const visits = [{ visitDate: new Date(now.getFullYear(), now.getMonth() - 6, 1), importedDetails: { workType: 'Paid Service' } }];
+  for (const lostAssignment of [false, true]) {
+    let writes = 0;
+    const transaction = {
+      $queryRaw: async () => [],
+      $queryRawUnsafe: async () => [],
+      customer: { findUnique: async () => customer },
+      vehicle: { findFirst: async () => ({ id: vehicle.id }) },
+      masterCallList: { findFirst: async () => lostAssignment ? null : { id: 'record-a' } },
+      workshopVisit: { findMany: async () => visits },
+      callLog: { create: async () => { writes += 1; } },
+    };
+    await withPrismaMocks({
+      'customer.findUnique': async () => customer,
+      '$transaction': async (callback) => callback(transaction),
+    }, async () => {
+      const res = mockRes();
+      await createCallLog({ user, body: {
+        customerId: customer.id, vehicleId: vehicle.id, outcome: 'ALREADY_SERVICED',
+        callOrigin: 'SIX_MONTH', originRecordId: 'record-a', expectedCohortKey: '6m:2000-01',
+      } }, res);
+      assert.equal(res.statusCode, 409);
+      assert.equal(writes, 0);
+    });
+  }
+});
+
 test('CRE follow-up ownership comes from the assigned vehicle despite customer attribution', async () => {
   const customerA = makeCustomer('customer-a', 'ccm-b', [
     makeVehicle('vehicle-a', 'ccm-a', [], [{ ownerUserId: 'cre-a1', ccmId: 'ccm-a' }]),
@@ -175,7 +287,11 @@ test('CRE follow-up ownership comes from the assigned vehicle despite customer a
   await withPrismaMocks({
     'customer.findUnique': async () => customerA,
     'followUp.create': async (args) => { createArgs = args; return { id: 'follow-up-1' }; },
-    '$transaction': async (callback) => callback({ followUp: prisma.followUp, ...snapshotInvalidationMock(invalidation) }),
+    '$transaction': async (callback) => callback({
+      followUp: prisma.followUp, ...snapshotInvalidationMock(invalidation),
+      $queryRaw: async () => [], $queryRawUnsafe: async () => [],
+      vehicle: { findFirst: async () => ({ id: 'vehicle-a' }) },
+    }),
   }, async () => {
     const res = mockRes();
     await createFollowUp({

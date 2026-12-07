@@ -67,6 +67,10 @@ import {
 import { authMiddleware, requireRole } from '../middleware/authMiddleware.js';
 import { listAuditLogs } from '../controllers/auditLogController.js';
 import { createCustomerNavigation, invalidateCustomerNavigation, navigateCustomer } from '../controllers/customerNavigationController.js';
+import {
+  createDeactivationTicket, decideDeactivationTicket, getDeactivationTicket, getDeactivationUnread,
+  listDeactivationTickets, markDeactivationRead, resubmitDeactivationTicket,
+} from '../controllers/deactivationController.js';
 
 const router = express.Router();
 
@@ -128,6 +132,13 @@ router.get('/performance/summary', authMiddleware, requireRole('CRE', 'CCM'), ge
 router.get('/performance/free-service', authMiddleware, requireRole('Free-Service CRE', 'CCM'), getFreeServicePerformanceSummary);
 router.get('/performance/board', authMiddleware, requireRole('CCM'), getPerformanceBoard);
 router.get('/notifications/quota', authMiddleware, requireRole('CCM'), getQuotaNotifications);
+router.get('/deactivation-tickets/unread', authMiddleware, requireRole('CCM'), getDeactivationUnread);
+router.post('/deactivation-tickets/read', authMiddleware, requireRole('CCM'), markDeactivationRead);
+router.get('/deactivation-tickets', authMiddleware, requireRole('CRE', 'CCM', 'GM'), listDeactivationTickets);
+router.get('/deactivation-tickets/:id', authMiddleware, requireRole('CRE', 'CCM', 'GM'), getDeactivationTicket);
+router.post('/deactivation-tickets', authMiddleware, requireRole('CRE'), createDeactivationTicket);
+router.post('/deactivation-tickets/:id/resubmit', authMiddleware, requireRole('CRE'), resubmitDeactivationTicket);
+router.post('/deactivation-tickets/:id/decision', authMiddleware, requireRole('CCM'), decideDeactivationTicket);
 router.get('/free-service', authMiddleware, requireRole('CRE', 'CCM'), getFreeServiceList);
 router.get('/warranty', authMiddleware, requireRole('CRE', 'CCM'), getWarrantyList);
 router.get('/performance/workshop', authMiddleware, requireRole('Admin', 'GM'), getWorkshopPerformance);

@@ -46,6 +46,7 @@ test('slim dashboard inputs preserve cohort and workload counts on assigned, all
   ];
   const where = creDueWhere(user.id, user.ccmId);
   const db = {
+    physicalVehicle: { findMany: async () => [] },
     masterCallList: {
       findMany: async (args) => {
         assert.deepEqual(args.where, where);
@@ -96,6 +97,7 @@ test('streamed dashboard summaries batch shared histories and match the full sli
   rows.push({ id: 'unlinked', vin: 'unlinked', ccmId: 'team', ownerUserId: 'cre', createdAt: new Date(0), vehicle: null });
   const reads = [];
   const db = {
+    physicalVehicle: { findMany: async () => [] },
     masterCallList: { findMany: async ({ where, take }) => {
       const cursor = where.AND?.[1]?.OR?.[0]?.createdAt?.lt;
       const start = cursor ? rows.findIndex((row) => row.createdAt < cursor) : 0;

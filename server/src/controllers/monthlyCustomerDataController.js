@@ -163,6 +163,7 @@ async function persistLinkedEntities(transaction, ccmId, row, trackCreate, track
       data: {
         vin: row.vin,
         physicalVehicleId: physicalVehicle.id,
+        status: physicalVehicle.deactivatedAt ? 'INACTIVE' : 'ACTIVE',
         registrationNumber,
         make: row.make,
         model: row.model,

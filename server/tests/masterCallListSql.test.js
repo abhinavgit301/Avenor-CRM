@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { prisma } from '../src/config/prisma.js';
 import { getCallList, getVisibilityWhere } from '../src/controllers/recordsController.js';
-import { getCallListCacheStats, invalidateCallListCache } from '../src/utils/callListCache.js';
+import { invalidateCallListCache } from '../src/utils/callListCache.js';
 import { buildMasterCallListPageSql, isMasterCallListSqlEnabled, resetPostgresTimeZoneCache, runMasterCallListPagePrisma } from '../src/utils/masterCallListSql.js';
 import { canonicalWorkshopTimezone } from '../src/utils/workshopTime.js';
 
@@ -54,6 +54,7 @@ async function request({ user, query = {}, page, rows = [], allocations = [], te
   const original = {
     raw: prisma.$queryRawUnsafe,
     master: prisma.masterCallList.findMany,
+    physical: prisma.physicalVehicle.findMany,
     user: prisma.user.findMany,
     allocation: prisma.allocation.findMany,
   };
@@ -77,6 +78,7 @@ async function request({ user, query = {}, page, rows = [], allocations = [], te
     return rows.filter((r) => matchesTestScope(r, args.where)).slice(0, args.take);
   };
   prisma.user.findMany = async (args) => (args?.where?.role === 'CCM' ? teams : []);
+  prisma.physicalVehicle.findMany = async () => [];
   prisma.allocation.findMany = async (args) => {
     calls.allocation.push(args);
     if (!args.where.OR) return allocations;
@@ -95,6 +97,7 @@ async function request({ user, query = {}, page, rows = [], allocations = [], te
   } finally {
     prisma.$queryRawUnsafe = original.raw;
     prisma.masterCallList.findMany = original.master;
+    prisma.physicalVehicle.findMany = original.physical;
     prisma.user.findMany = original.user;
     prisma.allocation.findMany = original.allocation;
   }
@@ -216,6 +219,7 @@ test('flag ON: CCM queue entries come from allocations, keep SQL order and never
   assert.equal(response.calls.allocation.length, 1);
   assert.deepEqual(response.calls.allocation[0].where, {
     ccmId: 'ccm-a', status: 'assigned', creId: null,
+    vehicle: { is: { physicalVehicle: { is: { deactivatedAt: null } } } },
     OR: [{ vehicle: { is: { vin: { in: ['VIN-1'] } } } }, { id: { in: ['al-q'] } }],
   });
   // The statement itself is bound to the requesting CCM.
@@ -237,7 +241,9 @@ test('flag ON: CCM queue-only and empty pages do not load unrelated allocations'
   assert.deepEqual(ids(queue), ['allocation:selected']);
   assert.equal(queue.calls.master.length, 0);
   assert.deepEqual(queue.calls.allocation[0].where, {
-    ccmId: 'ccm-a', status: 'assigned', creId: null, OR: [{ id: { in: ['selected'] } }],
+    ccmId: 'ccm-a', status: 'assigned', creId: null,
+    vehicle: { is: { physicalVehicle: { is: { deactivatedAt: null } } } },
+    OR: [{ id: { in: ['selected'] } }],
   });
 
   const empty = await withFlag('true', () => request({
@@ -342,12 +348,11 @@ test('flag ON: validation errors are returned before any SQL runs', async () => 
   assert.equal(response.calls.sql.length, 0);
 });
 
-const ttlSeconds = Number.parseInt(process.env.CALL_LIST_CACHE_TTL_SECONDS, 10);
-test('flag ON: responses use the shared call-list cache and are dropped by invalidation', { skip: ttlSeconds === 0 }, async () => {
+test('flag ON: each call-list request reads current database state', async () => {
   invalidateCallListCache();
   const user = { role: 'ADMIN', id: 'cache-admin' };
   const run = () => withFlag('true', async () => {
-    const original = { raw: prisma.$queryRawUnsafe, master: prisma.masterCallList.findMany, user: prisma.user.findMany };
+    const original = { raw: prisma.$queryRawUnsafe, master: prisma.masterCallList.findMany, user: prisma.user.findMany, physical: prisma.physicalVehicle.findMany };
     let sqlCalls = 0;
     prisma.$queryRawUnsafe = async (text) => {
       if (text.includes('pg_timezone_names')) return [{ name: 'Asia/Kolkata' }];
@@ -356,19 +361,19 @@ test('flag ON: responses use the shared call-list cache and are dropped by inval
     };
     prisma.masterCallList.findMany = async () => [row('m-1', 'VIN-1')];
     prisma.user.findMany = async () => [];
+    prisma.physicalVehicle.findMany = async () => [];
     const res = { statusCode: 200, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; return this; } };
     try { await getCallList({ user, query: { limit: '10' } }, res); } finally {
       prisma.$queryRawUnsafe = original.raw;
       prisma.masterCallList.findMany = original.master;
       prisma.user.findMany = original.user;
+      prisma.physicalVehicle.findMany = original.physical;
     }
     return { sqlCalls, body: res.body };
   });
 
-  const before = getCallListCacheStats().hits;
   assert.equal((await run()).sqlCalls, 1);
-  assert.equal((await run()).sqlCalls, 0);
-  assert.equal(getCallListCacheStats().hits, before + 1);
+  assert.equal((await run()).sqlCalls, 1);
   invalidateCallListCache();
   assert.equal((await run()).sqlCalls, 1);
 });
@@ -394,7 +399,7 @@ test('statement text: scope, collation and timezone', () => {
   assert.ok(!gm.text.includes('queue AS ('));
 
   const unknown = buildFor({ role: 'SOMETHING_ELSE' });
-  assert.match(unknown.text, /scoped AS \(SELECT m\.\* FROM master_call_lists m WHERE false\)/);
+  assert.match(unknown.text, /scoped AS \(SELECT m\.\* FROM master_call_lists m WHERE \(false\)/);
 
   // Canonicalisation happens after scoping, ordered by owner, createdAt, then id.
   assert.match(ccm.text, /canonical AS \(\s*SELECT DISTINCT ON \(m\."ccmId", m\.vin\) m\.\*\s*FROM scoped m/);
@@ -468,12 +473,13 @@ test('timezone sent to PostgreSQL is an identifier the database recognises (lega
 test('flag ON: a selected id that cannot be built fails loudly, is not cached, and never returns a short page', async () => {
   const user = { role: 'ADMIN', id: 'incomplete-admin' };
   const attempt = () => withFlag('true', async () => {
-    const original = { raw: prisma.$queryRawUnsafe, master: prisma.masterCallList.findMany, user: prisma.user.findMany };
+    const original = { raw: prisma.$queryRawUnsafe, master: prisma.masterCallList.findMany, user: prisma.user.findMany, physical: prisma.physicalVehicle.findMany };
     prisma.$queryRawUnsafe = async (text) => (text.includes('pg_timezone_names')
       ? [{ name: 'Asia/Kolkata' }]
       : [{ total: 2, forbidden: false, id: 'm-1', is_queue: false }, { total: 2, forbidden: false, id: 'm-gone', is_queue: false }]);
     prisma.masterCallList.findMany = async () => [row('m-1', 'VIN-1')];
     prisma.user.findMany = async () => [];
+    prisma.physicalVehicle.findMany = async () => [];
     const res = { statusCode: 200, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; return this; } };
     try {
       await getCallList({ user, query: {} }, res);
@@ -484,6 +490,7 @@ test('flag ON: a selected id that cannot be built fails loudly, is not cached, a
       prisma.$queryRawUnsafe = original.raw;
       prisma.masterCallList.findMany = original.master;
       prisma.user.findMany = original.user;
+      prisma.physicalVehicle.findMany = original.physical;
     }
   });
   const first = await attempt();

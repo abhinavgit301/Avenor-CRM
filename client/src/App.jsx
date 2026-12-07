@@ -3,7 +3,6 @@ import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { Activity, ArrowLeft, BarChart3, BookOpen, CalendarDays, CalendarPlus2, ChevronDown, ClipboardList, Clock3, Download, Gift, LayoutDashboard, ListFilter, LogOut, Plus, Upload, UserCog, UserRoundPlus, UsersRound } from 'lucide-react';
 import api from './lib/api.js';
 import usePickerCustomers from './hooks/usePickerCustomers.js';
-import { listCache } from './lib/listCache.js';
 import { beginRequest, isCanceled } from './lib/requestControl.js';
 import { appointmentWindowFor, fetchAppointmentWindow, isInWindow, upcomingDayKeys } from './lib/appointmentRange.js';
 
@@ -37,6 +36,7 @@ const AdminDashboard = lazy(() => import('./components/views/AdminDashboard.jsx'
 const DefaultDashboard = lazy(() => import('./components/views/DefaultDashboard.jsx'));
 const CustomerProfilePage = lazy(() => import('./components/views/CustomerProfilePage.jsx'));
 const CustomerActionPanel = lazy(() => import('./components/views/CustomerActionPanel.jsx'));
+const DeactivationPage = lazy(() => import('./components/views/DeactivationPage.jsx'));
 const WorkshopServicePerformance = lazy(() => import('./components/WorkshopServicePerformance.jsx'));
 
 function todayDateFilters() {
@@ -56,6 +56,7 @@ const routeByView = {
   Allocations: '/allocations',
   Imports: '/imports',
   Reports: '/reports',
+  Deactivation: '/deactivation',
   'Master list': '/master-call-list',
   Performance: '/performance',
   'Performance Board': '/performance-board',
@@ -143,6 +144,7 @@ function canAccessRoute(view, role, user, ccmId = '') {
   if (view === 'CustomerProfile') return Boolean(user) && ['ADMIN', 'GM', 'CCM', 'CRE'].includes(role);
   if (commonRoutes.includes(view)) return true;
   if (view === 'Master list') return ['GM', ...teamRoles].includes(role);
+  if (view === 'Deactivation') return ['CRE', 'CCM', 'GM'].includes(role);
   if (view === 'Customers') return teamRoles.includes(role);
   if (view === 'Appointments') return ['CCM', 'CRE', 'FREE_SERVICE_CRE'].includes(role);
   if (view === 'Allocations') return ['ADMIN', 'CCM'].includes(role);
@@ -191,6 +193,7 @@ const navIcons = {
   'Workshop Performance': Activity,
   'User Management': UserCog,
   'Monthly Data': ClipboardList,
+  Deactivation: ClipboardList,
 };
 
 // Customer lists under the Customers accordion. `kind` selects the data source; `callSource` tags the calls and follow-ups made from it.
@@ -204,6 +207,46 @@ function App() {
   const [currentUser, setCurrentUser] = useState(null);
   const currentRole = String(currentUser?.role || '').toUpperCase();
   const currentUserId = currentUser?.id ?? null;
+  const [deactivationUnread, setDeactivationUnread] = useState(false);
+  const [deactivationNoticeError, setDeactivationNoticeError] = useState('');
+  const deactivationRequest = useRef(0);
+  const refreshDeactivationUnread = useCallback(async () => {
+    if (currentRole !== 'CCM' || !currentUserId) return;
+    const request = ++deactivationRequest.current;
+    try {
+      const response = await api.get('/deactivation-tickets/unread');
+      if (request === deactivationRequest.current) {
+        setDeactivationUnread(response.data.unread === true);
+        setDeactivationNoticeError('');
+      }
+    } catch (error) {
+      if (request === deactivationRequest.current) setDeactivationNoticeError(error.response?.data?.message || 'Could not load deactivation notifications.');
+    }
+  }, [currentRole, currentUserId]);
+  const markDeactivationRead = useCallback(async () => {
+    if (currentRole !== 'CCM' || !currentUserId) return;
+    deactivationRequest.current += 1;
+    try {
+      await api.post('/deactivation-tickets/read');
+      await refreshDeactivationUnread();
+    } catch (error) {
+      setDeactivationNoticeError(error.response?.data?.message || 'Could not mark deactivation tickets as viewed.');
+    }
+  }, [currentRole, currentUserId, refreshDeactivationUnread]);
+  useEffect(() => {
+    if (currentRole !== 'CCM' || !currentUserId) return undefined;
+    refreshDeactivationUnread();
+    const interval = window.setInterval(refreshDeactivationUnread, 15000);
+    window.addEventListener('focus', refreshDeactivationUnread);
+    return () => {
+      deactivationRequest.current += 1;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refreshDeactivationUnread);
+    };
+  }, [currentRole, currentUserId, refreshDeactivationUnread]);
+  useEffect(() => {
+    if (currentRole === 'CCM' && activeView === 'Deactivation') markDeactivationRead();
+  }, [currentRole, activeView, markDeactivationRead]);
   const [authChecked, setAuthChecked] = useState(false);
   const [sessionVersion, setSessionVersion] = useState(0);
   const [loginForm, setLoginForm] = useState({ username: '', password: '' });
@@ -694,28 +737,17 @@ function App() {
     loadReports(filter.year, filter.month, filter.ccmId, filter.creId);
   }
 
-  const refreshMasterList = useCallback(async (filters, { offset = 0, append = false } = {}) => {
+  const refreshMasterList = useCallback(async (filters, { offset = 0, append = false, throwOnError = false, fresh = false } = {}) => {
     const requestId = masterListRequestRef.current + 1;
     masterListRequestRef.current = requestId;
     masterListAppliedFiltersRef.current = JSON.stringify(filters);
-    const cacheKey = `${currentUserId}|master|${JSON.stringify(filters)}`;
-    const cached = !append && offset === 0 ? listCache.get(cacheKey) : null;
-    if (cached) {
-      if (cached.workshopTimeZone) setWorkshopTimeZone(cached.workshopTimeZone);
-      setCalls(cached.records);
-      setMasterListPageInfo(cached.pageInfo);
-      setMasterListError('');
-      setMasterListLoading(false);
-      setMasterListLoadingMore(false);
-      return;
-    }
     const controller = beginRequest(masterListControllerRef.current, 'master');
-    const startedGeneration = listCache.generation();
     if (append) setMasterListLoadingMore(true);
     else setMasterListLoading(true);
     setMasterListError('');
     try {
-      const response = await api.get(`/call-list${masterListQuery({ ...filters, offset })}`, { signal: controller.signal });
+      const response = await api.get(`/call-list${masterListQuery({ ...filters, offset })}${fresh ? '&fresh=1' : ''}`, { signal: controller.signal });
+      if (throwOnError && requestId !== masterListRequestRef.current) throw new Error('List refresh was superseded.');
       if (requestId === masterListRequestRef.current) {
         if (response.headers['x-workshop-timezone']) setWorkshopTimeZone(response.headers['x-workshop-timezone']);
         const nextRecords = response.data.records || [];
@@ -728,22 +760,23 @@ function App() {
           ? [...current, ...nextRecords.filter((record) => !current.some((existing) => existing.id === record.id))]
           : nextRecords);
         setMasterListPageInfo(pageInfo);
-        if (!append && offset === 0) listCache.set(cacheKey, {
-          records: nextRecords, pageInfo, workshopTimeZone: response.headers['x-workshop-timezone'],
-        }, startedGeneration);
       }
     } catch (error) {
-      if (isCanceled(error)) return;
+      if (isCanceled(error)) {
+        if (throwOnError) throw error;
+        return;
+      }
       if (requestId === masterListRequestRef.current) {
         setMasterListError(error.response?.data?.message || 'Could not load the master call list.');
       }
+      if (throwOnError) throw error;
     } finally {
       if (requestId === masterListRequestRef.current) {
         setMasterListLoading(false);
         setMasterListLoadingMore(false);
       }
     }
-  }, [currentUserId]);
+  }, []);
 
   async function loadMoreMasterList() {
     if (masterListLoadMoreRef.current || !masterListPageInfo.hasMore) return;
@@ -1213,10 +1246,10 @@ function App() {
     }
   }
 
-  function startCall(customer, vehicleId, { callSource = 'SERVICE', milestoneId = '' } = {}) {
+  function startCall(customer, vehicleId, { callSource = 'SERVICE', milestoneId = '', callOrigin = '', originRecordId = '', expectedCohortKey = '', originalVehicleLabel = '' } = {}) {
     setCallError('');
     setCallMessage('');
-    setCallForm({ customerId: customer.id, vehicleId: vehicleId || customer.vehicles?.[0]?.id || '', outcome: 'CONTACTED', notes: '', nextAction: 'none', scheduledAt: '', callSource, milestoneId });
+    setCallForm({ customerId: customer.id, vehicleId: vehicleId || customer.vehicles?.[0]?.id || '', originalVehicleId: vehicleId || '', originalVehicleLabel, outcome: 'CONTACTED', notes: '', nextAction: 'none', scheduledAt: '', callSource, milestoneId, callOrigin, originRecordId, expectedCohortKey });
     setCustomerPanel({ customerId: customer.id, mode: 'call' });
   }
 
@@ -1243,7 +1276,7 @@ function App() {
       setCallError('This assigned customer is not available. Reload the Master Call List and try again.');
       return;
     }
-    startCall(customer, record.vehicleId, { callSource: 'SERVICE' });
+    startCall(customer, record.vehicleId, { callSource: 'SERVICE', callOrigin: 'MASTER', originRecordId: record.id, originalVehicleLabel: [record.model, record.registrationNumber, record.vin].filter(Boolean).join(' / ') });
   }
 
   const loadDueData = useCallback(async (viewName, {
@@ -1253,6 +1286,8 @@ function App() {
     search = dueSearch,
     dueCategory = accordionDueCategoryFilter,
     repairType = accordionRepairTypeFilter,
+    throwOnError = false,
+    fresh = false,
   } = {}) => {
     const view = dueViews[viewName];
     if (append && dueLoadMoreRef.current[viewName]) return;
@@ -1268,6 +1303,7 @@ function App() {
     setDueError('');
     try {
       const params = new URLSearchParams({ limit: '50', offset: String(offset) });
+      if (fresh) params.set('fresh', '1');
       if (search.trim()) params.set('search', search.trim());
       if (dueCategory) params.set('dueCategory', dueCategory);
       if (repairType) params.set('repairType', repairType);
@@ -1279,7 +1315,10 @@ function App() {
       if (view.kind === 'due' && cursor) params.set('cursor', cursor);
       const endpoint = `${view.kind === 'free' ? '/free-service' : view.kind === 'warranty' ? '/warranty' : '/call-list/due'}?${params}`;
       const dueResponse = await api.get(endpoint, { signal: controller.signal });
-      if (requestId !== dueRequestRef.current[viewName]) return;
+      if (requestId !== dueRequestRef.current[viewName]) {
+        if (throwOnError) throw new Error('List refresh was superseded.');
+        return;
+      }
       const nextRecords = dueResponse.data.records || [];
       setDueRecordsView(viewName);
       setDueRecords((current) => append
@@ -1299,6 +1338,7 @@ function App() {
       if (!isCanceled(error) && requestId === dueRequestRef.current[viewName]) {
         setDueError(error.response?.data?.message || 'Could not load this customer list.');
       }
+      if (throwOnError) throw error;
     } finally {
       if (requestId === dueRequestRef.current[viewName]) {
         setDueLoading(false);
@@ -1335,7 +1375,7 @@ function App() {
     setCallMessage('');
   }
 
-  async function openDueCustomer(record, mode) {
+  async function openDueCustomer(record, mode, callOrigin = '') {
     let customer = customers.find((entry) => entry.id === record.customerId);
     setDueError('');
     if (mode === 'call') {
@@ -1356,6 +1396,10 @@ function App() {
       startCall(customer, record.vehicleId, {
         callSource: record.callSource || dueViews[activeView]?.callSource || 'SERVICE',
         milestoneId: record.milestoneId || '',
+        callOrigin,
+        originRecordId: callOrigin === 'FREE_SERVICE' ? record.recordId || '' : callOrigin ? record.id || '' : '',
+        expectedCohortKey: callOrigin === 'SIX_MONTH' || callOrigin === 'ONE_YEAR' ? record.serviceCohortKey || '' : '',
+        originalVehicleLabel: [record.model, record.registrationNumber, record.vin].filter(Boolean).join(' / '),
       });
     } else await openCustomerProfile({ ...record, ...(customer || {}) }, record);
   }
@@ -1568,6 +1612,15 @@ function App() {
 
   async function submitCall(event) {
     event.preventDefault();
+    const alreadyServiced = callForm.outcome === 'ALREADY_SERVICED';
+    if (alreadyServiced && (!['MASTER', 'SIX_MONTH', 'ONE_YEAR', 'FREE_SERVICE'].includes(callForm.callOrigin)
+      || !callForm.originalVehicleId || callForm.vehicleId !== callForm.originalVehicleId
+      || !callForm.originRecordId || callForm.nextAction !== 'none'
+      || (callForm.callOrigin === 'FREE_SERVICE' && !callForm.milestoneId)
+      || (['SIX_MONTH', 'ONE_YEAR'].includes(callForm.callOrigin) && !callForm.expectedCohortKey))) {
+      setCallError('Already Serviced requires the original list record and vehicle, with no follow-up or appointment. Reload the list and try again if its context is unavailable.');
+      return;
+    }
     setCallSaving(true);
     setCallError('');
     setCallMessage('');
@@ -1583,6 +1636,11 @@ function App() {
         milestoneId: callForm.milestoneId || undefined,
         notes: callForm.notes || undefined,
         followUpAt: callForm.nextAction === 'followup' ? scheduledAt : undefined,
+        ...(alreadyServiced ? {
+          callOrigin: callForm.callOrigin,
+          originRecordId: callForm.originRecordId,
+          ...(['SIX_MONTH', 'ONE_YEAR'].includes(callForm.callOrigin) ? { expectedCohortKey: callForm.expectedCohortKey } : {}),
+        } : {}),
       });
       callSaved = true;
       setCallLogs((current) => [response.data.callLog, ...current]);
@@ -1622,7 +1680,7 @@ function App() {
               dueCategory: masterListDueFilter,
               repairType: masterListRepairFilter,
               ...masterDateFilters,
-            }),
+            }, { throwOnError: true, fresh: alreadyServiced }),
             api.get('/dashboard/summary'),
           ]);
           setDashboardData(summaryResponse.data);
@@ -1633,7 +1691,13 @@ function App() {
       setCallMessage(callForm.nextAction === 'followup' ? 'Call saved and follow-up scheduled.' : callForm.nextAction === 'appointment' ? 'Call saved and appointment booked.' : 'Call saved.');
       setCustomerPanel({ customerId: null, mode: 'options' });
       if (activeView in followUpViews) loadFollowUps(followUpViews[activeView].source);
-      else if (activeView in dueViews) loadDueData(activeView);
+      else if (activeView in dueViews) {
+        try {
+          await loadDueData(activeView, { throwOnError: true, fresh: alreadyServiced });
+        } catch (error) {
+          setCallError(`Call saved, but the list could not refresh: ${error.response?.data?.message || 'Please reload to see the latest activity.'}`);
+        }
+      }
     } catch (error) {
       const reason = error.response?.data?.message || 'Check the details and try again.';
       setCallError(callSaved
@@ -2757,6 +2821,7 @@ function App() {
           ? [...(currentRole === 'GM' ? ['Master list'] : []), ...navItems.filter((item) => !['Customers', 'Follow-ups', 'Appointments', ...(currentRole === 'GM' ? ['Allocations'] : [])].includes(item)).flatMap((item) => item === 'Reports' ? [item, 'Workshop Performance'] : [item])]
           : navItems.filter((item) => item !== 'Reports')),
     ...(currentRole === 'ADMIN' ? ['User Management'] : []),
+    ...(['CRE', 'CCM', 'GM'].includes(currentRole) ? ['Deactivation'] : []),
   ];
   const panelCustomer = customerProfile?.id === customerPanel.customerId
     ? customerProfile
@@ -3215,9 +3280,13 @@ function App() {
     return () => document.removeEventListener('keydown', handleCallModalKeyDown);
   }, [activeView, callSaving, customerPanel.mode]);
 
-  const stableOpenDueCustomer = useStableCallback(openDueCustomer);
+  const stableOpenDueCustomer = useStableCallback((record, mode, fromList = false) => openDueCustomer(
+    record, mode, fromList && activeView === 'Free Service' ? 'FREE_SERVICE' : '',
+  ));
   const stableOpenDueProfile = useStableCallback((record) => openDueCustomer(record, 'profile'));
-  const stableOpenDueCall = useStableCallback((record) => openDueCustomer(record, 'call'));
+  const stableOpenDueCall = useStableCallback((record) => openDueCustomer(
+    record, 'call', activeView === 'Due 6-Month' ? 'SIX_MONTH' : activeView === 'Due 1-Year' ? 'ONE_YEAR' : '',
+  ));
   const stableChangeFollowUpStatus = useStableCallback(changeFollowUpStatus);
   const stableOpenListProfile = useStableCallback((record) => openCustomerProfile(record, record));
   const stableStartCallFromMasterRecord = useStableCallback(startCallFromMasterRecord);
@@ -3261,10 +3330,14 @@ function App() {
       <main className="auth-page">
         <div className="auth-shell">
           <section className="auth-brand-panel">
-            <img className="brand-mark" src="/logo-256.webp" width="46" height="46" alt="Lakshmi Hyundai logo" />
-            <p className="eyebrow">Workshop CRM</p>
-            <h1>Lakshmi Hyundai</h1>
-            <p className="auth-caption">Service operations</p>
+            <div className="auth-brand-lockup">
+              <img className="brand-mark" src="/avenor-mark.svg" width="58" height="58" alt="AVENOR logo mark" />
+              <div>
+                <p className="eyebrow">WORKSHOP CRM</p>
+                <p className="auth-brand-name">AVENOR</p>
+              </div>
+            </div>
+            <h1>Know who to call. And when.</h1>
           </section>
           <form className="auth-form" onSubmit={submitLogin}>
             <p className="eyebrow">Team access</p>
@@ -3284,10 +3357,10 @@ function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand-block">
-          <img className="brand-mark" src="/logo-256.webp" width="46" height="46" alt="Lakshmi Hyundai logo" />
+          <img className="brand-mark" src="/avenor-mark.svg" width="46" height="46" alt="AVENOR logo mark" />
           <div>
-            <p className="eyebrow">Workshop CRM</p>
-            <h1>Lakshmi Hyundai</h1>
+            <p className="eyebrow">WORKSHOP CRM</p>
+            <h1>AVENOR</h1>
           </div>
         </div>
 
@@ -3308,13 +3381,18 @@ function App() {
                 title={item}
                 aria-current={item === activeView && !accordion || customerProfileActive ? 'page' : undefined}
                 aria-expanded={accordion ? accordionOpen : undefined}
-                onClick={() => accordion ? accordion.toggle() : item === 'Dashboard' ? openDashboard() : item === 'Import' ? setActiveView('Free-Service Import') : item === 'Master list' ? openMasterList() : item === 'Customers' ? openCustomers() : item === 'Appointments' ? openAppointments() : item === 'Allocations' ? openAllocations() : item === 'Imports' ? openImports() : item === 'User Management' ? openUserManagement() : item === 'Monthly Data' ? openOwnMonthlyData() : item === 'Performance' ? openPerformance() : item === 'Reports' ? openReports() : setActiveView(item)}
+                onClick={() => {
+                  if (item === 'Deactivation' && activeView === 'Deactivation') markDeactivationRead();
+                  return accordion ? accordion.toggle() : item === 'Dashboard' ? openDashboard() : item === 'Import' ? setActiveView('Free-Service Import') : item === 'Master list' ? openMasterList() : item === 'Customers' ? openCustomers() : item === 'Appointments' ? openAppointments() : item === 'Allocations' ? openAllocations() : item === 'Imports' ? openImports() : item === 'User Management' ? openUserManagement() : item === 'Monthly Data' ? openOwnMonthlyData() : item === 'Performance' ? openPerformance() : item === 'Reports' ? openReports() : setActiveView(item);
+                }}
                 className={navItemActive ? 'nav-item active' : 'nav-item'}
               >
                 <NavIcon size={18} strokeWidth={1.8} aria-hidden="true" />
                 <span>{item}</span>
+                {item === 'Deactivation' && currentRole === 'CCM' && deactivationUnread && <span className="deactivation-unread" aria-label="Unread deactivation tickets" />}
                 {accordion && <ChevronDown className={accordionOpen ? 'nav-chevron open' : 'nav-chevron'} size={15} aria-hidden="true" />}
               </button>
+              {item === 'Deactivation' && currentRole === 'CCM' && deactivationNoticeError && <p className="form-alert error" role="alert">{deactivationNoticeError}</p>}
               {accordionOpen && accordion.items.map((child) => {
                 const SubIcon = child.icon;
                 const childHasActiveRoute = child.children?.some((nested) => nested.view === activeView) || false;
@@ -3372,8 +3450,8 @@ function App() {
       <main className="main-panel">
         <header className="topbar">
           <div>
-            <p className="eyebrow">{activeView === 'Free-Service Import' ? 'Free Service' : activeView.startsWith('Free-Service Customer') ? 'Free-Service customers' : activeView.startsWith('Free-Service Follow-up') ? 'Free-Service follow-up' : activeView in dueViews ? 'Service follow-up' : activeView in followUpViews ? 'Next actions' : activeView === 'Performance Board' ? 'Team activity' : activeView === 'User Management' ? 'Administration' : activeView === 'CcmProfile' ? 'CCM profile' : activeView === 'CustomerProfile' ? 'Customer record' : activeView === 'Master list' ? 'Customer follow-up' : activeView === 'Customers' ? 'Customer records' : activeView === 'Follow-ups' ? 'Next actions' : activeView === 'Appointments' ? 'Workshop schedule' : activeView === 'Allocations' ? 'CRE workload' : activeView === 'Imports' ? 'Repair orders' : activeView === 'Performance' ? 'Your activity' : activeView === 'Reports' ? 'CRM activity' : activeView === 'Workshop Performance' ? 'Service analytics' : 'Overview'}</p>
-            <h2>{activeView === 'Free-Service Import' ? 'Import' : activeView.startsWith('Free-Service Customer') ? activeView.replace('Free-Service Customer · ', '') : activeView.startsWith('Free-Service Follow-up') ? `Follow-up · ${activeView.replace('Free-Service Follow-up · ', '')}` : activeView in dueViews ? dueViews[activeView].label : activeView in followUpViews ? `Follow-ups · ${followUpViews[activeView].label}` : activeView === 'Performance Board' ? 'Performance Board' : activeView === 'User Management' ? 'User Management' : activeView === 'CcmProfile' ? selectedCcm?.name || 'Monthly Customer Data' : activeView === 'CustomerProfile' ? customerProfile?.name || customerProfile?.fullName || 'Customer profile' : activeView === 'Master list' ? 'Master call list' : activeView === 'Customers' ? 'Customers and vehicles' : activeView === 'Follow-ups' ? 'Follow-up queue' : activeView === 'Appointments' ? 'Appointments' : activeView === 'Allocations' ? 'Vehicle allocations' : activeView === 'Imports' ? 'Repair-order imports' : activeView === 'Performance' ? 'Performance' : activeView === 'Reports' ? 'Reports' : activeView === 'Workshop Performance' ? 'Workshop Performance' : 'Service operations dashboard'}</h2>
+            <p className="eyebrow">{activeView === 'Deactivation' ? 'Vehicle lifecycle' : activeView === 'Free-Service Import' ? 'Free Service' : activeView.startsWith('Free-Service Customer') ? 'Free-Service customers' : activeView.startsWith('Free-Service Follow-up') ? 'Free-Service follow-up' : activeView in dueViews ? 'Service follow-up' : activeView in followUpViews ? 'Next actions' : activeView === 'Performance Board' ? 'Team activity' : activeView === 'User Management' ? 'Administration' : activeView === 'CcmProfile' ? 'CCM profile' : activeView === 'CustomerProfile' ? 'Customer record' : activeView === 'Master list' ? 'Customer follow-up' : activeView === 'Customers' ? 'Customer records' : activeView === 'Follow-ups' ? 'Next actions' : activeView === 'Appointments' ? 'Workshop schedule' : activeView === 'Allocations' ? 'CRE workload' : activeView === 'Imports' ? 'Repair orders' : activeView === 'Performance' ? 'Your activity' : activeView === 'Reports' ? 'CRM activity' : activeView === 'Workshop Performance' ? 'Service analytics' : 'Overview'}</p>
+            <h2>{activeView === 'Deactivation' ? 'Deactivation' : activeView === 'Free-Service Import' ? 'Import' : activeView.startsWith('Free-Service Customer') ? activeView.replace('Free-Service Customer · ', '') : activeView.startsWith('Free-Service Follow-up') ? `Follow-up · ${activeView.replace('Free-Service Follow-up · ', '')}` : activeView in dueViews ? dueViews[activeView].label : activeView in followUpViews ? `Follow-ups · ${followUpViews[activeView].label}` : activeView === 'Performance Board' ? 'Performance Board' : activeView === 'User Management' ? 'User Management' : activeView === 'CcmProfile' ? selectedCcm?.name || 'Monthly Customer Data' : activeView === 'CustomerProfile' ? customerProfile?.name || customerProfile?.fullName || 'Customer profile' : activeView === 'Master list' ? 'Master call list' : activeView === 'Customers' ? 'Customers and vehicles' : activeView === 'Follow-ups' ? 'Follow-up queue' : activeView === 'Appointments' ? 'Appointments' : activeView === 'Allocations' ? 'Vehicle allocations' : activeView === 'Imports' ? 'Repair-order imports' : activeView === 'Performance' ? 'Performance' : activeView === 'Reports' ? 'Reports' : activeView === 'Workshop Performance' ? 'Workshop Performance' : 'Service operations dashboard'}</h2>
           </div>
           {activeView === 'User Management' ? (
             <button type="button" className="primary-btn" onClick={() => startUserEdit()}><Plus size={16} aria-hidden="true" />New Account</button>
@@ -3514,7 +3592,9 @@ function App() {
           )}
         </header>
 
-        {activeView === 'User Management' ? (
+        {activeView === 'Deactivation' && ['CRE', 'CCM', 'GM'].includes(currentRole) ? (
+          <Suspense fallback={<SectionSkeleton />}><DeactivationPage role={currentRole} onChanged={refreshDeactivationUnread} /></Suspense>
+        ) : activeView === 'User Management' ? (
           <Suspense fallback={<p className="panel service-empty">Loading…</p>}>
             <UserManagementPanel
               closeUserForm={closeUserForm}
