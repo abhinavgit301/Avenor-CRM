@@ -16,6 +16,10 @@ process.on('message', (message) => {
 const nextCommand = () => commands.length ? Promise.resolve(commands.shift()) : new Promise((resolve) => { waiter = resolve; });
 const transaction = prisma.$transaction.bind(prisma);
 prisma.$transaction = (work, ...options) => transaction(async (tx) => {
+  if (config.observeStart) {
+    const [{ pid }] = await tx.$queryRaw`SELECT pg_backend_pid() AS pid`;
+    process.send({ type: 'transaction-started', pid });
+  }
   const result = await work(tx);
   const [{ pid }] = await tx.$queryRaw`SELECT pg_backend_pid() AS pid`;
   process.send({ type: 'before-flush', pid });
@@ -36,8 +40,8 @@ try {
   };
   if (config.kind === 'call') {
     await createCallLog({
-      user: { id: config.creId, role: 'CRE', ccmId: config.ccmId },
-      body: { customerId: config.customerId, vehicleId: config.vehicleId, outcome: 'CONTACTED' },
+      user: { id: config.creId, role: config.callerRole || 'CRE', ccmId: config.ccmId },
+      body: { customerId: config.customerId, ...(config.omitVehicle ? {} : { vehicleId: config.vehicleId }), outcome: 'CONTACTED' },
     }, response);
     if (response.statusCode !== 201) throw new Error(`Call returned ${response.statusCode}: ${JSON.stringify(response.body)}`);
   } else if (config.kind === 'assignment') {
