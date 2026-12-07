@@ -1,6 +1,6 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
-import { Activity, ArrowLeft, BarChart3, CalendarDays, CalendarPlus2, ChevronDown, ClipboardList, Clock3, Download, Gift, LayoutDashboard, ListFilter, LogOut, Plus, Upload, UserCog, UserRoundPlus, UsersRound } from 'lucide-react';
+import { Activity, ArrowLeft, BarChart3, BookOpen, CalendarDays, CalendarPlus2, ChevronDown, ClipboardList, Clock3, Download, Gift, LayoutDashboard, ListFilter, LogOut, Plus, Upload, UserCog, UserRoundPlus, UsersRound } from 'lucide-react';
 import api from './lib/api.js';
 import usePickerCustomers from './hooks/usePickerCustomers.js';
 import { listCache } from './lib/listCache.js';
@@ -26,6 +26,7 @@ const ImportsPanel = lazy(() => import('./components/views/ImportsPanel.jsx'));
 const AppointmentsPanel = lazy(() => import('./components/views/AppointmentsPanel.jsx'));
 const MasterCallListPanel = lazy(() => import('./components/views/MasterCallListPanel.jsx'));
 const CUSTOMER_PAGE_SIZE = 50;
+const PERFORMANCE_CALLS_PAGE_SIZE = 25;
 const CUSTOMER_NAVIGATION_ENABLED = import.meta.env.VITE_CUSTOMER_NAVIGATION_ENABLED === 'true';
 const CustomerListsPanel = lazy(() => import('./components/views/CustomerListsPanel.jsx'));
 const FreeServiceCreDashboard = lazy(() => import('./components/views/FreeServiceCreDashboard.jsx'));
@@ -351,6 +352,7 @@ function App() {
   const [performance, setPerformance] = useState(null);
   const [performanceLoading, setPerformanceLoading] = useState(false);
   const [performanceError, setPerformanceError] = useState('');
+  const [performanceCallsPage, setPerformanceCallsPage] = useState(1);
   const [performanceYear, setPerformanceYear] = useState(new Date().getFullYear());
   const [performanceMonth, setPerformanceMonth] = useState(new Date().getMonth() + 1);
   const [performanceDate, setPerformanceDate] = useState(() => localDateKey(new Date()));
@@ -1904,7 +1906,7 @@ function App() {
     await loadBoard('');
   }
 
-  async function loadPerformance(year, month, creId, freeServiceSelected, date = performanceDate, range = performanceRange) {
+  async function loadPerformance(year, month, creId, freeServiceSelected, date = performanceDate, range = performanceRange, callsPage = 1) {
     setPerformanceLoading(true);
     setPerformanceError('');
     try {
@@ -1912,6 +1914,7 @@ function App() {
       if (creId) params.set('creId', creId);
       if (date) params.set('date', date);
       params.set('range', range);
+      params.set('callsPage', String(callsPage));
       const isFreeServiceCre = freeServiceSelected ?? (currentRole === 'FREE_SERVICE_CRE' || freeServiceCres.some((user) => user.id === creId));
       const response = await api.get(`/performance/${isFreeServiceCre ? 'free-service' : 'summary'}?${params}`);
       setPerformance(response.data);
@@ -1936,8 +1939,9 @@ function App() {
     setPerformanceYear(selectedYear);
     setPerformanceMonth(selectedMonth);
     setPerformanceDate(nextDate);
+    setPerformanceCallsPage(1);
     if (currentRole === 'CRE' || currentRole === 'FREE_SERVICE_CRE' || creId) {
-      loadPerformance(selectedYear, selectedMonth, creId, undefined, nextDate);
+      loadPerformance(selectedYear, selectedMonth, creId, undefined, nextDate, performanceRange, 1);
     }
     else setPerformance(null);
   }
@@ -1949,22 +1953,30 @@ function App() {
     setPerformanceDate(date);
     setPerformanceYear(year);
     setPerformanceMonth(month);
+    setPerformanceCallsPage(1);
     if (currentRole === 'CRE' || currentRole === 'FREE_SERVICE_CRE' || performanceCreId) {
-      loadPerformance(year, month, performanceCreId, undefined, date, 'day');
+      loadPerformance(year, month, performanceCreId, undefined, date, 'day', 1);
     }
   }
 
   function changePerformanceRange(range) {
     setPerformanceRange(range);
+    setPerformanceCallsPage(1);
     if (currentRole === 'CRE' || currentRole === 'FREE_SERVICE_CRE' || performanceCreId) {
-      loadPerformance(performanceYear, performanceMonth, performanceCreId, undefined, performanceDate, range);
+      loadPerformance(performanceYear, performanceMonth, performanceCreId, undefined, performanceDate, range, 1);
     }
   }
 
   function changePerformanceCre(creId) {
     setPerformanceCreId(creId);
-    if (creId) loadPerformance(performanceYear, performanceMonth, creId);
+    setPerformanceCallsPage(1);
+    if (creId) loadPerformance(performanceYear, performanceMonth, creId, undefined, performanceDate, performanceRange, 1);
     else setPerformance(null);
+  }
+
+  function changePerformanceCallsPage(page) {
+    setPerformanceCallsPage(page);
+    loadPerformance(performanceYear, performanceMonth, performanceCreId, undefined, performanceDate, performanceRange, page);
   }
 
   async function openPerformance() {
@@ -1975,6 +1987,7 @@ function App() {
     const today = localDateKey(now);
     setPerformanceDate(today);
     setPerformanceRange('day');
+    setPerformanceCallsPage(1);
     if (currentRole === 'CCM') {
       let teamFreeServiceCres = freeServiceCres;
       if (allocationCres.length === 0 || freeServiceCres.length === 0) {
@@ -3395,7 +3408,15 @@ function App() {
           ) : activeView in dueViews ? (
             <span className="live-indicator">{dueLoading ? 'Loading…' : `${dueRecords.length} customers`}</span>
           ) : activeView === 'Dashboard' ? (
-            <span className="header-date"><CalendarDays size={16} aria-hidden="true" />{new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}{loading ? ' · Updating…' : ''}</span>
+            <div className="header-actions dashboard-header-actions">
+              {['GM', 'CCM', 'CRE'].includes(currentRole) && (
+                <a className="outline-btn user-guide-link" href="/user-guide.pdf" target="_blank" rel="noreferrer">
+                  <BookOpen size={16} aria-hidden="true" />
+                  User Guide
+                </a>
+              )}
+              <span className="header-date"><CalendarDays size={16} aria-hidden="true" />{new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}{loading ? ' · Updating…' : ''}</span>
+            </div>
           ) : activeView === 'Performance Board' ? (
             <div className="header-actions performance-period-picker">
               <label className="inline-filter">Day
@@ -3587,6 +3608,9 @@ function App() {
               performanceCreId={performanceCreId}
               performanceDate={performanceDate}
               performanceDateLabel={performanceDateLabel}
+              performanceCallsPage={performanceCallsPage}
+              performanceCallsPageSize={PERFORMANCE_CALLS_PAGE_SIZE}
+              onPerformanceCallsPageChange={changePerformanceCallsPage}
               performanceError={performanceError}
               performanceLoading={performanceLoading}
               performanceMonth={performanceMonth}

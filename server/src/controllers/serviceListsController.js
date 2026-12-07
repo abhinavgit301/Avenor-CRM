@@ -6,6 +6,7 @@ import {
   freeServiceExpiryDate,
   freeServiceSaleDateRanges,
   getServiceLifecycle,
+  isAnsweredOutcome,
   isFreeServiceListVisible,
   isWarrantyCallable,
   resolveSaleDate,
@@ -187,13 +188,15 @@ export async function loadFreeServiceList(req, res, { readOnly = false, db = pri
     ])
     : [[], []];
   const lastCall = latestBy(calls, 'milestoneId');
+  const lastAnsweredCall = latestBy(calls.filter((call) => isAnsweredOutcome(call.outcome)), 'milestoneId');
   const openFollowUp = latestBy(followUps, 'milestoneId');
   page.records = page.records.map((record) => {
     const call = lastCall.get(record.milestoneId);
+    const answeredCall = lastAnsweredCall.get(record.milestoneId);
     const followUp = openFollowUp.get(record.milestoneId);
     return {
       ...record,
-      callStatus: call ? 'Called' : 'Not called',
+      callStatus: answeredCall ? 'Called' : 'Not called',
       lastCall: call ? { createdAt: call.createdAt, outcome: call.outcome } : null,
       followUp: followUp ? { id: followUp.id, followUpAt: followUp.followUpAt } : null,
     };

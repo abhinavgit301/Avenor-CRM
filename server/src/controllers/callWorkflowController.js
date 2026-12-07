@@ -39,6 +39,26 @@ function normalizeRole(role) {
   return value;
 }
 
+const PERFORMANCE_CALLS_PAGE_SIZE = 25;
+
+function parsePerformanceCallsPage(value) {
+  const page = value === undefined ? 1 : Number(value);
+  const skip = (page - 1) * PERFORMANCE_CALLS_PAGE_SIZE;
+  if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(skip)) {
+    return { error: 'callsPage must be a positive safe integer.' };
+  }
+  return { page, pageSize: PERFORMANCE_CALLS_PAGE_SIZE, skip };
+}
+
+function performanceCallsPagination(page, total) {
+  return {
+    page: page.page,
+    pageSize: page.pageSize,
+    total,
+    totalPages: Math.ceil(total / page.pageSize),
+  };
+}
+
 function freeServiceCallScope(ccmId) {
   const teamCcmId = ccmId || 'no-access';
   return {
@@ -522,30 +542,34 @@ export function getCrePerformanceSummary(req, res) {
 // snapshot. The remaining fields come from the persisted snapshot; this path never recalculates them inline.
 // A missing snapshot is queued for refresh and reported as "pending" with null values.
 async function buildAggregatedCreSummary({
-  role, targetCre, targetUser, year, month, now, isCurrentMonth, performanceDateKey, performanceRange, selectedRange,
+  role, targetCre, targetUser, year, month, now, isCurrentMonth, performanceDateKey, performanceRange, selectedRange, callsPage,
 }) {
   const ccmId = targetCre.ccmId;
   const callVisibility = callLogVisibility(targetUser);
   const ordinaryCallSources = allowedServiceSources(targetUser).filter((source) => source !== 'WARRANTY');
   const key = { creId: targetCre.id, ccmId, year, month, viewer: role === 'CCM' ? 'CCM' : 'CRE' };
 
-  const [periodCounts, recentCalls, row] = await Promise.all([
+  const recentCallsWhere = {
+    ...callVisibility,
+    callSource: { in: ordinaryCallSources },
+    createdAt: { gte: selectedRange.start, lt: selectedRange.end },
+  };
+  const [periodCounts, recentCalls, recentCallsTotal, row] = await Promise.all([
     readCreCallCounts({
       userId: targetCre.id, ccmId, kind: 'OWNED', callSources: ordinaryCallSources, start: selectedRange.start, end: selectedRange.end,
     }),
     prisma.callLog.findMany({
-      where: {
-        ...callVisibility,
-        callSource: { in: ordinaryCallSources },
-        createdAt: { gte: selectedRange.start, lt: selectedRange.end },
-      },
+      where: recentCallsWhere,
       include: {
         customer: { select: { id: true, fullName: true, mobileNumber: true } },
         vehicle: { select: { id: true, vin: true, model: true, registrationNumber: true } },
       },
-      orderBy: { createdAt: 'desc' },
-      ...(performanceRange === 'day' ? { take: 6 } : {}),
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      ...(performanceRange === 'month'
+        ? { skip: callsPage.skip, take: callsPage.pageSize }
+        : { take: 6 }),
     }),
+    performanceRange === 'month' ? prisma.callLog.count({ where: recentCallsWhere }) : Promise.resolve(null),
     getSnapshot(key),
   ]);
 
@@ -581,6 +605,9 @@ async function buildAggregatedCreSummary({
     missedWarrantyCount: pick(row?.missedWarrantyCount),
     cycleStartedAt: hasValues ? row.cycleStartedAt : null,
     recentCalls,
+    recentCallsPagination: performanceRange === 'month'
+      ? performanceCallsPagination(callsPage, recentCallsTotal)
+      : null,
     snapshot,
   };
 }
@@ -602,6 +629,8 @@ async function loadCrePerformanceSummary(req, res) {
     || requestedDay.dateKey.slice(0, 7) !== `${year}-${String(month).padStart(2, '0')}`) {
     return res.status(400).json({ message: 'date must be a valid workshop date no later than today.' });
   }
+  const callsPage = parsePerformanceCallsPage(req.query.callsPage);
+  if (callsPage.error) return res.status(400).json({ message: callsPage.error });
 
   let targetCre;
   if (role === 'CCM') {
@@ -647,7 +676,7 @@ async function loadCrePerformanceSummary(req, res) {
 
   if (isPerformanceAggregatesEnabled() && targetCre.ccmId) {
     return res.json(await buildAggregatedCreSummary({
-      role, targetCre, targetUser, year, month, now, isCurrentMonth, performanceDateKey, performanceRange, selectedRange,
+      role, targetCre, targetUser, year, month, now, isCurrentMonth, performanceDateKey, performanceRange, selectedRange, callsPage,
     }));
   }
 
@@ -671,31 +700,35 @@ async function loadCrePerformanceSummary(req, res) {
     callSource: { in: ordinaryCallSources },
     createdAt: { gte: cycleStart, lt: monthEnd },
   };
+  const recentCallsWhere = {
+    ...callVisibility,
+    callSource: { in: ordinaryCallSources },
+    createdAt: { gte: selectedRange.start, lt: selectedRange.end },
+  };
   const dueWhere = creDueWhere(targetCre.id, targetCre.ccmId);
   const pendingFollowUpWhere = await excludeIneligibleFreeServiceFollowUps({
     ...followUpVisibilityFilter,
     status: 'pending',
   }, targetUser);
 
-  const [callsThisMonth, customersReachedThisMonth, scopedRecords, pendingFollowUps, appointmentsSetThisMonth, recentCalls, selectedCounts, missedWarrantyCases, lifetimeCalls, lifetimeAppointments] = await Promise.all([
+  const [callsThisMonth, customersReachedThisMonth, scopedRecords, pendingFollowUps, appointmentsSetThisMonth, recentCalls, recentCallsTotal, selectedCounts, missedWarrantyCases, lifetimeCalls, lifetimeAppointments] = await Promise.all([
     prisma.callLog.count({ where: monthFilter }),
     prisma.callLog.groupBy({ by: ['customerId'], where: monthFilter }),
     loadCallListRecords(dueWhere, now, targetUser, { includeUpcomingAppointments: false }),
     prisma.followUp.count({ where: pendingFollowUpWhere }),
     prisma.callLog.count({ where: { ...monthFilter, outcome: 'APPOINTMENT_SET' } }),
     prisma.callLog.findMany({
-      where: {
-        ...callVisibility,
-        callSource: { in: ordinaryCallSources },
-        createdAt: { gte: selectedRange.start, lt: selectedRange.end },
-      },
+      where: recentCallsWhere,
       include: {
         customer: { select: { id: true, fullName: true, mobileNumber: true } },
         vehicle: { select: { id: true, vin: true, model: true, registrationNumber: true } },
       },
-      orderBy: { createdAt: 'desc' },
-      ...(performanceRange === 'day' ? { take: 6 } : {}),
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      ...(performanceRange === 'month'
+        ? { skip: callsPage.skip, take: callsPage.pageSize }
+        : { take: 6 }),
     }),
+    performanceRange === 'month' ? prisma.callLog.count({ where: recentCallsWhere }) : Promise.resolve(null),
     getCreCallCounts({
       creIds: [targetCre.id],
       start: selectedRange.start,
@@ -789,6 +822,9 @@ async function loadCrePerformanceSummary(req, res) {
     missedWarrantyCount: canAccessServiceSource(targetUser, 'WARRANTY') ? missedWarrantyCases.length : null,
     cycleStartedAt: cycleStart,
     recentCalls,
+    recentCallsPagination: performanceRange === 'month'
+      ? performanceCallsPagination(callsPage, recentCallsTotal)
+      : null,
   });
 }
 

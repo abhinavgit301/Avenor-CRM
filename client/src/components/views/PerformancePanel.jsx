@@ -35,6 +35,9 @@ export default function PerformancePanel(props) {
     performanceCreId,
     performanceDate,
     performanceDateLabel,
+    performanceCallsPage,
+    performanceCallsPageSize,
+    onPerformanceCallsPageChange,
     performanceError,
     performanceLoading,
     performanceMonth,
@@ -42,6 +45,15 @@ export default function PerformancePanel(props) {
     performanceYear,
     viewingFreeServicePerformance,
   } = props;
+  const recentCallsPagination = performance?.recentCallsPagination;
+  const recentCallsTotal = recentCallsPagination?.total ?? (performance?.recentCalls || []).length;
+  const recentCallsStart = recentCallsTotal
+    ? (performanceCallsPage - 1) * (recentCallsPagination?.pageSize || performanceCallsPageSize) + 1
+    : 0;
+  const recentCallsEnd = Math.min(
+    performanceCallsPage * (recentCallsPagination?.pageSize || performanceCallsPageSize),
+    recentCallsTotal,
+  );
   return (
     <>
           <section className="performance-workspace" aria-busy={performanceLoading}>
@@ -136,7 +148,7 @@ export default function PerformancePanel(props) {
             </section>
 
             <section className="panel customer-list-panel performance-activity">
-              <div className="panel-header"><h3>{performanceRange === 'month' ? `Calls during ${performanceDateLabel}` : `Calls on ${performanceDateLabel}`}</h3><span>{performanceLoading ? 'Loading…' : `${(performance?.recentCalls || []).length} calls`}</span></div>
+              <div className="panel-header"><h3>{performanceRange === 'month' ? `Calls during ${performanceDateLabel}` : `Calls on ${performanceDateLabel}`}</h3><span>{performanceLoading ? 'Loading…' : `${recentCallsTotal} calls`}</span></div>
               <div className="table-scroll"><table><thead><tr><th>Customer</th><th>Vehicle</th><th>Outcome</th><th>When</th></tr></thead><tbody>
                 {(performance?.recentCalls || []).map((call) => <tr key={call.id}>
                   <td>{call.customer?.id ? (
@@ -153,6 +165,26 @@ export default function PerformancePanel(props) {
                 </tr>)}
                 {!performanceLoading && !performanceError && (performance?.recentCalls || []).length === 0 && <tr><td colSpan="4" className="empty-state">{performanceRange === 'month' ? 'No calls were logged during this month.' : 'No calls were logged on this date.'}</td></tr>}
               </tbody></table></div>
+              {performanceRange === 'month' && recentCallsPagination?.totalPages > 1 && (
+                <nav className="performance-call-pagination" aria-label="Monthly call history pages">
+                  <span>Showing {recentCallsStart}–{recentCallsEnd} of {recentCallsTotal} calls</span>
+                  <div>
+                    <button
+                      type="button"
+                      className="outline-btn compact-btn"
+                      disabled={performanceLoading || performanceCallsPage <= 1}
+                      onClick={() => onPerformanceCallsPageChange(performanceCallsPage - 1)}
+                    >Previous</button>
+                    <span>Page {performanceCallsPage} of {recentCallsPagination.totalPages}</span>
+                    <button
+                      type="button"
+                      className="outline-btn compact-btn"
+                      disabled={performanceLoading || performanceCallsPage >= recentCallsPagination.totalPages}
+                      onClick={() => onPerformanceCallsPageChange(performanceCallsPage + 1)}
+                    >Next</button>
+                  </div>
+                </nav>
+              )}
             </section>
             </>
             )}

@@ -162,6 +162,17 @@ button {
   gap: calc(var(--crm-density-scale, 1) * 12px);
 }
 
+.dashboard-header-actions {
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.user-guide-link {
+  text-decoration: none;
+  white-space: nowrap;
+}
+
 .outline-btn, .primary-btn {
   border: 0;
   border-radius: calc(var(--crm-density-scale, 1) * 12px);
@@ -1322,13 +1333,14 @@ tbody tr:hover td { background: #fafbfb; }
 .master-list-filter-row { display: grid; align-items: end; gap: calc(var(--crm-density-scale, 1) * 10px); }
 .master-list-primary-filters { grid-template-columns: minmax(calc(var(--crm-density-scale, 1) * 240px), 1.7fr) repeat(2, minmax(calc(var(--crm-density-scale, 1) * 145px), 1fr)) auto; }
 .master-list-primary-filters.has-cre-filter { grid-template-columns: minmax(calc(var(--crm-density-scale, 1) * 210px), 1.7fr) repeat(3, minmax(calc(var(--crm-density-scale, 1) * 130px), 1fr)) auto; }
+.master-list-primary-filters > label { display: grid; min-width: 0; gap: calc(var(--crm-density-scale, 1) * 4px); color: #566469; font-size: calc(var(--crm-density-scale, 1) * 0.7rem); font-weight: 600; line-height: 1.2; }
 .master-list-date-filters { display: flex; flex-wrap: wrap; align-items: end; justify-content: flex-start; gap: calc(var(--crm-density-scale, 1) * 10px); }
 .master-list-date-filters .date-component-filter { flex: 0 0 auto; width: auto; }
 .master-list-date-filters .date-component-filter select { width: auto; min-width: calc(var(--crm-density-scale, 1) * 120px); max-width: 100%; }
 .master-list-filters.accordion-list-filters { display: block; }
 .accordion-list-filters .accordion-search-row { display: grid; gap: calc(var(--crm-density-scale, 1) * 5px); margin: 0 0 calc(var(--crm-density-scale, 1) * 10px); color: #566469; font-size: calc(var(--crm-density-scale, 1) * 0.76rem); font-weight: 600; }
 .accordion-list-filters .accordion-search-row input { width: 100%; min-height: calc(var(--crm-density-scale, 1) * 38px); }
-.master-list-filters.accordion-filter-row { display: flex; flex-wrap: wrap; padding: calc(var(--crm-density-scale, 1) * 6px); }
+.master-list-filters.accordion-filter-row { display: flex; flex-wrap: wrap; align-items: end; padding: calc(var(--crm-density-scale, 1) * 6px); }
 .master-list-filters.accordion-filter-row > label { flex: 1 1 calc(var(--crm-density-scale, 1) * 145px); min-width: min(calc(var(--crm-density-scale, 1) * 145px), 100%); }
 .master-list-filters.accordion-filter-row.followup-service-filter-row { align-items: end; gap: calc(var(--crm-density-scale, 1) * 10px); }
 .followup-service-filter-row > .accordion-search-row { flex: 1 1 calc(var(--crm-density-scale, 1) * 260px); min-width: min(calc(var(--crm-density-scale, 1) * 240px), 100%); margin: 0; }
@@ -1489,11 +1501,27 @@ tbody tr:hover td { background: #fafbfb; }
 .appointment-performance .panel-header svg { color: #bd8737; }
 .appointment-performance > strong { margin: calc(var(--crm-density-scale, 1) * 2px) 0 calc(var(--crm-density-scale, 1) * 4px); }
 .performance-activity { min-width: 0; }
+.performance-call-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--crm-density-scale, 1) * 12px);
+  padding: calc(var(--crm-density-scale, 1) * 12px) 0 0;
+  color: var(--text-muted);
+  font-size: calc(var(--crm-density-scale, 1) * 0.82rem);
+}
+.performance-call-pagination > div {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--crm-density-scale, 1) * 10px);
+}
 .performance-selected-day td { background: #eaf3f2; font-weight: 700; }
 
 @media (max-width: 448px) {
   .period-controls { align-items: stretch; }
   .period-controls label { min-width: 0; flex: 1; }
+  .performance-call-pagination { align-items: stretch; flex-direction: column; }
+  .performance-call-pagination > div { justify-content: space-between; }
   .monthly-preview .import-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .master-detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .customer-profile-overview { grid-template-columns: minmax(0, 1fr); gap: calc(var(--crm-density-scale, 1) * 20px); }

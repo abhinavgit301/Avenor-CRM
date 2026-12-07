@@ -173,6 +173,26 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
       assert.equal(await filters.getByLabel('Month', { exact: true }).inputValue(), '');
       assert.equal(await dateSelect.count(), 1);
     });
+    for (const [path, listName] of [
+      ['/customers/due-1-year', '1-Year Due'],
+      ['/customers/due-6-month', '6-Month Due'],
+      ['/customers/free-service', 'Free Service'],
+      ['/customers/warranty', 'Warranty'],
+    ]) {
+      await t.test(`${listName} clear button aligns with filter controls`, async () => {
+        await page.goto(`${origin}${path}`);
+        const filters = page.locator('[aria-label="Customer filters"]');
+        const filterRow = filters.locator('.accordion-filter-row');
+        await filterRow.locator('select').first().waitFor();
+        const selectRects = await filterRow.locator('select').evaluateAll((selects) => selects.map((select) => {
+          const { bottom } = select.getBoundingClientRect();
+          return bottom;
+        }));
+        const clearRect = await filterRow.getByRole('button', { name: 'Clear filters' }).boundingBox();
+        assert.ok(clearRect);
+        assert.ok(selectRects.every((bottom) => Math.abs(bottom - (clearRect.y + clearRect.height)) < 1));
+      });
+    }
     for (const [path, source] of [
       ['/follow-ups/service', 'SERVICE'],
       ['/follow-ups/free-service', 'FREE_SERVICE'],
@@ -215,9 +235,9 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
             'All dates',
             ...Array.from({ length: 31 }, (_, index) => String(index + 1)),
           ]);
-        } else if (source === 'FREE_SERVICE' || source === 'WARRANTY') {
-          const primaryRow = filters.locator(source === 'FREE_SERVICE' ? '.followup-free-filter-row' : '.followup-warranty-filter-row');
-          const dateRow = filters.locator(source === 'FREE_SERVICE' ? '.followup-free-date-filter-row' : '.followup-warranty-date-filter-row');
+        } else if (source === 'FREE_SERVICE') {
+          const primaryRow = filters.locator('.followup-free-filter-row');
+          const dateRow = filters.locator('.followup-free-date-filter-row');
           assert.equal(await primaryRow.count(), 1);
           assert.equal(await dateRow.count(), 1);
           assert.equal(await filters.getByLabel('View', { exact: true }).count(), 0);
@@ -245,6 +265,26 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
           assert.ok(dateRects.every((rect) => rect && Math.abs(rect.y - dateRects[0].y) < 1));
           assert.ok(dateRects[0].y > primaryRects[0].y);
           assert.deepEqual(await dateRow.getByLabel('Date', { exact: true }).locator('option').allTextContents(), [
+            'All dates',
+            ...Array.from({ length: 31 }, (_, index) => String(index + 1)),
+          ]);
+        } else if (source === 'WARRANTY') {
+          const warrantyRow = filters.locator('.followup-warranty-filter-row');
+          assert.equal(await warrantyRow.count(), 1);
+          assert.equal(await filters.locator('.followup-warranty-date-filter-row').count(), 0);
+          assert.equal(await warrantyRow.getByLabel('View', { exact: true }).count(), 0);
+          const contactStatusSelect = warrantyRow.locator('label').filter({ hasText: /^Contact status/ }).locator('select');
+          const controlRects = await Promise.all([
+            warrantyRow.getByLabel('Search by customer name, mobile, VIN or registration').boundingBox(),
+            contactStatusSelect.boundingBox(),
+            warrantyRow.getByLabel('Date', { exact: true }).boundingBox(),
+            warrantyRow.getByLabel('Month', { exact: true }).boundingBox(),
+            warrantyRow.getByLabel('Year', { exact: true }).boundingBox(),
+            warrantyRow.getByRole('button', { name: 'Clear filters' }).boundingBox(),
+          ]);
+          assert.ok(controlRects.every((rect) => rect && Math.abs(rect.y - controlRects[0].y) < 6));
+          assert.ok(controlRects.every((rect, index) => index === 0 || rect.x > controlRects[index - 1].x));
+          assert.deepEqual(await warrantyRow.getByLabel('Date', { exact: true }).locator('option').allTextContents(), [
             'All dates',
             ...Array.from({ length: 31 }, (_, index) => String(index + 1)),
           ]);

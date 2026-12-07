@@ -13,6 +13,7 @@
     "prisma:push": "node scripts/guard-prisma-schema-mutation.js push",
     "prisma:generate": "npx prisma generate",
     "prisma:reset": "node scripts/guard-prisma-schema-mutation.js reset",
+    "guide:build": "node scripts/build-user-guide.mjs",
     "postinstall": "prisma skills sync || exit 0"
   },
   "keywords": [],
@@ -41,6 +42,7 @@
     }
   },
   "devDependencies": {
+    "pdf-lib": "^1.17.1",
     "playwright-core": "^1.65.2"
   }
 }

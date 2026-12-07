@@ -40,7 +40,7 @@ function masterRow(id, saleDate) {
   };
 }
 
-function installPrismaMocks(t, rows) {
+function installPrismaMocks(t, rows, callLogs = []) {
   const calls = { master: [], callLog: [], followUp: [] };
   const originals = [
     ['masterCallList', 'findMany'],
@@ -55,7 +55,11 @@ function installPrismaMocks(t, rows) {
   prisma.user.findMany = async () => [];
   prisma.callLog.findMany = async (args) => {
     calls.callLog.push(args);
-    return [];
+    const milestoneIds = args.where?.milestoneId?.in;
+    return milestoneIds
+      ? callLogs.filter((call) => milestoneIds.includes(call.milestoneId))
+        .sort((left, right) => right.createdAt - left.createdAt)
+      : [];
   };
   prisma.followUp.findMany = async (args) => {
     calls.followUp.push(args);
@@ -209,4 +213,48 @@ test('expired incomplete vehicles no longer appear in the Free Service list', as
   assert.equal(response.statusCode, 200);
   assert.deepEqual(response.body.records, []);
   assert.equal(calls.master.length, 1);
+});
+
+test('Free Service call status requires an answered attempt for that milestone', async (t) => {
+  const today = workshopToday(new Date());
+  const saleDate = new Date(today.getFullYear(), today.getMonth() - 2, today.getDate());
+  const row = masterRow('call-status', saleDate);
+  const calls = installPrismaMocks(t, [row], [
+    { milestoneId: 'milestone-1', outcome: 'NO_RESPONSE', createdAt: new Date('2026-12-01T10:00:00Z') },
+    { milestoneId: 'milestone-1', outcome: 'WRONG_NUMBER', createdAt: new Date('2026-12-02T10:00:00Z') },
+    { milestoneId: 'milestone-2', outcome: 'CONTACTED', createdAt: new Date('2026-12-01T10:00:00Z') },
+    { milestoneId: 'milestone-2', outcome: 'NO_RESPONSE', createdAt: new Date('2026-12-02T10:00:00Z') },
+  ]);
+  const originals = {
+    transaction: prisma.$transaction,
+    milestones: prisma.freeServiceMilestone.findMany,
+  };
+  t.after(() => {
+    prisma.$transaction = originals.transaction;
+    prisma.freeServiceMilestone.findMany = originals.milestones;
+  });
+  prisma.$transaction = async () => ({ changed: false });
+  const milestones = [1, 2, 3].map((milestone) => ({
+    id: `milestone-${milestone}`,
+    vehicleId: row.vehicle.id,
+    milestone,
+    dueDate: today,
+    status: 'pending',
+  }));
+  prisma.freeServiceMilestone.findMany = async () => milestones;
+  const response = mockResponse();
+
+  await getFreeServiceList({
+    user: { id: 'free-call-status-test', role: 'CCM', ccmId: 'ccm-test' },
+    query: {},
+  }, response);
+
+  const byMilestone = new Map(response.body.records.map((record) => [record.milestone, record]));
+  assert.equal(byMilestone.get(1).callStatus, 'Not called');
+  assert.equal(byMilestone.get(1).lastCall.outcome, 'WRONG_NUMBER');
+  assert.equal(byMilestone.get(2).callStatus, 'Called');
+  assert.equal(byMilestone.get(2).lastCall.outcome, 'NO_RESPONSE');
+  assert.equal(byMilestone.get(3).callStatus, 'Not called');
+  assert.ok(milestones.every((milestone) => milestone.status === 'pending'));
+  assert.ok(calls.callLog[0].where.milestoneId.in.includes('milestone-1'));
 });

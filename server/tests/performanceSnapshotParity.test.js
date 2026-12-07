@@ -16,14 +16,23 @@ const CRE = {
   status: 'active',
 };
 
-function installFixture(t, { freeServiceEnabled = false, warrantyEnabled = false } = {}) {
-  const source = [
+function installFixture(t, { freeServiceEnabled = false, warrantyEnabled = false, extraCalls = 0 } = {}) {
+  const sourceRows = [
     { id: 'call-service', customerId: 'customer-1', vehicleId: 'vehicle-1', callSource: 'SERVICE', outcome: 'APPOINTMENT_SET', createdAt: new Date('2026-10-12T08:00:00.000Z') },
     { id: 'call-free', customerId: 'customer-2', vehicleId: 'vehicle-2', callSource: 'FREE_SERVICE', outcome: 'COMPLETED', createdAt: new Date('2026-10-20T08:00:00.000Z') },
     { id: 'call-warranty', customerId: 'customer-3', vehicleId: 'vehicle-3', callSource: 'WARRANTY', outcome: 'NO_RESPONSE', createdAt: new Date('2026-10-22T08:00:00.000Z') },
     { id: 'call-historical', customerId: 'customer-1', vehicleId: 'vehicle-1', callSource: 'SERVICE', outcome: 'CONTACTED', createdAt: new Date('2026-09-15T08:00:00.000Z') },
     { id: 'call-other-owner', customerId: 'other-customer', vehicleId: 'other-vehicle', callSource: 'SERVICE', outcome: 'COMPLETED', createdAt: new Date('2026-10-23T08:00:00.000Z'), owned: false, assignedToId: 'other-cre' },
-  ].map((call) => ({
+    ...Array.from({ length: extraCalls }, (_, index) => ({
+      id: `call-extra-${String(index).padStart(2, '0')}`,
+      customerId: `customer-extra-${index}`,
+      vehicleId: `vehicle-extra-${index}`,
+      callSource: 'SERVICE',
+      outcome: 'CONTACTED',
+      createdAt: new Date(Date.UTC(2026, 9, 8 + (index % 23), index % 24)),
+    })),
+  ];
+  const source = sourceRows.map((call) => ({
     ...call,
     createdById: CRE.id,
     assignedToId: call.assignedToId || CRE.id,
@@ -138,7 +147,11 @@ function installFixture(t, { freeServiceEnabled = false, warrantyEnabled = false
         }
         return [...grouped.values()];
       },
-      findMany: async ({ where }) => source.filter((call) => matchesCall(call, where)),
+      findMany: async ({ where, skip = 0, take }) => {
+        const matching = source.filter((call) => matchesCall(call, where))
+          .sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id));
+        return matching.slice(skip, take === undefined ? undefined : skip + take);
+      },
     },
     followUp: {
       findMany: async ({ where }) => followUps.filter((followUp) => followUp.source === where.source),
@@ -165,6 +178,22 @@ function installFixture(t, { freeServiceEnabled = false, warrantyEnabled = false
         customer: { fullName: 'Customer Three' },
       }],
     },
+    creCallDaily: {
+      findMany: async () => [],
+    },
+    crePerformanceSnapshot: {
+      findUnique: async () => ({
+        status: 'ok',
+        computedAt: new Date(),
+        asOf: new Date(),
+        callsThisMonth: 31,
+        assignedCustomerCount: 3,
+        pendingFollowUps: 0,
+        dueServicesCount: 0,
+        missedWarrantyCount: 0,
+        details: {},
+      }),
+    },
   };
   const originals = [];
   for (const [delegateName, methods] of Object.entries(delegates)) {
@@ -190,8 +219,8 @@ function comparable(metrics) {
   };
 }
 
-async function getLegacyMetrics(t, scenario, viewerRole) {
-  installFixture(t, scenario);
+async function getLegacyMetrics(t, scenario, viewerRole, { extraCalls = 0, query = {} } = {}) {
+  installFixture(t, { ...scenario, extraCalls });
   invalidateCallListCache({ kinds: ['workflow'] });
   let response;
   const req = {
@@ -199,7 +228,7 @@ async function getLegacyMetrics(t, scenario, viewerRole) {
     user: viewerRole === 'CCM'
       ? { id: 'parity-ccm-user', name: 'Parity CCM', role: 'CCM', ccmId: CRE.ccmId }
       : { ...CRE, ...scenario },
-    query: { ...MONTH, date: MONTH.date, range: 'month', ...(viewerRole === 'CCM' ? { creId: CRE.id } : {}) },
+    query: { ...MONTH, date: MONTH.date, range: 'month', ...(viewerRole === 'CCM' ? { creId: CRE.id } : {}), ...query },
   };
   await getCrePerformanceSummary(req, {
     status(code) { this.statusCode = code; return this; },
@@ -271,4 +300,53 @@ test('snapshot metrics match the legacy live endpoint across permissions, owners
     }
   }
   assert.deepEqual(mismatches, [], `Snapshot/live metric mismatches:\n${JSON.stringify(mismatches, null, 2)}`);
+});
+
+test('monthly Performance calls are paginated in the database with an all-calls total', async (t) => {
+  const originalEnabled = process.env.PERFORMANCE_AGGREGATES_ENABLED;
+  process.env.PERFORMANCE_AGGREGATES_ENABLED = 'false';
+  t.after(() => {
+    if (originalEnabled === undefined) delete process.env.PERFORMANCE_AGGREGATES_ENABLED;
+    else process.env.PERFORMANCE_AGGREGATES_ENABLED = originalEnabled;
+  });
+  invalidateCallListCache();
+
+  const result = await getLegacyMetrics(t, {}, 'CRE', {
+    extraCalls: 30,
+    query: { callsPage: '2' },
+  });
+
+  assert.equal(result.recentCalls.length, 6);
+  assert.equal(result.recentCallsPagination.page, 2);
+  assert.equal(result.recentCallsPagination.pageSize, 25);
+  assert.equal(result.recentCallsPagination.total, 31);
+  assert.equal(result.recentCallsPagination.totalPages, 2);
+  assert.equal(result.callsThisMonth, 31, 'monthly summary metrics still count every call');
+  assert.equal(result.recentCalls[0].id, 'call-extra-02');
+  assert.equal(result.recentCalls.at(-1).id, 'call-extra-00');
+});
+
+test('monthly Performance pagination also applies to the aggregate summary path', async (t) => {
+  const originalEnabled = process.env.PERFORMANCE_AGGREGATES_ENABLED;
+  process.env.PERFORMANCE_AGGREGATES_ENABLED = 'true';
+  t.after(() => {
+    if (originalEnabled === undefined) delete process.env.PERFORMANCE_AGGREGATES_ENABLED;
+    else process.env.PERFORMANCE_AGGREGATES_ENABLED = originalEnabled;
+  });
+  invalidateCallListCache();
+
+  const result = await getLegacyMetrics(t, {}, 'CRE', {
+    extraCalls: 30,
+    query: { callsPage: '2' },
+  });
+
+  assert.equal(result.recentCalls.length, 6);
+  assert.deepEqual(result.recentCallsPagination, {
+    page: 2,
+    pageSize: 25,
+    total: 31,
+    totalPages: 2,
+  });
+  assert.equal(result.recentCalls[0].id, 'call-extra-02');
+  assert.equal(result.recentCalls.at(-1).id, 'call-extra-00');
 });

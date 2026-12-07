@@ -28,8 +28,8 @@ function AccordionFiltersBase({
   const isFollowUpService = ariaLabel === 'Follow-up filters' && !kind && Boolean(dateFilters);
   const isFollowUpFree = ariaLabel === 'Follow-up filters' && kind === 'followup-free' && Boolean(dateFilters);
   const isFollowUpWarranty = ariaLabel === 'Follow-up filters' && kind === 'followup-warranty' && Boolean(dateFilters);
-  const hasSeparateFollowUpDateRow = isFollowUpFree || isFollowUpWarranty;
-  const hasInlineFollowUpSearch = isFollowUpService || hasSeparateFollowUpDateRow;
+  const hasSeparateFollowUpDateRow = isFollowUpFree;
+  const hasInlineFollowUpSearch = isFollowUpService || isFollowUpFree || isFollowUpWarranty;
   const searchPlaceholder = isDue ? 'Name, mobile, VIN, registration or RO' : 'Name, mobile, VIN or registration';
   const atDefaults = Object.keys({ ...filters, ...defaultFilters }).every((key) => (filters[key] || '') === (defaultFilters[key] || ''));
   const searchField = (
@@ -126,7 +126,7 @@ function AccordionFiltersBase({
           <DateComponentFilters
             filters={dateFilters}
             onChange={onDateFilterChange}
-            showViewSelector={!isFollowUpService}
+            showViewSelector={!isFollowUpService && !isFollowUpWarranty}
           />
         )}
         <button
