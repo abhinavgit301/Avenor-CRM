@@ -6,14 +6,20 @@ const nullableHistoryMigration = '20261121000000_nullable_unlinked_assignment_hi
 const navigationMigration = '20261205000000_customer_navigation_sequences';
 const authSessionsMigration = '20261206000000_auth_sessions';
 const navigationFollowUpMigration = '20261207000000_customer_navigation_followup_lists';
+const alreadyServicedMigration = '20261207010000_already_serviced_outcome';
+const vehicleDeactivationMigration = '20261207020000_vehicle_deactivation';
 
 test('allows the approved migrations as newly pending migrations', () => {
   assert.doesNotThrow(() => assertApprovedPendingMigrations(
-    [nullableHistoryMigration, navigationMigration, authSessionsMigration, navigationFollowUpMigration],
-    new Set([nullableHistoryMigration, navigationMigration, authSessionsMigration, navigationFollowUpMigration]),
+    [nullableHistoryMigration, navigationMigration, authSessionsMigration, navigationFollowUpMigration, alreadyServicedMigration, vehicleDeactivationMigration],
+    new Set([nullableHistoryMigration, navigationMigration, authSessionsMigration, navigationFollowUpMigration, alreadyServicedMigration, vehicleDeactivationMigration]),
   ));
   assert.doesNotThrow(() => assertApprovedPendingMigrations([navigationMigration], new Set([navigationMigration])));
   assert.doesNotThrow(() => assertApprovedPendingMigrations([authSessionsMigration], new Set([authSessionsMigration])));
+  for (const migration of [alreadyServicedMigration, vehicleDeactivationMigration]) {
+    assert.doesNotThrow(() => assertApprovedPendingMigrations([migration], new Set([migration])));
+    assert.throws(() => assertApprovedPendingMigrations([migration], new Set()), /pending migrations are not new in this release/);
+  }
 });
 
 test('allows releases with no pending migration', () => {

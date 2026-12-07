@@ -3,6 +3,8 @@ const approvedNewMigrations = new Set([
   '20261205000000_customer_navigation_sequences',
   '20261206000000_auth_sessions',
   '20261207000000_customer_navigation_followup_lists',
+  '20261207010000_already_serviced_outcome',
+  '20261207020000_vehicle_deactivation',
 ]);
 
 export function assertApprovedPendingMigrations(pendingMigrations, newlyCommittedMigrations) {

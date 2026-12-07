@@ -43,6 +43,8 @@ export const requiredFiles = [
   ['server/prisma/migrations/20261205000000_customer_navigation_sequences/migration.sql', 'SELECT 1;\n'],
   ['server/prisma/migrations/20261206000000_auth_sessions/migration.sql', 'SELECT 1;\n'],
   ['server/prisma/migrations/20261207000000_customer_navigation_followup_lists/migration.sql', 'SELECT 1;\n'],
+  ['server/prisma/migrations/20261207010000_already_serviced_outcome/migration.sql', 'SELECT 1;\n'],
+  ['server/prisma/migrations/20261207020000_vehicle_deactivation/migration.sql', 'SELECT 1;\n'],
   ['server/src/server.js', 'console.log("test server");\n'],
   ['client/index.html', '<html><body><script type="module" src="/src/main.jsx"></script></body></html>\n'],
   ['client/package.json', '{"name":"test-client"}\n'],

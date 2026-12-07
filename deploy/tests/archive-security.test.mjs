@@ -52,6 +52,8 @@ const requiredFiles = [
   ['server/prisma/migrations/20261205000000_customer_navigation_sequences/migration.sql', 'SELECT 1;\n'],
   ['server/prisma/migrations/20261206000000_auth_sessions/migration.sql', 'SELECT 1;\n'],
   ['server/prisma/migrations/20261207000000_customer_navigation_followup_lists/migration.sql', 'SELECT 1;\n'],
+  ['server/prisma/migrations/20261207010000_already_serviced_outcome/migration.sql', 'SELECT 1;\n'],
+  ['server/prisma/migrations/20261207020000_vehicle_deactivation/migration.sql', 'SELECT 1;\n'],
   ['client/index.html', '<html></html>\n'],
   ['client/package.json', '{}\n'],
   ['client/package-lock.json', '{}\n'],
@@ -87,6 +89,8 @@ test('CI and archive allow only the approved schema-first candidate migration', 
   assert.equal(workflowAllowed.includes('20261205000000_customer_navigation_sequences'), true);
   assert.equal(workflowAllowed.includes('20261206000000_auth_sessions'), true);
   assert.equal(workflowAllowed.includes('20261207000000_customer_navigation_followup_lists'), true);
+  assert.equal(workflowAllowed.includes('20261207010000_already_serviced_outcome'), true);
+  assert.equal(workflowAllowed.includes('20261207020000_vehicle_deactivation'), true);
   assert.equal(workflowAllowed.some((migration) => excluded.includes(migration)), false);
   assert.deepEqual(
     readdirSync(new URL('../../server/prisma/migrations', import.meta.url), { withFileTypes: true })
@@ -165,6 +169,8 @@ test('extracts the complete expected release tree using fixed safe modes', async
         'server/prisma/migrations/20261205000000_customer_navigation_sequences/migration.sql',
         'server/prisma/migrations/20261206000000_auth_sessions/migration.sql',
         'server/prisma/migrations/20261207000000_customer_navigation_followup_lists/migration.sql',
+        'server/prisma/migrations/20261207010000_already_serviced_outcome/migration.sql',
+        'server/prisma/migrations/20261207020000_vehicle_deactivation/migration.sql',
         'server/prisma/migrations/migration_lock.toml',
       ].sort(),
     );
@@ -185,14 +191,31 @@ test('rejects a release missing the Prisma configuration guard before extracting
 
 });
 
-test('rejects a release missing the navigation sequence migration', async () => {
+test('rejects missing required migrations and unapproved candidate files', async () => {
   await withScratch(async (root) => {
-    const archive = path.join(root, 'release.tar.gz');
-    const stage = path.join(root, 'stage');
-    mkdirSync(stage);
-    writeFileSync(archive, makeArchive(requiredFiles.filter(([name]) =>
-      name !== 'server/prisma/migrations/20261205000000_customer_navigation_sequences/migration.sql')));
-    await assert.rejects(extractReleaseArchive(archive, stage), /missing|required/i);
+    for (const migration of [
+      '20261205000000_customer_navigation_sequences',
+      '20261207010000_already_serviced_outcome',
+      '20261207020000_vehicle_deactivation',
+    ]) {
+      const archive = path.join(root, `${migration}.tar.gz`);
+      const stage = path.join(root, migration);
+      mkdirSync(stage);
+      writeFileSync(archive, makeArchive(requiredFiles.filter(([name]) =>
+        name !== `server/prisma/migrations/${migration}/migration.sql`)));
+      await assert.rejects(extractReleaseArchive(archive, stage), /missing|required/i);
+      assert.deepEqual(readdirSync(stage), []);
+    }
+    for (const migration of ['20261207010000_already_serviced_outcome', '20261207020000_vehicle_deactivation']) {
+      const archive = path.join(root, `${migration}-rollback.tar.gz`);
+      const stage = path.join(root, `${migration}-rollback`);
+      mkdirSync(stage);
+      writeFileSync(archive, makeArchive([
+        ...requiredFiles, [`server/prisma/migrations/${migration}/rollback.sql`, 'SELECT 1;\n'],
+      ]));
+      await assert.rejects(extractReleaseArchive(archive, stage));
+      assert.deepEqual(readdirSync(stage), []);
+    }
   });
 });
 
