@@ -193,6 +193,7 @@ test('Already Serviced records the originating list and changes only its call st
     const writes = { calls: [], statuses: [], audits: [] };
     const transaction = {
       ...snapshotInvalidationMock(),
+      $executeRaw: async () => 1,
       $queryRaw: async () => [],
       $queryRawUnsafe: async () => [],
       customer: { findUnique: async () => customer },
@@ -263,6 +264,7 @@ test('profile calls link only the current Free Service milestone without changin
     let createdMilestone;
     const transaction = {
       ...snapshotInvalidationMock(),
+      $executeRaw: async () => 1,
       $queryRaw: async () => [],
       $queryRawUnsafe: async () => [],
       vehicle: {
@@ -276,7 +278,10 @@ test('profile calls link only the current Free Service milestone without changin
           : scenario === 'existing' || scenario === 'non-profile' ? [existing] : [],
         upsert: async ({ create }) => { createdMilestone = create; return { id: 'created-milestone' }; },
       },
-      callLog: { create: async ({ data }) => { call = data; return { id: 'call', ...data, createdAt: new Date() }; } },
+      callLog: {
+        create: async ({ data }) => { call = data; return { id: 'call', ...data, createdAt: new Date() }; },
+        count: async () => 1,
+      },
       followUp: {
         findMany: async ({ where }) => { followUpWhere = where; return []; },
         create: async ({ data }) => { followUpData = data; return data; },
