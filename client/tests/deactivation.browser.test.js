@@ -25,7 +25,7 @@ test('deactivation navigation, unread state, tabs and role controls', { skip: !b
   const ticket = {
     id: 'ticket', ticketCode: 'DT-001', customerNameSnapshot: 'Test Customer',
     registrationSnapshot: 'REG-1', vinSnapshot: 'VIN', createdAt: '2026-01-01T00:00:00Z',
-    status: 'PENDING', reason: 'CAR_SOLD', vehicleId: 'v',
+    status: 'PENDING', reason: 'CAR_SCRAPPED', vehicleId: 'v',
   };
   const page = await browser.newPage({ serviceWorkers: 'block' });
   page.setDefaultTimeout(5000);
@@ -82,6 +82,7 @@ test('deactivation navigation, unread state, tabs and role controls', { skip: !b
     assert.ok(searchBox && searchBox.x >= 0 && searchBox.x + searchBox.width <= 390);
     assert.equal(await page.getByRole('button', { name: 'Previous', exact: true }).isVisible(), true);
     await page.getByRole('button', { name: 'View' }).click();
+    await page.getByText('Car Scrapped', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Approve' }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Reject' }).isDisabled(), true);
     await page.getByLabel('Rejection remarks (required to reject)').fill('Incorrect');

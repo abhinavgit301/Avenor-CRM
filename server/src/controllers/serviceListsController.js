@@ -71,6 +71,13 @@ function latestBy(items, key) {
   return result;
 }
 
+const FREE_SERVICE_CALL_STATUS = {
+  ALREADY_SERVICED: 'Contacted',
+  APPOINTMENT_SET: 'Appointment',
+  CALLBACK: 'Follow-up',
+  FOLLOW_UP_LATER: 'Follow-up',
+};
+
 function workflowVisibilityWhere(user) {
   const role = String(user?.role || '').toUpperCase();
   if (role === 'ADMIN' || role === 'GM') return {};
@@ -184,7 +191,7 @@ export async function loadFreeServiceList(req, res, { readOnly = false, navigati
     }));
   const [calls, followUps] = ids.length
     ? await Promise.all([
-      readByIdBatches(ids, (batch) => db.callLog.findMany({ where: { ...workflowWhere, callSource: 'FREE_SERVICE', milestoneId: { in: batch } }, orderBy: { createdAt: 'desc' }, select: { milestoneId: true, outcome: true, createdAt: true } })),
+      readByIdBatches(ids, (batch) => db.callLog.findMany({ where: { ...workflowWhere, callSource: { in: ['FREE_SERVICE', 'SERVICE'] }, milestoneId: { in: batch } }, orderBy: { createdAt: 'desc' }, select: { milestoneId: true, outcome: true, createdAt: true } })),
       hasOpenFreeServiceFollowUps
         ? Promise.resolve(allOpenFollowUps)
         : readByIdBatches(ids, (batch) => db.followUp.findMany({ where: { ...workflowWhere, milestoneId: { in: batch }, status: 'pending' }, orderBy: { followUpAt: 'asc' }, select: { id: true, milestoneId: true, followUpAt: true } })),
@@ -199,7 +206,7 @@ export async function loadFreeServiceList(req, res, { readOnly = false, navigati
     const followUp = openFollowUp.get(record.milestoneId);
     return {
       ...record,
-      callStatus: answeredCall ? (answeredCall.outcome === 'ALREADY_SERVICED' ? 'Contacted' : 'Called') : 'Not called',
+      callStatus: answeredCall ? (FREE_SERVICE_CALL_STATUS[answeredCall.outcome] || 'Called') : 'Not called',
       lastCall: call ? { createdAt: call.createdAt, outcome: call.outcome } : null,
       followUp: followUp ? { id: followUp.id, followUpAt: followUp.followUpAt } : null,
     };

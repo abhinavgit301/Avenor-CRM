@@ -34,7 +34,9 @@ const ServiceListRow = memo(function ServiceListRow({
             </span>
           </td>
           <td>{formatDate(record.callingStartDate)}</td>
-          <td>{record.callStatus === 'Contacted' || record.lastCall?.outcome === 'ALREADY_SERVICED' ? <><div>Contacted</div>{record.lastCall && <div>{formatDate(record.lastCall.createdAt)} · {formatOutcome(record.lastCall.outcome)}</div>}</> : record.lastCall ? `${formatDate(record.lastCall.createdAt)} · ${formatOutcome(record.lastCall.outcome)}` : record.callStatus}</td>
+          <td>{followUpQueue
+            ? record.callStatus === 'Contacted' || record.lastCall?.outcome === 'ALREADY_SERVICED' ? <><div>Contacted</div>{record.lastCall && <div>{formatDate(record.lastCall.createdAt)} · {formatOutcome(record.lastCall.outcome)}</div>}</> : record.lastCall ? `${formatDate(record.lastCall.createdAt)} · ${formatOutcome(record.lastCall.outcome)}` : record.callStatus
+            : <><div>{record.callStatus}</div>{record.lastCall && <div>{formatDate(record.lastCall.createdAt)} · {formatOutcome(record.lastCall.outcome)}</div>}</>}</td>
         </>
       ) : (
         <>

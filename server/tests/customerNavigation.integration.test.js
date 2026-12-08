@@ -128,6 +128,139 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', {
       });
       return { status: result.status, body: result.status === 204 ? null : await result.json() };
     }
+    await t.test('due list optimization parity and performance', {
+      skip: process.env.DUE_LIST_OPTIMIZATION_BENCHMARK !== '1', timeout: 300000,
+    }, async () => {
+      const { getDueCallList, getVisibilityWhere, creDueWhere, loadDueCohorts } = await import('../src/controllers/recordsController.js');
+      const { compareByServiceStatusThenDueDate, decodeDueCursor, encodeDueCursor, filterServiceListRecords,
+        paginateByCursor, paginateRecords } = await import('../src/utils/pagination.js');
+      const previousStatus = process.env.SERVICE_CONTACT_STATUS_ENABLED;
+      const previousConsistency = process.env.DUE_CALL_LIST_CONSISTENT_READS_ENABLED;
+      process.env.SERVICE_CONTACT_STATUS_ENABLED = 'true';
+      const team = 'due-benchmark-team';
+      const owner = await prisma.user.create({ data: {
+        id: 'due-benchmark-cre', name: 'Benchmark CRE', password: 'unused', role: 'CRE', ccmId: team,
+      } });
+      const manager = await prisma.user.create({ data: {
+        id: 'due-benchmark-ccm', name: 'Benchmark CCM', password: 'unused', role: 'CCM', ccmId: team,
+      } });
+      const ids = Array.from({ length: 1000 }, (_, index) => `due-benchmark-${String(index).padStart(4, '0')}`);
+      const now = new Date();
+      const response = () => ({
+        statusCode: 200, status(code) { this.statusCode = code; return this; },
+        json(body) { this.body = body; return this; },
+      });
+      try {
+        await prisma.customer.createMany({ data: ids.map((id) => ({ id, customerCode: id, fullName: id, ccmId: team })) });
+        await prisma.physicalVehicle.createMany({ data: ids.map((id) => ({ id, vin: id })) });
+        await prisma.vehicle.createMany({ data: ids.map((id, index) => ({
+          id, vin: id, physicalVehicleId: id, customerId: id, ccmId: team, saleDate: calendarDate(-48),
+          serviceContactStatus: index % 3 === 0 ? 'contacted' : 'pending',
+          serviceStatusCohort: `${index % 2 ? '6m' : '1y'}:${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`,
+        })) });
+        await prisma.masterCallList.createMany({ data: ids.map((id) => ({
+          id, vin: id, customerName: id, mobileNumber: '1234567890', vehicleId: id, ccmId: team, ownerUserId: owner.id,
+        })) });
+        await prisma.workshopVisit.createMany({ data: ids.map((id, index) => ({
+          id, repairOrderNo: id, normalizedRepairOrderNo: id.toUpperCase(), customerId: id, vehicleId: id,
+          physicalVehicleId: id, ccmId: team, visitDate: calendarDate(index % 2 ? -6 : -12),
+          importedDetails: { workType: 'Paid Service' },
+        })) });
+        await prisma.appointment.createMany({ data: ids.map((id) => ({
+          id, customerId: id, vehicleId: id, customerName: id, vehicleName: id,
+          ccmId: team, assigneeId: owner.id, scheduledAt: new Date(now.getTime() + 86400000),
+        })) });
+        await prisma.appointment.createMany({ data: [
+          { id: 'due-benchmark-customer-appointment', customerId: ids[0], customerName: ids[0], vehicleName: '',
+            ccmId: team, assigneeId: owner.id, scheduledAt: new Date(now.getTime() + 43200000) },
+          { id: 'due-benchmark-ccm-only-appointment', customerId: ids[0], vehicleId: ids[0],
+            customerName: ids[0], vehicleName: ids[0], ccmId: team, scheduledAt: new Date(now.getTime() + 21600000) },
+        ] });
+        const baseline = async (user, query) => {
+          const scope = user.role === 'CRE' ? creDueWhere(user.id, team) : getVisibilityWhere(user);
+          const cohorts = await loadDueCohorts(scope, new Date(), user);
+          const records = filterServiceListRecords(query.window === '1y' ? cohorts.oneYear : cohorts.sixMonth, query).records;
+          records.sort(compareByServiceStatusThenDueDate);
+          if (query.cursor) return paginateByCursor(records, { limit: 50, cursor: decodeDueCursor(query.cursor), statusOrdering: true });
+          const page = paginateRecords(records, { limit: 50, offset: 0 });
+          return { ...page, nextCursor: page.hasMore ? encodeDueCursor(page.records.at(-1), { statusOrdering: true }) : null };
+        };
+        const results = [];
+        for (const user of [owner, manager]) {
+          for (const window of ['1y', '6m']) {
+            const first = response();
+            await getDueCallList({ user, query: { window, limit: '50' } }, first);
+            assert.equal(first.statusCode, 200);
+            assert.equal(first.body.total, 500);
+            assert.ok(first.body.records.every((record) => record.scheduledAppointment));
+            const http = await request(user, 'GET', `/call-list/due?window=${window}&limit=50`);
+            assert.equal(http.status, 200);
+            assert.deepEqual(http.body, JSON.parse(JSON.stringify(first.body)));
+            if (window === '1y') {
+              const filtered = response();
+              const query = { window, limit: '50', search: ids[0] };
+              await getDueCallList({ user, query }, filtered);
+              assert.deepEqual(filtered.body, await baseline(user, query));
+              assert.equal(filtered.body.records[0].scheduledAppointment.id, user.role === 'CRE'
+                ? 'due-benchmark-customer-appointment' : 'due-benchmark-ccm-only-appointment');
+            }
+            for (const cursor of ['', first.body.nextCursor]) {
+              const query = { window, limit: '50', ...(cursor ? { cursor } : {}) };
+              const before = [];
+              const after = [];
+              for (let round = -1; round < 20; round += 1) {
+                for (const optimized of round % 2 ? [true, false] : [false, true]) {
+                  const start = performance.now();
+                  let body;
+                  if (optimized) {
+                    const res = response();
+                    await getDueCallList({ user, query }, res);
+                    assert.equal(res.statusCode, 200);
+                    body = res.body;
+                  } else {
+                    body = await baseline(user, query);
+                  }
+                  const elapsed = performance.now() - start;
+                  if (round >= 0) (optimized ? after : before).push(elapsed);
+                  if (optimized) assert.deepEqual(body, await baseline(user, query));
+                }
+              }
+              const percentile = (samples, fraction) => [...samples].sort((a, b) => a - b)[Math.ceil(samples.length * fraction) - 1];
+              results.push({ role: user.role, window, page: cursor ? 'next' : 'first',
+                beforeP50Ms: percentile(before, 0.5), afterP50Ms: percentile(after, 0.5),
+                beforeP95Ms: percentile(before, 0.95), afterP95Ms: percentile(after, 0.95) });
+            }
+          }
+        }
+        process.env.DUE_CALL_LIST_CONSISTENT_READS_ENABLED = 'true';
+        const concurrent = response();
+        await Promise.all([
+          getDueCallList({ user: owner, query: { window: '1y', limit: '50', search: ids[0] } }, concurrent),
+          prisma.masterCallList.update({ where: { id: ids[0] }, data: { ownerUserId: manager.id } }),
+        ]);
+        assert.ok([200, 409].includes(concurrent.statusCode));
+        if (concurrent.statusCode === 200) assert.ok([0, 1].includes(concurrent.body.total));
+        const afterReassignment = response();
+        await getDueCallList({ user: owner, query: { window: '1y', limit: '50', search: ids[0] } }, afterReassignment);
+        assert.equal(afterReassignment.statusCode, 200);
+        assert.equal(afterReassignment.body.total, 0);
+        console.log(JSON.stringify({ kind: 'due-list-optimization-performance', rows: ids.length,
+          visits: ids.length, appointments: ids.length + 2, samplesPerCase: 20, results }));
+      } finally {
+        if (previousStatus === undefined) delete process.env.SERVICE_CONTACT_STATUS_ENABLED;
+        else process.env.SERVICE_CONTACT_STATUS_ENABLED = previousStatus;
+        if (previousConsistency === undefined) delete process.env.DUE_CALL_LIST_CONSISTENT_READS_ENABLED;
+        else process.env.DUE_CALL_LIST_CONSISTENT_READS_ENABLED = previousConsistency;
+        await prisma.appointment.deleteMany({ where: { ccmId: team } });
+        await prisma.masterCallList.deleteMany({ where: { ccmId: team } });
+        await prisma.workshopVisit.deleteMany({ where: { ccmId: team } });
+        await prisma.vehicle.deleteMany({ where: { ccmId: team } });
+        await prisma.physicalVehicle.deleteMany({ where: { id: { in: ids } } });
+        await prisma.customer.deleteMany({ where: { ccmId: team } });
+        await prisma.authSession.deleteMany({ where: { userId: { in: [owner.id, manager.id] } } });
+        await prisma.user.deleteMany({ where: { id: { in: [owner.id, manager.id] } } });
+      }
+    });
     await t.test('navigation timing correlates safe list and role metadata with Master sub-phases', async (t) => {
       const previousTiming = process.env.CUSTOMER_NAVIGATION_TIMING_LOG;
       const previousSql = process.env.MASTER_CALL_LIST_SQL_ENABLED;
@@ -4599,6 +4732,115 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', {
         assert.ok(p99 < 5000);
       });
     }
+    await t.test('Free Service status shows appointment and follow-up outcomes', { skip: !existsSync(browserPath) }, async () => {
+      const { chromium } = await import('playwright-core');
+      const team = 'profile-free-team';
+      await prisma.user.create({ data: { id: team, name: 'Profile CCM', password: 'unused', role: 'CCM', ccmId: team } });
+      const owner = await prisma.user.create({ data: {
+        id: 'profile-free-cre', name: 'Profile CRE', password: 'unused', role: 'CRE', ccmId: team, freeServiceEnabled: true,
+      } });
+      for (const suffix of ['a', 'b', 'c']) {
+        const id = `profile-free-${suffix}`;
+        await prisma.customer.create({ data: { id, customerCode: id, fullName: id, mobileNumber: '9000000000', ccmId: team } });
+        await prisma.physicalVehicle.create({ data: { id: `physical-${id}`, vin: `VIN-${id}` } });
+        await prisma.vehicle.create({ data: {
+          id: `vehicle-${id}`, vin: `VIN-${id}`, physicalVehicleId: `physical-${id}`,
+          customerId: id, ccmId: team, saleDate: calendarDate(-2),
+        } });
+        await prisma.masterCallList.create({ data: {
+          id: `row-${id}`, customerName: id, mobileNumber: '9000000000', vin: `VIN-${id}`,
+          ccmId: team, ownerUserId: owner.id, vehicleId: `vehicle-${id}`,
+        } });
+      }
+      const localBrowser = await chromium.launch({ executablePath: browserPath, headless: true });
+      try {
+        const page = await localBrowser.newPage();
+        await page.route('**/api/v1/**', async (route) => route.continue({
+          headers: { ...route.request().headers(), authorization: `Bearer ${await bearer(owner)}` },
+        }));
+        await page.goto(`${base.replace('/api/v1', '')}/customers/profile-free-a`);
+        await page.getByRole('heading', { name: 'profile-free-a', exact: true, level: 3 }).waitFor({ timeout: 20000 });
+        await page.getByRole('button', { name: 'Call customer', exact: true }).click();
+        await page.getByLabel('Feedback').fill('Appointment requested');
+        await page.getByLabel('Arrange appointment').check();
+        const scheduled = new Date(Date.now() + 86400000 * 2);
+        const localDateTime = `${scheduled.getFullYear()}-${String(scheduled.getMonth() + 1).padStart(2, '0')}-${String(scheduled.getDate()).padStart(2, '0')}T12:00`;
+        await page.getByLabel('Appointment date and time').fill(localDateTime);
+        const callResponse = page.waitForResponse((response) => response.url().endsWith('/call-logs') && response.request().method() === 'POST');
+        const appointmentResponse = page.waitForResponse((response) => response.url().endsWith('/appointments') && response.request().method() === 'POST');
+        await page.getByRole('button', { name: 'Save call' }).click();
+        assert.equal((await callResponse).status(), 201);
+        assert.equal((await appointmentResponse).status(), 201);
+        const call = await prisma.callLog.findFirstOrThrow({ where: { customerId: 'profile-free-a' } });
+        assert.equal(call.callSource, 'SERVICE');
+        assert.equal(call.outcome, 'APPOINTMENT_SET');
+        assert.ok(call.milestoneId);
+        const appointment = await prisma.appointment.findFirstOrThrow({ where: { customerId: 'profile-free-a' } });
+        assert.equal(appointment.serviceRequestId, call.id);
+
+        const unanswered = await request(owner, 'POST', '/call-logs', {
+          customerId: 'profile-free-b', vehicleId: 'vehicle-profile-free-b', outcome: 'NO_RESPONSE', callOrigin: 'PROFILE',
+        });
+        assert.equal(unanswered.status, 201, JSON.stringify(unanswered.body));
+        const list = await request(owner, 'GET', '/free-service?search=profile-free');
+        assert.equal(list.status, 200);
+        assert.equal(list.body.records.find((row) => row.customerId === 'profile-free-a').callStatus, 'Appointment');
+        assert.equal(list.body.records.find((row) => row.customerId === 'profile-free-b').callStatus, 'Not called');
+
+        await page.goto(`${base.replace('/api/v1', '')}/customers/free-service`);
+        await page.getByRole('button', { name: 'profile-free-b', exact: true }).waitFor({ timeout: 20000 });
+        const secondRow = () => page.getByRole('row').filter({ has: page.getByRole('button', { name: 'profile-free-b', exact: true }) });
+        await secondRow().getByText('Not called', { exact: true }).waitFor();
+        await page.getByRole('button', { name: 'profile-free-b', exact: true }).click();
+        await page.getByRole('heading', { name: 'profile-free-b', exact: true, level: 3 }).waitFor({ timeout: 20000 });
+        await page.getByRole('button', { name: 'Call customer', exact: true }).click();
+        await page.getByLabel('Feedback').fill('Contacted customer');
+        await page.getByLabel('Arrange follow-up').check();
+        await page.getByLabel('Follow-up date and time').fill(localDateTime);
+        const secondCallResponse = page.waitForResponse((response) => response.url().endsWith('/call-logs') && response.request().method() === 'POST');
+        await page.getByRole('button', { name: 'Save call' }).click();
+        assert.equal((await secondCallResponse).status(), 201);
+        await page.getByRole('button', { name: 'Save call' }).waitFor({ state: 'hidden' });
+        await page.getByRole('button', { name: 'Back', exact: true }).click();
+        await secondRow().getByText('Follow-up', { exact: true }).waitFor({ timeout: 20000 });
+
+        const thirdRow = () => page.getByRole('row').filter({ has: page.getByRole('button', { name: 'profile-free-c', exact: true }) });
+        await thirdRow().getByRole('button', { name: 'Call profile-free-c' }).click();
+        await page.getByLabel('Feedback').fill('Arrange a follow-up');
+        await page.getByLabel('Arrange follow-up').check();
+        await page.getByLabel('Follow-up date and time').fill(localDateTime);
+        const freeFollowUp = page.waitForResponse((response) => response.url().endsWith('/call-logs') && response.request().method() === 'POST');
+        await page.getByRole('button', { name: 'Save call' }).click();
+        assert.equal((await freeFollowUp).status(), 201);
+        await thirdRow().getByText('Follow-up', { exact: true }).waitFor({ timeout: 20000 });
+
+        await thirdRow().getByRole('button', { name: 'Call profile-free-c' }).click();
+        await page.getByLabel('Feedback').fill('Arrange an appointment');
+        await page.getByLabel('Arrange appointment').check();
+        await page.getByLabel('Appointment date and time').fill(localDateTime);
+        const freeAppointment = page.waitForResponse((response) => response.url().endsWith('/appointments') && response.request().method() === 'POST');
+        await page.getByRole('button', { name: 'Save call' }).click();
+        assert.equal((await freeAppointment).status(), 201);
+        await thirdRow().getByText('Appointment', { exact: true }).waitFor({ timeout: 20000 });
+
+        const serviced = await request(owner, 'POST', '/call-logs', {
+          customerId: 'profile-free-b', vehicleId: 'vehicle-profile-free-b', outcome: 'ALREADY_SERVICED', callOrigin: 'PROFILE',
+        });
+        assert.equal(serviced.status, 201, JSON.stringify(serviced.body));
+        const afterServiced = await request(owner, 'GET', '/free-service?search=profile-free');
+        assert.equal(afterServiced.body.records.find((row) => row.customerId === 'profile-free-b').callStatus, 'Contacted');
+
+        await page.getByRole('button', { name: 'profile-free-a', exact: true }).waitFor({ timeout: 20000 });
+        const row = page.getByRole('row').filter({ has: page.getByRole('button', { name: 'profile-free-a', exact: true }) });
+        await row.getByText('Appointment', { exact: true }).waitFor();
+        await row.getByText('appointment set', { exact: false }).waitFor();
+        await page.reload();
+        await page.getByRole('row').filter({ has: page.getByRole('button', { name: 'profile-free-a', exact: true }) })
+          .getByText('Appointment', { exact: true }).waitFor({ timeout: 20000 });
+      } finally {
+        await localBrowser.close();
+      }
+    });
     await t.test('profile Already Serviced records an assigned vehicle without a list row', async () => {
       const team = 'profile-service-team';
       await prisma.user.create({ data: { id: team, name: 'Profile CCM', password: 'unused', role: 'CCM', ccmId: team } });

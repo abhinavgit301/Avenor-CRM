@@ -204,6 +204,7 @@ test('Already Serviced records the originating list and changes only its call st
       freeServiceMilestone: { findUnique: async () => milestone },
       vehicle: {
         findFirst: async () => ({ saleDate: vehicle.saleDate, physicalVehicle: { workshopVisits: visits } }),
+        findUnique: async () => vehicle,
         update: async (args) => { writes.statuses.push(args.data); },
       },
       callLog: { create: async ({ data }) => {
@@ -244,6 +245,72 @@ test('Already Serviced records the originating list and changes only its call st
       assert.equal(writes.statuses.length, isFree ? 0 : 1);
       if (!isFree) assert.equal(writes.statuses[0].serviceContactStatus, 'serviced');
       assert.deepEqual(res.locals.cacheInvalidation, { ccmIds: ['ccm-a'], kinds: isFree ? ['workflow'] : undefined });
+    });
+  }
+});
+
+test('profile calls link only the current Free Service milestone without changing Service follow-ups', async () => {
+  const today = workshopToday();
+  const saleDate = new Date(today.getFullYear(), today.getMonth() - 2, 1);
+  const user = { id: 'cre-profile', role: 'CRE', ccmId: 'ccm-a', freeServiceEnabled: true };
+  const vehicle = { ...makeVehicle('profile-vehicle', 'ccm-a', [{ creId: user.id, ccmId: 'ccm-a', status: 'assigned' }]), saleDate };
+  const customer = makeCustomer('profile-customer', 'ccm-a', [vehicle]);
+  const existing = { id: 'profile-milestone', vehicleId: vehicle.id, physicalVehicleId: vehicle.physicalVehicleId, milestone: 1, dueDate: today, status: 'pending' };
+  for (const scenario of ['existing', 'missing', 'outside-window', 'non-profile', 'ambiguous']) {
+    let call;
+    let followUpWhere;
+    let followUpData;
+    let createdMilestone;
+    const transaction = {
+      ...snapshotInvalidationMock(),
+      $queryRaw: async () => [],
+      $queryRawUnsafe: async () => [],
+      vehicle: {
+        findFirst: async () => ({ id: vehicle.id }),
+        findUnique: async () => scenario === 'outside-window' ? { ...vehicle, saleDate: new Date(today.getFullYear(), today.getMonth(), 1) } : vehicle,
+      },
+      workshopVisit: { findMany: async () => [] },
+      freeServiceMilestone: {
+        findMany: async () => scenario === 'ambiguous'
+          ? [existing, { ...existing, id: 'other-milestone', milestone: 2 }]
+          : scenario === 'existing' || scenario === 'non-profile' ? [existing] : [],
+        upsert: async ({ create }) => { createdMilestone = create; return { id: 'created-milestone' }; },
+      },
+      callLog: { create: async ({ data }) => { call = data; return { id: 'call', ...data, createdAt: new Date() }; } },
+      followUp: {
+        findMany: async ({ where }) => { followUpWhere = where; return []; },
+        create: async ({ data }) => { followUpData = data; return data; },
+      },
+    };
+    await withPrismaMocks({
+      'customer.findUnique': async () => customer,
+      '$transaction': async (callback) => callback(transaction),
+    }, async () => {
+      const res = mockRes();
+      res.locals = {};
+      await createCallLog({
+        user,
+        body: {
+          customerId: customer.id, vehicleId: vehicle.id, outcome: 'FOLLOW_UP_LATER',
+          followUpAt: new Date(Date.now() + 86400000).toISOString(),
+          ...(scenario === 'non-profile' ? {} : { callOrigin: 'PROFILE' }),
+        },
+      }, res);
+      if (scenario === 'ambiguous') {
+        assert.equal(res.statusCode, 409);
+        assert.match(res.body.message, /Multiple Free Service milestones/);
+        assert.equal(call, undefined);
+        return;
+      }
+      assert.equal(res.statusCode, 201, scenario);
+      assert.equal(call.callSource, 'SERVICE');
+      assert.equal(call.milestoneId, scenario === 'existing' ? existing.id : scenario === 'missing' ? 'created-milestone' : null, scenario);
+      assert.equal(followUpWhere.source, 'SERVICE');
+      assert.equal(Object.hasOwn(followUpWhere, 'milestoneId'), false);
+      assert.equal(followUpData.source, 'SERVICE');
+      assert.equal(followUpData.milestoneId, null);
+      if (scenario === 'missing') assert.equal(createdMilestone.milestone, 1);
+      else assert.equal(createdMilestone, undefined);
     });
   }
 });

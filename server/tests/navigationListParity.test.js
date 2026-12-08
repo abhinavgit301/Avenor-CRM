@@ -52,7 +52,9 @@ function installMocks(t, rows, milestones = []) {
       calls.master.push({ select, where });
       if (!select.vehicle) return rows.map(({ id, vin }) => ({ id, vin }));
       const vinFilter = where?.AND?.find((part) => part.vin?.in)?.vin.in;
-      return rows.filter((entry) => !vinFilter || vinFilter.includes(entry.vin));
+      const idFilter = where?.AND?.find((part) => part.id?.in)?.id.in;
+      return rows.filter((entry) => (!vinFilter || vinFilter.includes(entry.vin))
+        && (!idFilter || idFilter.includes(entry.id)));
     }],
     [prisma.user, 'findMany', async () => []],
     [prisma.allocation, 'findMany', async () => []],
@@ -121,7 +123,46 @@ for (const [window, monthsAgo] of [['6m', 6], ['1y', 12]]) {
       { id: 'b', customerId: 'customer-shared', vehicleId: 'vehicle-b' },
     ]);
   });
+
+  test(`${window} paginated results retain full records and load appointments only for the page`, async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: NOW });
+    const visit = {
+      id: `visit-${window}`, ccmId: 'ccm-test',
+      visitDate: new Date(2026, 11 - monthsAgo, 5),
+      importedDetails: { workType: 'Paid Service', roNumber: 'RO-SEARCH' },
+    };
+    const rows = ['a', 'b', 'c'].map((id) => row(id, { visits: [visit] }));
+    rows[0].vehicle.appointments = [{ id: 'vehicle-appointment', scheduledAt: new Date('2026-12-10T00:00:00Z'), status: 'PENDING' }];
+    rows[0].vehicle.customer.appointments = [{ id: 'customer-appointment', scheduledAt: new Date('2026-12-09T00:00:00Z'), status: 'CONFIRMED' }];
+    const calls = installMocks(t, rows);
+    const all = await request(getDueCallList, { window, search: 'ro-search' });
+    calls.master.length = 0;
+    const first = await request(getDueCallList, { window, search: 'ro-search', limit: '1' });
+    const second = await request(getDueCallList, { window, search: 'ro-search', limit: '1', cursor: first.nextCursor });
+    assert.equal(first.total, 3);
+    assert.equal(first.records[0].scheduledAppointment.id, 'customer-appointment');
+    assert.deepEqual([...first.records, ...second.records], all.records.slice(0, 2));
+    const detailQueries = calls.master.filter(({ select }) => select.vehicle?.select?.appointments);
+    assert.equal(detailQueries.length, 2);
+    assert.deepEqual(detailQueries.map(({ where }) => where.AND.find((part) => part.id?.in).id.in), [['a'], ['b']]);
+    assert.ok(calls.master.filter(({ select }) => select.vehicle && !select.vehicle.select.appointments).length >= 2);
+  });
 }
+
+test('a due page reports a change instead of returning appointments for an inaccessible row', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const rows = [row('a', { visits: [{
+    id: 'visit', ccmId: 'ccm-test', visitDate: new Date(2026, 5, 5),
+    importedDetails: { workType: 'Paid Service' },
+  }] })];
+  installMocks(t, rows);
+  const original = prisma.masterCallList.findMany;
+  prisma.masterCallList.findMany = async (args) => (
+    args.select.vehicle?.select?.appointments ? [] : original(args)
+  );
+  const body = await request(getDueCallList, { window: '6m', limit: '1' }, USER, 409);
+  assert.match(body.message, /changed while loading/);
+});
 
 test('due list status ordering precedes due-date ordering when enabled', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: NOW });

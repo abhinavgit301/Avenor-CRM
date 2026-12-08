@@ -133,6 +133,8 @@ test('call logs default to the service source and validate the source', () => {
   const base = { customerId: 'c1', outcome: 'CONTACTED' };
   assert.equal(validateCallLogPayload(base).value.callSource, 'SERVICE');
   assert.equal(validateCallLogPayload({ ...base, callSource: 'bogus' }).error, 'Call source is invalid.');
+  assert.equal(validateCallLogPayload({ ...base, callOrigin: 'PROFILE' }).value.callOrigin, 'PROFILE');
+  assert.equal(validateCallLogPayload({ ...base, callOrigin: 'MASTER' }).value.callOrigin, undefined);
 });
 
 test('warranty and free-service calls must name the vehicle that the case belongs to', () => {
@@ -142,7 +144,7 @@ test('warranty and free-service calls must name the vehicle that the case belong
   assert.match(validateCallLogPayload({ ...base, callSource: 'FREE_SERVICE', vehicleId: 'v1' }).error, /milestone/);
   const free = validateCallLogPayload({ ...base, callSource: 'FREE_SERVICE', vehicleId: 'v1', milestoneId: 'm1' }).value;
   assert.equal(free.milestoneId, 'm1');
-  assert.equal(validateCallLogPayload({ ...base, callSource: 'SERVICE', vehicleId: 'v1', milestoneId: 'm1' }).value.milestoneId, null, 'milestones only attach to free-service calls');
+  assert.equal(validateCallLogPayload({ ...base, callSource: 'SERVICE', vehicleId: 'v1', milestoneId: 'm1' }).value.milestoneId, null, 'clients cannot select a milestone for Service calls');
 });
 
 test('Already Serviced requires an originating list, vehicle, and matching cohort or milestone', () => {

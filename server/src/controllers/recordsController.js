@@ -801,6 +801,30 @@ function getAgeInMonths(saleDate, now) {
   return Math.max(0, months);
 }
 
+function upcomingAppointmentSelection(now, user) {
+  const where = {
+    scheduledAt: { gte: now },
+    status: { in: ['PENDING', 'CONFIRMED', 'RESCHEDULED'] },
+    ...appointmentVisibilityWhere(user || {}),
+  };
+  const select = { id: true, scheduledAt: true, status: true };
+  return {
+    appointments: { where, orderBy: { scheduledAt: 'asc' }, take: 1, select },
+    customer: {
+      select: {
+        appointments: { where: { ...where, vehicleId: null }, orderBy: { scheduledAt: 'asc' }, take: 1, select },
+      },
+    },
+  };
+}
+
+function earliestUpcomingAppointment(vehicle) {
+  return [
+    ...(vehicle?.appointments || []),
+    ...(vehicle?.customer?.appointments || []),
+  ].sort((left, right) => left.scheduledAt - right.scheduledAt)[0] || null;
+}
+
 export async function loadCallListRecords(
   where,
   now = new Date(),
@@ -842,12 +866,7 @@ export async function loadCallListRecords(
       ? { dataset: { is: { ccmId } } }
       : { id: 'no-access' };
   const visitWhere = workshopVisitVisibilityWhere(user);
-  const appointmentWhere = appointmentVisibilityWhere(user || {});
   const serviceStatusEnabled = isServiceContactStatusEnabled();
-  const upcomingAppointmentWhere = {
-    scheduledAt: { gte: now },
-    status: { in: ['PENDING', 'CONFIRMED', 'RESCHEDULED'] },
-  };
   const select = {
     id: true,
     createdAt: true,
@@ -908,24 +927,7 @@ export async function loadCallListRecords(
           take: 1,
           select: { serviceType: true, nextServiceDueDate: true },
         },
-        ...(!selectionOnly && includeUpcomingAppointments ? {
-          appointments: {
-            where: { ...upcomingAppointmentWhere, ...appointmentWhere },
-            orderBy: { scheduledAt: 'asc' },
-            take: 1,
-            select: { id: true, scheduledAt: true, status: true },
-          },
-          customer: {
-            select: {
-              appointments: {
-                where: { ...upcomingAppointmentWhere, ...appointmentWhere, vehicleId: null },
-                orderBy: { scheduledAt: 'asc' },
-                take: 1,
-                select: { id: true, scheduledAt: true, status: true },
-              },
-            },
-          },
-        } : {}),
+        ...(!selectionOnly && includeUpcomingAppointments ? upcomingAppointmentSelection(now, user) : {}),
       },
     },
   };
@@ -1050,10 +1052,7 @@ export async function loadCallListRecords(
           ? getYearlyDueDate([{ visitDate: serviceLifecycle.referenceDate }])
           : null,
         freeServiceNextDueDate: getNextFreeServiceDueDate(serviceRecord, now, serviceLifecycle),
-        scheduledAppointment: [
-          ...(row.vehicle?.appointments || []),
-          ...(row.vehicle?.customer?.appointments || []),
-        ].sort((left, right) => left.scheduledAt - right.scheduledAt)[0] || null,
+        scheduledAppointment: earliestUpcomingAppointment(row.vehicle),
         ccm: row.ccmId || 'Unassigned',
         status: row.vehicle && (serviceStatusEnabled || row.vehicle.serviceContactStatus === 'serviced')
           ? resolveServiceContactStatus(row.vehicle, classifyServiceDue(serviceLifecycle.referenceDate, now), now)
@@ -1628,8 +1627,12 @@ export async function loadDueRecords(where, dueWindow, asOf = new Date(), user =
   return dueWindow === '1y' ? cohorts.oneYear : cohorts.sixMonth;
 }
 
-export function dueCohortCandidateWhere(asOf) {
+export function dueCohortCandidateWhere(asOf, window = null) {
   const { oneYear, sixMonth } = dueCohortServiceDateRanges(asOf);
+  if (window !== null && !['1y', '6m'].includes(window)) {
+    throw new Error('Due cohort window must be 1y or 6m.');
+  }
+  const ranges = window === '1y' ? [oneYear] : window === '6m' ? [sixMonth] : [oneYear, sixMonth];
   return {
     OR: [
       {
@@ -1638,7 +1641,7 @@ export function dueCohortCandidateWhere(asOf) {
             physicalVehicle: {
               is: {
                 workshopVisits: {
-                  some: { OR: [{ visitDate: oneYear }, { visitDate: sixMonth }] },
+                  some: { OR: ranges.map((range) => ({ visitDate: range })) },
                 },
               },
             },
@@ -1646,7 +1649,7 @@ export function dueCohortCandidateWhere(asOf) {
         },
       },
       ...expiredFreeServiceSaleDateCandidates(
-        freeServiceExpirySaleDateRanges([oneYear, sixMonth]),
+        freeServiceExpirySaleDateRanges(ranges),
       ),
     ],
   };
@@ -1678,7 +1681,8 @@ function expiredFreeServiceSaleDateCandidates(saleDateRanges) {
 // Candidate windows include physical visits and sale dates whose third Free Service expiry can
 // fall in an exact cohort month. Lifecycle classification remains authoritative after loading.
 export async function loadDueCohorts(where, asOf = new Date(), user = null, {
-  db = prisma, trace = null, navigationOnly = false, maxCandidateVins = null, maxCandidateRows = null,
+  db = prisma, trace = null, navigationOnly = false, window = null,
+  includeUpcomingAppointments = !navigationOnly, maxCandidateVins = null, maxCandidateRows = null,
   maxDetailRowsPerChunk = null, maxVisitsPerVehicle = null, maxVisitsPerChunk = null, maxDueRecords = null,
 } = {}) {
   for (const [name, value] of Object.entries({
@@ -1689,6 +1693,7 @@ export async function loadDueCohorts(where, asOf = new Date(), user = null, {
     }
   }
   const vins = new Set();
+  const candidateWhere = dueCohortCandidateWhere(asOf, window);
   await traceDashboardPhase(trace, 'candidate_selection', async () => {
     let afterId = null;
     let candidateRows = 0;
@@ -1698,7 +1703,7 @@ export async function loadDueCohorts(where, asOf = new Date(), user = null, {
         : Math.min(RELATED_ID_QUERY_CHUNK_SIZE, maxCandidateRows - candidateRows + 1);
       const page = await db.masterCallList.findMany({
         where: {
-          AND: [where, dueCohortCandidateWhere(asOf), ...(afterId ? [{ id: { gt: afterId } }] : [])],
+          AND: [where, candidateWhere, ...(afterId ? [{ id: { gt: afterId } }] : [])],
         },
         orderBy: { id: 'asc' },
         take,
@@ -1723,7 +1728,7 @@ export async function loadDueCohorts(where, asOf = new Date(), user = null, {
     const lifecycleByRecord = new WeakMap();
     const records = await traceDashboardPhase(trace, 'record_loading', () =>
       loadCallListRecords({ AND: [where, { vin: { in: chunk } }] }, asOf, user, {
-        db, includeUpcomingAppointments: !navigationOnly,
+        db, includeUpcomingAppointments,
         maxSourceRows: maxDetailRowsPerChunk, maxVisitsPerVehicle, maxVisitsPerLoad: maxVisitsPerChunk,
         lifecycleByRecord,
       }));
@@ -1742,7 +1747,8 @@ export async function loadDueCohorts(where, asOf = new Date(), user = null, {
   }
   cohorts.oneYear.sort(compareByDueDateThenId);
   cohorts.sixMonth.sort(compareByDueDateThenId);
-  trace?.counts(vins.size, cohorts.oneYear.length, cohorts.sixMonth.length);
+  trace?.counts(vins.size, window === '6m' ? null : cohorts.oneYear.length,
+    window === '1y' ? null : cohorts.sixMonth.length);
   return cohorts;
 }
 
@@ -1796,12 +1802,44 @@ async function readDueCallList(req, res, navigation) {
     if (isDueReadTimeout(error)) {
       return res.status(503).json({ message: 'Due list temporarily unavailable. Please retry.' });
     }
+    if (error?.code === 'DUE_LIST_PAGE_CHANGED') {
+      return res.status(409).json({ message: 'The due list changed while loading. Please reload and try again.' });
+    }
     throw error;
   } finally {
     delete req[DUE_TRACE];
     delete req[DUE_AS_OF];
     delete req[DUE_BYPASS_CACHE];
     delete req[DUE_NAVIGATION];
+  }
+}
+
+async function addDuePageAppointments(records, where, now, user, db) {
+  if (!records.length) return;
+  const rows = await db.masterCallList.findMany({
+    where: { AND: [where, { id: { in: records.map(({ id }) => id) } }] },
+    select: {
+      id: true,
+      vin: true,
+      vehicle: {
+        select: {
+          id: true,
+          customerId: true,
+          physicalVehicle: { select: { deactivatedAt: true } },
+          ...upcomingAppointmentSelection(now, user),
+        },
+      },
+    },
+  });
+  const activeRows = await activeMasterRows(rows, db);
+  const byId = new Map(activeRows.map((row) => [row.id, row]));
+  for (const record of records) {
+    const row = byId.get(record.id);
+    if (!row || row.vin !== record.vin || (row.vehicle?.id || null) !== record.vehicleId
+      || (row.vehicle?.customerId || null) !== record.customerId) {
+      throw Object.assign(new Error('Due list page changed while loading appointments.'), { code: 'DUE_LIST_PAGE_CHANGED' });
+    }
+    record.scheduledAppointment = earliestUpcomingAppointment(row.vehicle);
   }
 }
 
@@ -1826,33 +1864,44 @@ async function loadDueCallListResponse(req, res) {
     : creDueWhere(req.user?.id, req.user?.ccmId);
   const asOf = req[DUE_AS_OF];
   const trace = req[DUE_TRACE];
-  const loadCohorts = (db = prisma) => loadDueCohorts(where, asOf, req.user, {
-    db, trace, navigationOnly: req[DUE_NAVIGATION],
-  });
-  const cohorts = await traceDashboardPhase(trace, 'cohort_cache', () => (
-    req[DUE_BYPASS_CACHE]
-      ? traceDashboardPhase(trace, 'consistent_read', () => prisma.$transaction(async (transaction) => {
-        await transaction.$executeRaw`SET TRANSACTION READ ONLY`;
-        await transaction.$executeRaw`SET LOCAL statement_timeout = '60s'`;
-        await transaction.$executeRaw`SET LOCAL idle_in_transaction_session_timeout = '60s'`;
-        return loadCohorts(transaction);
-      }, {
-        isolationLevel: 'RepeatableRead',
-        timeout: DUE_CONSISTENT_READ_TIMEOUT_MS,
-        maxWait: DUE_CONSISTENT_READ_MAX_WAIT_MS,
-      }))
-      : loadCohorts()
-  ));
-  const due = dueWindow === '1y' ? cohorts.oneYear : cohorts.sixMonth;
-  const filtered = filterServiceListRecords(due, req.query);
-  if (filtered.error) return res.status(400).json({ message: filtered.error });
-  if (isServiceContactStatusEnabled()) filtered.records.sort(compareByServiceStatusThenDueDate);
-  if (!paginationResult.hasPagination) return res.json({ records: filtered.records });
-  const statusOrdering = isServiceContactStatusEnabled();
-  if (cursor && statusOrdering && cursor.status == null) return res.status(400).json({ message: 'Due-list cursor is outdated. Reload the list.' });
-  if (cursor) return res.json(paginateByCursor(filtered.records, { limit: paginationResult.limit, cursor, statusOrdering }));
-  const page = paginateRecords(filtered.records, paginationResult);
-  return res.json({ ...page, nextCursor: page.hasMore ? encodeDueCursor(page.records.at(-1), { statusOrdering }) : null });
+  const deferAppointments = paginationResult.hasPagination && !req[DUE_NAVIGATION];
+  const loadResponse = async (db = prisma) => {
+    const cohorts = await traceDashboardPhase(trace, 'cohort_cache', () => loadDueCohorts(where, asOf, req.user, {
+      db, trace, navigationOnly: req[DUE_NAVIGATION], window: dueWindow,
+      includeUpcomingAppointments: !req[DUE_NAVIGATION] && !deferAppointments,
+    }));
+    const due = dueWindow === '1y' ? cohorts.oneYear : cohorts.sixMonth;
+    const filtered = filterServiceListRecords(due, req.query);
+    if (filtered.error) return { status: 400, body: { message: filtered.error } };
+    const statusOrdering = isServiceContactStatusEnabled();
+    if (statusOrdering) filtered.records.sort(compareByServiceStatusThenDueDate);
+    if (!paginationResult.hasPagination) return { status: 200, body: { records: filtered.records } };
+    if (cursor && statusOrdering && cursor.status == null) {
+      return { status: 400, body: { message: 'Due-list cursor is outdated. Reload the list.' } };
+    }
+    const page = cursor
+      ? paginateByCursor(filtered.records, { limit: paginationResult.limit, cursor, statusOrdering })
+      : paginateRecords(filtered.records, paginationResult);
+    if (!cursor) page.nextCursor = page.hasMore ? encodeDueCursor(page.records.at(-1), { statusOrdering }) : null;
+    if (deferAppointments) {
+      await traceDashboardPhase(trace, 'page_appointments', () =>
+        addDuePageAppointments(page.records, where, asOf, req.user, db));
+    }
+    return { status: 200, body: page };
+  };
+  const result = req[DUE_BYPASS_CACHE]
+    ? await traceDashboardPhase(trace, 'consistent_read', () => prisma.$transaction(async (transaction) => {
+      await transaction.$executeRaw`SET TRANSACTION READ ONLY`;
+      await transaction.$executeRaw`SET LOCAL statement_timeout = '60s'`;
+      await transaction.$executeRaw`SET LOCAL idle_in_transaction_session_timeout = '60s'`;
+      return loadResponse(transaction);
+    }, {
+      isolationLevel: 'RepeatableRead',
+      timeout: DUE_CONSISTENT_READ_TIMEOUT_MS,
+      maxWait: DUE_CONSISTENT_READ_MAX_WAIT_MS,
+    }))
+    : await loadResponse();
+  return res.status(result.status).json(result.body);
 }
 
 export async function updateCallListAssignee(req, res) {

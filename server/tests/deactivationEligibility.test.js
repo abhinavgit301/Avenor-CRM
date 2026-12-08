@@ -13,7 +13,12 @@ function response() {
 }
 
 test('requires a reason and remarks for Other and validates reported dates', () => {
+  assert.match(validateDeactivationRequest({ vehicleId: 'v' }).error, /reason/i);
   assert.match(validateDeactivationRequest({ vehicleId: 'v', reason: 'OTHER' }).error, /Remarks/);
+  assert.match(validateDeactivationRequest({ vehicleId: 'v', reason: 'OTHER', remarks: '   ' }).error, /Remarks/);
+  assert.equal(validateDeactivationRequest({ vehicleId: 'v', reason: 'CAR_SCRAPPED' }).value.reason, 'CAR_SCRAPPED');
+  assert.equal(validateDeactivationRequest({ vehicleId: 'v', reason: 'OTHER', remarks: ' Detail ' }).value.remarks, 'Detail');
+  assert.match(validateDeactivationRequest({ vehicleId: 'v', customerId: '', reason: 'CAR_SOLD' }).error, /customer/i);
   assert.match(validateDeactivationRequest({ vehicleId: 'v', reason: 'CAR_SOLD', reportedSaleDate: '2026-02-30' }).error, /date/);
   const result = validateDeactivationRequest({ vehicleId: 'v', reason: 'CAR_SOLD', reportedSaleDate: '2026-02-28' });
   assert.equal(result.value.reportedSaleDate.toISOString(), '2026-02-28T00:00:00.000Z');

@@ -27,15 +27,18 @@ function validDate(value) {
 
 export function validateDeactivationRequest(body) {
   const vehicleId = typeof body?.vehicleId === 'string' ? body.vehicleId.trim() : '';
+  const customerId = body?.customerId === undefined ? null
+    : typeof body.customerId === 'string' ? body.customerId.trim() : '';
   const reason = typeof body?.reason === 'string' ? body.reason.trim() : '';
   const remarks = typeof body?.remarks === 'string' ? body.remarks.trim() : '';
   const reportedSaleDate = validDate(body?.reportedSaleDate);
   if (!vehicleId || vehicleId.length > 200) return { error: 'Select a vehicle.' };
-  if (!['CAR_SOLD', 'OTHER'].includes(reason)) return { error: 'Select a valid deactivation reason.' };
+  if (customerId !== null && (!customerId || customerId.length > 200)) return { error: 'Select a valid customer.' };
+  if (!['CAR_SOLD', 'CAR_SCRAPPED', 'OTHER'].includes(reason)) return { error: 'Select a valid deactivation reason.' };
   if (remarks.length > 2000) return { error: 'Remarks must be 2000 characters or fewer.' };
   if (reason === 'OTHER' && !remarks) return { error: 'Remarks are required for Other.' };
   if (reportedSaleDate === false) return { error: 'Sale date must be a valid YYYY-MM-DD date.' };
-  return { value: { vehicleId, reason, remarks: remarks || null, reportedSaleDate } };
+  return { value: { vehicleId, customerId, reason, remarks: remarks || null, reportedSaleDate } };
 }
 
 async function audit(transaction, user, ticket, action, details = {}) {
@@ -107,7 +110,7 @@ async function createTicket(req, res, previousTicketId = null) {
   }
   const validation = validateDeactivationRequest(req.body);
   if (validation.error) return res.status(400).json({ message: validation.error });
-  const { vehicleId, reason, remarks, reportedSaleDate } = validation.value;
+  const { vehicleId, customerId, reason, remarks, reportedSaleDate } = validation.value;
   const identity = await prisma.vehicle.findFirst({
     where: { id: vehicleId, ccmId: req.user.ccmId, ...creVehicleWhere(req.user) },
     select: { vin: true, physicalVehicleId: true },
@@ -126,6 +129,7 @@ async function createTicket(req, res, previousTicketId = null) {
         include: { physicalVehicle: true, customer: true },
       });
       if (!vehicle) return { missing: true };
+      if (customerId && vehicle.customerId !== customerId) return { conflict: 'The vehicle no longer belongs to this customer. Reload the profile and try again.' };
       if (vehicle.status !== 'ACTIVE' || vehicle.physicalVehicle.deactivatedAt) return { conflict: 'Vehicle is already inactive.' };
       if (previousTicketId) {
         const previous = await transaction.vehicleDeactivationTicket.findFirst({
@@ -182,6 +186,32 @@ export function resubmitDeactivationTicket(req, res) {
   const previousTicketId = String(req.params.id || '').trim();
   if (!previousTicketId) return res.status(400).json({ message: 'A rejected ticket is required.' });
   return createTicket(req, res, previousTicketId);
+}
+
+export async function deleteDeactivationTicket(req, res) {
+  if (roleOf(req.user) !== 'CRE') {
+    return res.status(403).json({ message: 'Only the CRE who raised a ticket can delete it.' });
+  }
+  const id = String(req.params.id || '');
+  const result = await prisma.$transaction(async (transaction) => {
+    const ticket = await transaction.vehicleDeactivationTicket.findFirst({
+      where: { id, createdById: req.user.id },
+    });
+    if (!ticket) return { missing: true };
+    if (ticket.status !== 'PENDING') return { conflict: true };
+    const deleted = await transaction.vehicleDeactivationTicket.deleteMany({
+      where: { id, createdById: req.user.id, status: 'PENDING' },
+    });
+    if (deleted.count !== 1) return { conflict: true };
+    await audit(transaction, req.user, ticket, 'DEACTIVATION_DELETED', {
+      customerId: ticket.customerId, physicalVehicleId: ticket.physicalVehicleId,
+      reason: ticket.reason, previousTicketId: ticket.previousTicketId,
+    });
+    return { id };
+  });
+  if (result.missing) return res.status(404).json({ message: 'Ticket not found.' });
+  if (result.conflict) return res.status(409).json({ message: 'Only pending tickets can be deleted. Reload and retry.' });
+  return res.json(result);
 }
 
 export async function decideDeactivationTicket(req, res) {
@@ -265,12 +295,18 @@ export async function getDeactivationUnread(req, res) {
 
 export async function markDeactivationRead(req, res) {
   if (roleOf(req.user) !== 'CCM' || !req.user.ccmId) return res.status(403).json({ message: 'CCM access required.' });
+  // Keep pending tickets from being deleted before their read records are inserted.
   await prisma.$executeRaw`
+    WITH pending AS MATERIALIZED (
+      SELECT t."id", t."assignmentVersion"
+      FROM "vehicle_deactivation_tickets" t
+      JOIN "vehicles" v ON v."id" = t."vehicleId"
+      WHERE v."ccmId" = ${req.user.ccmId} AND t."status" = 'PENDING'
+      FOR KEY SHARE OF t
+    )
     INSERT INTO "deactivation_ticket_reads" ("ticketId", "ccmUserId", "ccmId", "assignmentVersion")
-    SELECT t."id", ${req.user.id}, ${req.user.ccmId}, t."assignmentVersion"
-    FROM "vehicle_deactivation_tickets" t
-    JOIN "vehicles" v ON v."id" = t."vehicleId"
-    WHERE v."ccmId" = ${req.user.ccmId} AND t."status" = 'PENDING'
+    SELECT pending."id", ${req.user.id}, ${req.user.ccmId}, pending."assignmentVersion"
+    FROM pending
     ON CONFLICT ("ticketId", "ccmUserId", "ccmId") DO UPDATE
       SET "assignmentVersion" = GREATEST("deactivation_ticket_reads"."assignmentVersion", EXCLUDED."assignmentVersion"),
           "readAt" = CASE WHEN EXCLUDED."assignmentVersion" > "deactivation_ticket_reads"."assignmentVersion"

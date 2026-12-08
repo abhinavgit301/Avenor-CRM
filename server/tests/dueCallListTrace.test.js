@@ -98,7 +98,7 @@ test('due request tracing preserves responses and excludes request data on misse
   assert.equal(logs.filter((entry) => entry.event === 'phase_end' && entry.phase === 'request').length, 2);
   assert.equal(logs.filter((entry) => entry.event === 'phase_end' && entry.phase === 'candidate_selection').length, 2);
   const counts = logs.find((entry) => entry.event === 'cohort_counts');
-  assert.deepEqual([counts.candidateVins, counts.oneYearRecords, counts.sixMonthRecords], [0, 0, 0]);
+  assert.deepEqual([counts.candidateVins, counts.oneYearRecords, counts.sixMonthRecords], [0, null, 0]);
   assert.doesNotMatch(JSON.stringify(logs), /private-user|private-team|private-search/);
   assert.equal(Object.getOwnPropertySymbols(request).length, 0);
 });

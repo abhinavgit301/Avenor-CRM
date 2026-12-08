@@ -209,6 +209,15 @@ test('candidate loading matches full-scan cohorts and preserves canonical rows a
     assert.ok(!calls[1].where.AND[1].vin.in.includes('outside'));
     assert.ok(!calls[1].where.AND[1].vin.in.includes('expired-outside'));
     assert.ok(!calls[1].where.AND[1].vin.in.includes('other-team'));
+    for (const [window, key] of [['1y', 'oneYear'], ['6m', 'sixMonth']]) {
+      calls.length = 0;
+      const selected = await loadDueCohorts(where, now, user, { window });
+      assert.deepEqual(selected[key], full[key]);
+      const candidateRanges = calls[0].where.AND[1].OR[0].vehicle.is.physicalVehicle.is.workshopVisits.some.OR;
+      assert.equal(candidateRanges.length, 1);
+      assert.deepEqual(candidateRanges[0].visitDate, dueCohortServiceDateRanges(now)[key]);
+    }
+    await assert.rejects(loadDueCohorts(where, now, user, { window: 'invalid' }), /window must be/);
   } finally {
     prisma.masterCallList.findMany = originalMaster;
     prisma.user.findMany = originalUser;

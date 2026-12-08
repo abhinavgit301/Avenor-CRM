@@ -68,7 +68,7 @@ import { authMiddleware, requireRole } from '../middleware/authMiddleware.js';
 import { listAuditLogs } from '../controllers/auditLogController.js';
 import { createCustomerNavigation, invalidateCustomerNavigation, navigateCustomer } from '../controllers/customerNavigationController.js';
 import {
-  createDeactivationTicket, decideDeactivationTicket, getDeactivationTicket, getDeactivationUnread,
+  createDeactivationTicket, decideDeactivationTicket, deleteDeactivationTicket, getDeactivationTicket, getDeactivationUnread,
   listDeactivationTickets, markDeactivationRead, resubmitDeactivationTicket,
 } from '../controllers/deactivationController.js';
 
@@ -137,6 +137,7 @@ router.post('/deactivation-tickets/read', authMiddleware, requireRole('CCM'), ma
 router.get('/deactivation-tickets', authMiddleware, requireRole('CRE', 'CCM', 'GM'), listDeactivationTickets);
 router.get('/deactivation-tickets/:id', authMiddleware, requireRole('CRE', 'CCM', 'GM'), getDeactivationTicket);
 router.post('/deactivation-tickets', authMiddleware, requireRole('CRE'), createDeactivationTicket);
+router.delete('/deactivation-tickets/:id', authMiddleware, requireRole('CRE'), deleteDeactivationTicket);
 router.post('/deactivation-tickets/:id/resubmit', authMiddleware, requireRole('CRE'), resubmitDeactivationTicket);
 router.post('/deactivation-tickets/:id/decision', authMiddleware, requireRole('CCM'), decideDeactivationTicket);
 router.get('/free-service', authMiddleware, requireRole('CRE', 'CCM'), getFreeServiceList);

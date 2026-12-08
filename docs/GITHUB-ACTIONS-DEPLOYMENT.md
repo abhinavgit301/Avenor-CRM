@@ -34,6 +34,8 @@ The old `/opt/lakshmi-hyundai/releases/current` link, if present, is legacy stat
 
 An already active and healthy commit is a no-op: it does not reinstall dependencies or switch links.
 
+The `20261208000000_deactivation_scrapped_reason` migration adds the `CAR_SCRAPPED` ticket reason. It is not yet included in the release migration allowlists, so packaging a release containing it is blocked until the migration is reviewed and explicitly included under the existing approval process. Before approval, rehearse it against a representative restored database and assess the actual rollback release: older application versions may not recognize the new reason, and rolling back application code does not remove enum values or existing tickets. Do not remove or rewrite ticket data to facilitate rollback.
+
 ## GitHub configuration
 
 Configure these repository variables:
@@ -60,6 +62,8 @@ Do not configure `DATABASE_URL`, backend `.env`, JWT keys, or database passwords
 Customer navigation has two independent gates: the repository variable above controls the client build, while the API also requires `CUSTOMER_NAVIGATION_ENABLED=true` in the protected runtime `shared/backend.env`. Configure the server gate separately through the authorized backend-configuration process; do not put it in GitHub or have the release workflow modify the protected environment file. Setting only one gate does not enable navigation end to end.
 
 For latency diagnosis, optional backend setting `CUSTOMER_NAVIGATION_TIMING_LOG=true` logs navigation phase durations without customer IDs or filter values. Creation reports the list type, role, active filter names, list snapshot, customer preflight, sequence insertion, and list-specific sub-phases under one request ID. Master SQL selection and identity loading, due candidate selection and record loading, service record and milestone loading, and follow-up loading can be compared separately. Validate/next/previous report their total navigation phase. Use the authorized backend-configuration process for runtime changes.
+
+For the 1-year and 6-month list pages, `DUE_CALL_LIST_TIMING_LOG=true` separately logs candidate selection, record loading, cohort classification, and page appointment loading. The unrequested cohort count is `null`, not a count of the entire other list. The setting is diagnostic only and does not enable the optimization.
 
 ## VPS prerequisites (manual; not performed here)
 
@@ -224,7 +228,7 @@ The `20261207010000_already_serviced_outcome` migration adds `ALREADY_SERVICED` 
 
 For regular service, this outcome uses the existing vehicle/cohort status fields even when `SERVICE_CONTACT_STATUS_ENABLED` is off; other outcomes retain their existing flag-dependent behavior. Free Service records it as an answered milestone call, without completing the workshop milestone. A later regular cohort or Free Service milestone follows the existing eligibility rules.
 
-From a customer profile, Already Serviced records a regular-service call for the selected vehicle, not a Free Service milestone call. Use the Free Service list to record the outcome against a specific milestone.
+Calls made from a customer profile remain regular-service calls. When the selected vehicle has one visible, pending Free Service milestone, the call also updates that milestone's call status. The latest answered outcome shows Appointment, Follow-up, Contacted (Already Serviced), or Called; no response and wrong number do not change that status. The appointment label reflects the recorded call outcome, not confirmation of a booking: an appointment request can fail after the call is saved, and cancellation does not change call history. Without a selected vehicle or an eligible milestone, no Free Service status changes. If multiple milestones are eligible, use the Free Service list to select the correct one. Follow-ups and appointments retain their regular-service behavior. Earlier profile calls cannot be reliably identified if their origin was not recorded.
 
 After saving this outcome, the originating list uses a fresh read rather than the process-local cache. Other clients on other application processes can still see cached results until their cache expires or is invalidated.
 

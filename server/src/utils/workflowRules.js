@@ -87,7 +87,9 @@ export function validateCallLogPayload(payload = {}) {
       milestoneId: callSource === 'FREE_SERVICE' ? milestoneId : null,
       notes: notes || null,
       followUpAt,
-      ...(outcome === 'ALREADY_SERVICED' ? { callOrigin, originRecordId, expectedCohortKey } : {}),
+      ...(outcome === 'ALREADY_SERVICED'
+        ? { callOrigin, originRecordId, expectedCohortKey }
+        : callOrigin === 'PROFILE' && callSource === 'SERVICE' ? { callOrigin } : {}),
     },
   };
 }

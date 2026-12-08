@@ -29,6 +29,7 @@ export default function CustomerProfilePage(props) {
     const profileName = customerProfile.name || customerProfile.fullName || customerProfile.customerName || 'Customer';
     const profileMobile = customerProfile.mobile || customerProfile.mobileNumber || '';
     const vehicles = customerProfile.vehicles || [];
+    const activeVehicles = vehicles.filter((vehicle) => vehicle.status === 'ACTIVE');
     const profileCalls = callLogs.filter((call) => call.customer?.id === customerProfile.id || call.customerId === customerProfile.id);
     const serviceVisits = sortRepairOrderVisits(customerProfile.visits || customerProfile.workshopVisits || []);
     const customerImportedDetails = getLatestImportedDetails(serviceVisits);
@@ -97,6 +98,12 @@ export default function CustomerProfilePage(props) {
                       { callOrigin: 'PROFILE' },
                     )}
                   ><PhoneCall size={16} aria-hidden="true" />Call customer</button>
+                  <DeactivationRequestButton
+                    key={customerProfile.customerId}
+                    vehicleId={customerProfileVehicleId}
+                    customer={{ id: customerProfile.customerId, name: profileName, mobile: profileMobile }}
+                    vehicles={activeVehicles}
+                  />
                   <button
                     type="button"
                     className="outline-btn customer-profile-edit-btn"
@@ -210,9 +217,6 @@ export default function CustomerProfilePage(props) {
                   <dl className="customer-profile-vehicle-details">
                     {allVehicleFields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value == null || value === '' ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd></div>)}
                   </dl>
-                  {currentRole === 'CRE' && vehicle.status === 'ACTIVE' && (
-                    <DeactivationRequestButton vehicleId={vehicle.id} vehicleLabel={vehicle.registrationNumber || vehicle.vin} />
-                  )}
                   {allocations.length > 0 && (
                     <div className="customer-profile-allocation-list">
                       <h5>Assignments</h5>

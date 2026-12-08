@@ -300,7 +300,7 @@ test('Free Service call status requires an answered attempt for that milestone',
   assert.equal(byMilestone.get(3).lastCall.outcome, 'ALREADY_SERVICED');
   assert.ok(milestones.every((milestone) => milestone.status === 'pending'));
   assert.ok(calls.callLog[0].where.milestoneId.in.includes('milestone-1'));
-  assert.equal(calls.callLog[0].where.callSource, 'FREE_SERVICE');
+  assert.deepEqual(calls.callLog[0].where.callSource, { in: ['FREE_SERVICE', 'SERVICE'] });
   callLogs.push({ milestoneId: 'milestone-1', outcome: 'ALREADY_SERVICED', createdAt: new Date('2026-12-03T10:00:00Z') });
   const refreshed = mockResponse();
   await getFreeServiceList({
@@ -314,4 +314,22 @@ test('Free Service call status requires an answered attempt for that milestone',
     query: {},
   }, normal);
   assert.equal(normal.body.records.find((record) => record.milestone === 1).callStatus, 'Contacted');
+  callLogs.push(
+    { milestoneId: 'milestone-1', outcome: 'APPOINTMENT_SET', createdAt: new Date('2026-12-04T10:00:00Z') },
+    { milestoneId: 'milestone-1', outcome: 'NO_RESPONSE', createdAt: new Date('2026-12-05T10:00:00Z') },
+    { milestoneId: 'milestone-2', outcome: 'FOLLOW_UP_LATER', createdAt: new Date('2026-12-04T10:00:00Z') },
+  );
+  const arranged = mockResponse();
+  await getFreeServiceList({ user: { id: 'free-call-status-test', role: 'CCM', ccmId: 'ccm-test' }, query: {} }, arranged);
+  assert.equal(arranged.body.records.find((record) => record.milestone === 1).callStatus, 'Appointment');
+  assert.equal(arranged.body.records.find((record) => record.milestone === 1).lastCall.outcome, 'NO_RESPONSE');
+  assert.equal(arranged.body.records.find((record) => record.milestone === 2).callStatus, 'Follow-up');
+  callLogs.push(
+    { milestoneId: 'milestone-1', outcome: 'CONTACTED', createdAt: new Date('2026-12-06T10:00:00Z') },
+    { milestoneId: 'milestone-2', outcome: 'CALLBACK', createdAt: new Date('2026-12-06T10:00:00Z') },
+  );
+  const later = mockResponse();
+  await getFreeServiceList({ user: { id: 'free-call-status-test', role: 'CCM', ccmId: 'ccm-test' }, query: {} }, later);
+  assert.equal(later.body.records.find((record) => record.milestone === 1).callStatus, 'Called');
+  assert.equal(later.body.records.find((record) => record.milestone === 2).callStatus, 'Follow-up');
 });

@@ -1,0 +1,1 @@
+ALTER TYPE "DeactivationReason" ADD VALUE 'CAR_SCRAPPED';

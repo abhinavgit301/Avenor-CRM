@@ -28,6 +28,7 @@ enum DeactivationTicketStatus {
 
 enum DeactivationReason {
   CAR_SOLD
+  CAR_SCRAPPED
   OTHER
 }
 

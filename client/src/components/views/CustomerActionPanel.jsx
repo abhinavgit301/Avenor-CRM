@@ -70,7 +70,7 @@ export default function CustomerActionPanel(props) {
               <p className="performance-note call-modal-context">{callForm.callSource === 'WARRANTY' ? 'Warranty call: it is tracked separately and does not count toward your daily call targets.' : 'Free-service call: the follow-up you arrange will appear under Follow-ups · Free Service.'}</p>
             )}
             {callForm.callOrigin === 'PROFILE' && callForm.outcome === 'ALREADY_SERVICED' && (
-              <p className="performance-note call-modal-context">This records a regular service call for the selected vehicle. To record a call against a Free Service milestone, use the Free Service list.</p>
+              <p className="performance-note call-modal-context">This records a regular service call for the selected vehicle and updates its current Free Service call status when applicable.</p>
             )}
             <div className="form-grid">
               <label><span>Vehicle <span className="call-modal-optional">({callForm.outcome === 'ALREADY_SERVICED' ? 'Required' : 'Optional'})</span></span>

@@ -11,9 +11,10 @@ import {
   getServiceLifecycle,
   isAnsweredOutcome,
   isFreeServiceListVisible,
+  resolveSaleDate,
   warrantyExpiryDate,
 } from '../utils/serviceCalendar.js';
-import { excludeIneligibleFreeServiceFollowUps, findMissedWarrantyCases } from '../utils/serviceLists.js';
+import { excludeIneligibleFreeServiceFollowUps, filterMilestoneCompletionByVisits, findMissedWarrantyCases, readFreeServiceMilestones } from '../utils/serviceLists.js';
 import { getWorkshopTimezone, parseDateKey, workshopDayRange, workshopMonthOf, workshopMonthRange, workshopToday, zonedDateKey } from '../utils/workshopTime.js';
 import { allowedServiceSources, canAccessServiceSource } from '../utils/creServicePermissions.js';
 import { appointmentVisibilityWhere } from '../utils/appointmentAccess.js';
@@ -191,6 +192,40 @@ async function isFreeServiceVehicleEligible(vehicle, user, milestone = null) {
     return false;
   }
   return true;
+}
+
+async function profileFreeServiceMilestone(transaction, vehicle, user, now) {
+  const currentVehicle = await transaction.vehicle.findUnique({
+    where: { id: vehicle.id },
+    select: { id: true, physicalVehicleId: true, saleDate: true },
+  });
+  if (!currentVehicle?.physicalVehicleId) return null;
+  const visits = await loadVisibleVehicleHistory(currentVehicle, user, transaction);
+  const record = { vehicleId: currentVehicle.id, saleDate: currentVehicle.saleDate, workshopVisits: visits };
+  const saleDate = resolveSaleDate(record, now);
+  if (!saleDate || getServiceLifecycle(record, now).phase !== 'free') return null;
+  const milestones = await readFreeServiceMilestones([{
+    id: currentVehicle.id, physicalVehicleId: currentVehicle.physicalVehicleId, saleDate, workshopVisits: visits,
+  }], transaction, now);
+  const visible = filterMilestoneCompletionByVisits(milestones, [{ ...record, saleDate }])
+    .filter((milestone) => milestone.status === 'pending'
+      && isFreeServiceListVisible(milestone.dueDate, workshopToday(now)));
+  if (visible.length > 1) return { error: 'Multiple Free Service milestones are active for this vehicle. Use the Free Service list to select the correct milestone.' };
+  if (!visible.length) return null;
+  const milestone = visible[0];
+  if (milestone.id !== `navigation:${currentVehicle.id}:${milestone.milestone}`) return milestone.id;
+  const created = await transaction.freeServiceMilestone.upsert({
+    where: { vehicleId_milestone: { vehicleId: currentVehicle.id, milestone: milestone.milestone } },
+    create: {
+      vehicleId: currentVehicle.id,
+      physicalVehicleId: currentVehicle.physicalVehicleId,
+      milestone: milestone.milestone,
+      dueDate: milestone.dueDate,
+    },
+    update: {},
+    select: { id: true },
+  });
+  return created.id;
 }
 
 async function validateAlreadyServicedContext(transaction, { customerId, vehicle, ccmId, user, callOrigin, originRecordId, milestoneId, expectedCohortKey }) {
@@ -935,6 +970,10 @@ export async function createCallLog(req, res) {
       ? await validateAlreadyServicedContext(transaction, { customerId, vehicle, ccmId, user: req.user, callOrigin, originRecordId, milestoneId, expectedCohortKey })
       : null;
     if (context?.error) return context;
+    const profileMilestone = callOrigin === 'PROFILE' && callSource === 'SERVICE' && vehicle
+      ? await profileFreeServiceMilestone(transaction, vehicle, req.user, context?.now || new Date())
+      : null;
+    if (profileMilestone?.error) return profileMilestone;
     const callLog = await transaction.callLog.create({
       data: {
         customerId,
@@ -942,7 +981,7 @@ export async function createCallLog(req, res) {
         ccmId,
         outcome,
         callSource,
-        milestoneId,
+        milestoneId: profileMilestone || milestoneId,
         notes,
         followUpAt,
         createdById: req.user.id,

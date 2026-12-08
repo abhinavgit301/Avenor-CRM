@@ -1859,6 +1859,20 @@ tbody tr:hover td { background: #fafbfb; }
   line-height: 1.5;
 }
 
+.deactivation-request-modal {
+  max-width: calc(var(--crm-density-scale, 1) * 620px);
+  max-height: 90vh;
+  overflow-y: auto;
+}
+.deactivation-request-modal .customer-form { display: grid; gap: calc(var(--crm-density-scale, 1) * 12px); }
+.deactivation-request-modal .customer-form > label { display: grid; gap: calc(var(--crm-density-scale, 1) * 6px); color: var(--slate-600); font-size: calc(var(--crm-density-scale, 1) * 0.82rem); font-weight: 600; }
+.deactivation-request-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: calc(var(--crm-density-scale, 1) * 10px); }
+.deactivation-request-summary section { min-width: 0; border: 1px solid var(--slate-200); border-radius: calc(var(--crm-density-scale, 1) * 8px); padding: calc(var(--crm-density-scale, 1) * 12px); background: #fbfcfc; }
+.deactivation-request-summary h3 { margin: 0 0 calc(var(--crm-density-scale, 1) * 8px); font-size: calc(var(--crm-density-scale, 1) * 0.88rem); }
+.deactivation-request-summary dl { display: grid; gap: calc(var(--crm-density-scale, 1) * 7px); margin: 0; }
+.deactivation-request-summary dt { color: var(--text-muted); font-size: calc(var(--crm-density-scale, 1) * 0.72rem); }
+.deactivation-request-summary dd { margin: 0; color: var(--navy-900); font-size: calc(var(--crm-density-scale, 1) * 0.82rem); font-weight: 600; overflow-wrap: anywhere; }
+
 .master-call-modal-card {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);

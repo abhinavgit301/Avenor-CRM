@@ -1644,10 +1644,13 @@ function App() {
           callOrigin: callForm.callOrigin,
           ...(callForm.callOrigin !== 'PROFILE' ? { originRecordId: callForm.originRecordId } : {}),
           ...(['SIX_MONTH', 'ONE_YEAR'].includes(callForm.callOrigin) ? { expectedCohortKey: callForm.expectedCohortKey } : {}),
-        } : {}),
+        } : callForm.callOrigin === 'PROFILE' ? { callOrigin: 'PROFILE' } : {}),
       });
       callSaved = true;
       setCallLogs((current) => [response.data.callLog, ...current]);
+      if (callForm.callOrigin === 'PROFILE' && callForm.vehicleId) {
+        setDueAppliedFilters((current) => ({ ...current, 'Free Service': '' }));
+      }
       if (callForm.nextAction === 'appointment') {
         const appointmentPayload = {
           customerId: callForm.customerId,

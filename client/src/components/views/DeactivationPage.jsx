@@ -17,6 +17,7 @@ export default function DeactivationPage({ role, onChanged }) {
   const [detailError, setDetailError] = useState('');
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [version, setVersion] = useState(0);
   const { search, page } = filters[tab];
 
@@ -68,6 +69,22 @@ export default function DeactivationPage({ role, onChanged }) {
       onChanged?.();
     } catch (requestError) {
       setDetailError(requestError.response?.data?.message || 'Could not update the ticket.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function deleteTicket() {
+    setSaving(true);
+    setDetailError('');
+    try {
+      await api.delete(`/deactivation-tickets/${encodeURIComponent(selected.id)}`);
+      setConfirmDelete(false);
+      setSelected(null);
+      setVersion((value) => value + 1);
+      onChanged?.();
+    } catch (requestError) {
+      setDetailError(requestError.response?.data?.message || 'Could not delete the ticket.');
     } finally {
       setSaving(false);
     }
@@ -146,13 +163,13 @@ export default function DeactivationPage({ role, onChanged }) {
       </div>
       {selected && <section className="panel deactivation-details" aria-label="Ticket details">
         <div className="panel-header"><h3>{selected.ticketCode}</h3><button type="button" className="outline-btn" onClick={() => setSelected(null)}>Close</button></div>
-        {detailError && <p className="form-alert error" role="alert">{detailError}</p>}
+        {detailError && !confirmDelete && <p className="form-alert error" role="alert">{detailError}</p>}
         <dl className="master-detail-grid">
           {[
             ['Customer', selected.customerNameSnapshot], ['Mobile', selected.customerMobileSnapshot],
             ['Registration', selected.registrationSnapshot], ['VIN', selected.vinSnapshot],
             ['Raised by', selected.createdByNameSnapshot], ['Submitted CCM', selected.submittedCcmId],
-            ['Reason', selected.reason === 'CAR_SOLD' ? 'Car Sold' : 'Other'],
+            ['Reason', { CAR_SOLD: 'Car Sold', CAR_SCRAPPED: 'Car Scrapped', OTHER: 'Other' }[selected.reason] || selected.reason],
             ['Reported sale date', selected.reportedSaleDate?.slice(0, 10)], ['CRE remarks', selected.remarks],
             ['Submitted', dateText(selected.createdAt)], ['Status', selected.status],
             ['Decision by', selected.decisionByNameSnapshot], ['Decision time', selected.decisionAt ? dateText(selected.decisionAt) : null],
@@ -171,6 +188,19 @@ export default function DeactivationPage({ role, onChanged }) {
         {role === 'CRE' && selected.status === 'REJECTED' && <DeactivationRequestButton
           vehicleId={selected.vehicleId} vehicleLabel={selected.registrationSnapshot || selected.vinSnapshot}
           previousTicketId={selected.id} onSubmitted={() => { setSelected(null); setVersion((value) => value + 1); }} />}
+        {role === 'CRE' && selected.status === 'PENDING' && <button type="button" className="danger-btn"
+          onClick={() => { setDetailError(''); setConfirmDelete(true); }}>Delete request</button>}
+        {confirmDelete && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="delete-deactivation-title">
+          <div className="modal-card">
+            <h3 id="delete-deactivation-title">Delete deactivation request?</h3>
+            <p>Delete {selected.ticketCode}? Deleting the request does not deactivate the vehicle. This cannot be undone.</p>
+            {detailError && <p className="form-alert error" role="alert">{detailError}</p>}
+            <div className="form-actions">
+              <button type="button" className="outline-btn" disabled={saving} onClick={() => setConfirmDelete(false)}>Cancel</button>
+              <button type="button" className="danger-btn" disabled={saving} onClick={deleteTicket}>{saving ? 'Deleting…' : 'Delete'}</button>
+            </div>
+          </div>
+        </div>}
       </section>}
     </section>
   );

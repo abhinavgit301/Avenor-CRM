@@ -141,6 +141,110 @@ test('deactivation APIs preserve state under PostgreSQL concurrency', { skip: !e
       assert.equal((await prisma.vehicleDeactivationTicket.findUnique({ where: { id: ticket.id } })).rejectionRemarks, 'Incorrect sale');
     });
 
+    await t.test('scrapped requests persist details and reject stale customer identity', async () => {
+      const { item, customer } = await vehicle();
+      const body = { vehicleId: item.id, customerId: customer.id, reason: 'CAR_SCRAPPED', remarks: '  Dismantled  ' };
+      assert.equal((await request('cre-other', 'POST', '/deactivation-tickets', body)).status, 404);
+      assert.equal((await request('cre-a', 'POST', '/deactivation-tickets', { ...body, customerId: 'wrong-customer' })).status, 409);
+      assert.equal(await prisma.vehicleDeactivationTicket.count({ where: { vehicleId: item.id } }), 0);
+      const result = await request('cre-a', 'POST', '/deactivation-tickets', body);
+      assert.equal(result.status, 201, JSON.stringify(result.body));
+      const ticket = await prisma.vehicleDeactivationTicket.findUniqueOrThrow({ where: { id: result.body.ticket.id } });
+      assert.equal(ticket.reason, 'CAR_SCRAPPED');
+      assert.equal(ticket.remarks, 'Dismantled');
+      assert.equal(ticket.customerId, customer.id);
+      assert.equal(ticket.vehicleId, item.id);
+      assert.equal(ticket.createdById, 'cre-a');
+      assert.equal(ticket.submittedCcmId, 'team-a');
+      assert.equal(ticket.status, 'PENDING');
+      assert.equal((await prisma.vehicle.findUniqueOrThrow({ where: { id: item.id } })).status, 'ACTIVE');
+    });
+
+    await t.test('only the creator can delete a pending request, with audit and retained vehicle', async () => {
+      const { item, physical } = await vehicle();
+      const ticket = await submit(item);
+      assert.equal((await request('cre-other', 'DELETE', `/deactivation-tickets/${ticket.id}`)).status, 404);
+      assert.equal((await request('ccm-a', 'DELETE', `/deactivation-tickets/${ticket.id}`)).status, 403);
+      assert.equal((await request('ccm-a', 'POST', '/deactivation-tickets/read')).status, 200);
+      assert.ok(await prisma.deactivationTicketRead.count({ where: { ticketId: ticket.id } }));
+      assert.equal((await request('cre-a', 'DELETE', `/deactivation-tickets/${ticket.id}`)).status, 200);
+      assert.equal(await prisma.vehicleDeactivationTicket.findUnique({ where: { id: ticket.id } }), null);
+      assert.equal(await prisma.deactivationTicketRead.count({ where: { ticketId: ticket.id } }), 0);
+      const audit = await prisma.auditLog.findFirstOrThrow({ where: { entityId: ticket.id, action: 'DEACTIVATION_DELETED' } });
+      assert.equal(audit.userId, 'cre-a');
+      assert.equal(JSON.parse(audit.details).ticketCode, ticket.ticketCode);
+      assert.equal((await prisma.vehicle.findUniqueOrThrow({ where: { id: item.id } })).status, 'ACTIVE');
+      assert.equal((await prisma.physicalVehicle.findUniqueOrThrow({ where: { id: physical.id } })).deactivatedAt, null);
+      const newTicket = await submit(item);
+      assert.equal((await decide('ccm-a', newTicket.id, 'REJECTED')).status, 200);
+      assert.equal((await request('cre-a', 'DELETE', `/deactivation-tickets/${newTicket.id}`)).status, 409);
+      const resubmitted = await request('cre-a', 'POST', `/deactivation-tickets/${newTicket.id}/resubmit`, { vehicleId: item.id, reason: 'CAR_SOLD' });
+      assert.equal(resubmitted.status, 201);
+      assert.equal((await request('cre-a', 'DELETE', `/deactivation-tickets/${resubmitted.body.ticket.id}`)).status, 200);
+      assert.equal((await prisma.vehicleDeactivationTicket.findUniqueOrThrow({ where: { id: newTicket.id } })).status, 'REJECTED');
+      const accepted = await submit(item);
+      assert.equal((await decide('ccm-a', accepted.id, 'ACCEPTED')).status, 200);
+      assert.equal((await request('cre-a', 'DELETE', `/deactivation-tickets/${accepted.id}`)).status, 409);
+    });
+
+    await t.test('deletion races safely with decisions and mark-read requests', async () => {
+      for (let iteration = 0; iteration < 8; iteration++) {
+        const { item, physical } = await vehicle();
+        const ticket = await submit(item);
+        const [deleted, decision, read] = await Promise.all([
+          request('cre-a', 'DELETE', `/deactivation-tickets/${ticket.id}`),
+          decide('ccm-a', ticket.id, 'ACCEPTED'),
+          request('ccm-a', 'POST', '/deactivation-tickets/read'),
+        ]);
+        assert.equal(read.status, 200, JSON.stringify(read.body));
+        const stored = await prisma.vehicleDeactivationTicket.findUnique({ where: { id: ticket.id } });
+        const vehicleAfter = await prisma.vehicle.findUniqueOrThrow({ where: { id: item.id } });
+        const physicalAfter = await prisma.physicalVehicle.findUniqueOrThrow({ where: { id: physical.id } });
+        if (deleted.status === 200) {
+          assert.ok([404, 409].includes(decision.status), JSON.stringify(decision));
+          assert.equal(stored, null);
+          assert.equal(vehicleAfter.status, 'ACTIVE');
+          assert.equal(physicalAfter.deactivatedAt, null);
+          assert.equal(await prisma.auditLog.count({ where: { entityId: ticket.id, action: 'DEACTIVATION_DELETED' } }), 1);
+        } else {
+          assert.equal(deleted.status, 409, JSON.stringify(deleted.body));
+          assert.equal(decision.status, 200, JSON.stringify(decision.body));
+          assert.equal(stored.status, 'ACCEPTED');
+          assert.equal(vehicleAfter.status, 'INACTIVE');
+          assert.ok(physicalAfter.deactivatedAt);
+          assert.equal(await prisma.auditLog.count({ where: { entityId: ticket.id, action: 'DEACTIVATION_DELETED' } }), 0);
+        }
+      }
+    });
+
+    await t.test('mark-read waits safely for an uncommitted ticket deletion', async () => {
+      const { item } = await vehicle();
+      const ticket = await submit(item);
+      let committed = false;
+      await admin.query('BEGIN');
+      try {
+        await admin.query('DELETE FROM vehicle_deactivation_tickets WHERE id = $1', [ticket.id]);
+        const read = request('ccm-a', 'POST', '/deactivation-tickets/read');
+        let waiting = false;
+        for (let attempt = 0; attempt < 100 && !waiting; attempt++) {
+          await admin.query('SELECT pg_stat_clear_snapshot()');
+          const result = await admin.query(`SELECT EXISTS (
+            SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+              AND wait_event_type = 'Lock' AND query LIKE '%WITH pending AS MATERIALIZED%'
+          ) AS waiting`);
+          waiting = result.rows[0].waiting;
+          if (!waiting) await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        assert.ok(waiting, 'mark-read did not reach the locked ticket');
+        await admin.query('COMMIT');
+        committed = true;
+        assert.equal((await read).status, 200);
+        assert.equal(await prisma.deactivationTicketRead.count({ where: { ticketId: ticket.id } }), 0);
+      } finally {
+        if (!committed) await admin.query('ROLLBACK');
+      }
+    });
+
     await t.test('concurrent CRE requests create only one pending ticket', async () => {
       const { item, physical } = await vehicle();
       await prisma.allocation.create({ data: {
@@ -195,7 +299,7 @@ test('deactivation APIs preserve state under PostgreSQL concurrency', { skip: !e
       const { item, physical } = await vehicle();
       const ticket = await submit(item);
       await admin.query(`CREATE FUNCTION deactivation_test_fail_audit() RETURNS trigger LANGUAGE plpgsql AS $$
-        BEGIN IF NEW.action IN ('DEACTIVATION_ACCEPTED', 'DEACTIVATION_REJECTED') THEN RAISE EXCEPTION 'synthetic audit failure'; END IF; RETURN NEW; END $$`);
+        BEGIN IF NEW.action IN ('DEACTIVATION_ACCEPTED', 'DEACTIVATION_REJECTED', 'DEACTIVATION_DELETED') THEN RAISE EXCEPTION 'synthetic audit failure'; END IF; RETURN NEW; END $$`);
       await admin.query('CREATE TRIGGER deactivation_test_fail_audit BEFORE INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION deactivation_test_fail_audit()');
       try {
         for (const decision of ['ACCEPTED', 'REJECTED']) {
@@ -204,6 +308,8 @@ test('deactivation APIs preserve state under PostgreSQL concurrency', { skip: !e
           assert.equal((await prisma.vehicle.findUnique({ where: { id: item.id } })).status, 'ACTIVE');
           assert.equal((await prisma.physicalVehicle.findUnique({ where: { id: physical.id } })).deactivatedAt, null);
         }
+        assert.equal((await request('cre-a', 'DELETE', `/deactivation-tickets/${ticket.id}`)).status, 500);
+        assert.equal((await prisma.vehicleDeactivationTicket.findUniqueOrThrow({ where: { id: ticket.id } })).status, 'PENDING');
       } finally {
         await admin.query('DROP TRIGGER deactivation_test_fail_audit ON audit_logs');
         await admin.query('DROP FUNCTION deactivation_test_fail_audit()');
@@ -373,6 +479,88 @@ test('deactivation APIs preserve state under PostgreSQL concurrency', { skip: !e
       }
     });
 
+    await t.test('profile request selects the correct vehicle and preserves failed form input', { skip: !process.env.DATE_FILTER_BROWSER_EXECUTABLE }, async () => {
+      const first = await vehicle();
+      const second = await vehicle();
+      const single = await vehicle();
+      await prisma.customer.update({ where: { id: first.customer.id }, data: { mobileNumber: '9876543210' } });
+      await prisma.vehicle.update({ where: { id: first.item.id }, data: { model: 'First model' } });
+      await prisma.vehicle.update({ where: { id: second.item.id }, data: { customerId: first.customer.id, model: 'Second model' } });
+      await submit(first.item);
+      const { chromium } = createRequire(import.meta.url)('playwright-core');
+      const browser = await chromium.launch({ executablePath: process.env.DATE_FILTER_BROWSER_EXECUTABLE, headless: true });
+      try {
+        const page = await browser.newPage();
+        page.setDefaultTimeout(10000);
+        await page.context().addCookies([{ name: 'token', value: tokens['cre-a'], url: frontend }]);
+        await page.goto(`${frontend}/customers/${first.customer.id}`);
+        const actions = page.locator('.customer-profile-actions');
+        await actions.getByRole('button', { name: 'Deactivation', exact: true }).waitFor();
+        assert.deepEqual(await actions.locator('button').allTextContents(), ['Call customer', 'Deactivation', 'Edit']);
+        assert.equal(await actions.getByRole('button', { name: 'Deactivation' }).evaluate((button) => getComputedStyle(button).backgroundColor), 'rgb(220, 92, 67)');
+        const open = () => actions.getByRole('button', { name: 'Deactivation' }).click();
+        await open();
+        const dialog = page.getByRole('dialog', { name: 'Request vehicle deactivation' });
+        await dialog.getByText(first.customer.fullName).waitFor();
+        await dialog.getByText('9876543210').waitFor();
+        assert.equal(await dialog.locator('select').first().inputValue(), '');
+        assert.equal(await dialog.getByLabel('Reason for Deactivation').inputValue(), '');
+        assert.equal(await dialog.getByLabel('Reason for Deactivation').evaluate((select) => select.validity.valueMissing), true);
+        await dialog.locator('select').first().selectOption(first.item.id);
+        await dialog.getByText(first.item.registrationNumber, { exact: true }).waitFor();
+        await dialog.getByText('First model', { exact: true }).waitFor();
+        await dialog.getByText(first.item.vin, { exact: true }).waitFor();
+        await dialog.getByRole('button', { name: 'Cancel' }).click();
+        assert.equal(await prisma.vehicleDeactivationTicket.count({ where: { customerId: first.customer.id } }), 1);
+        await open();
+        await dialog.locator('select').first().selectOption(first.item.id);
+        await dialog.getByLabel('Reason for Deactivation').selectOption('OTHER');
+        await dialog.getByLabel('Reason / Additional Details (required)').fill('   ');
+        await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+        await dialog.getByRole('alert').getByText(/required for Other/).waitFor();
+        await dialog.getByLabel('Reason / Additional Details (required)').fill('Keep these details');
+        const [failed] = await Promise.all([
+          page.waitForResponse((response) => response.url().endsWith('/deactivation-tickets') && response.request().method() === 'POST'),
+          dialog.getByRole('button', { name: 'Save', exact: true }).click(),
+        ]);
+        assert.equal(failed.status(), 409);
+        assert.equal(await dialog.getByLabel('Reason / Additional Details (required)').inputValue(), 'Keep these details');
+        await page.setViewportSize({ width: 390, height: 844 });
+        const bounds = await dialog.boundingBox();
+        assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 390 && bounds.height <= 844);
+        await dialog.locator('select').first().selectOption(second.item.id);
+        await dialog.getByText(second.item.registrationNumber, { exact: true }).waitFor();
+        await dialog.getByText('Second model', { exact: true }).waitFor();
+        await dialog.getByText(second.item.vin, { exact: true }).waitFor();
+        await dialog.getByLabel('Reason for Deactivation').selectOption('CAR_SCRAPPED');
+        const [saved] = await Promise.all([
+          page.waitForResponse((response) => response.url().endsWith('/deactivation-tickets') && response.request().method() === 'POST'),
+          dialog.getByRole('button', { name: 'Save', exact: true }).click(),
+        ]);
+        assert.equal(saved.status(), 201, await saved.text());
+        const ticket = await prisma.vehicleDeactivationTicket.findUniqueOrThrow({ where: { id: (await saved.json()).ticket.id } });
+        assert.equal(ticket.customerId, first.customer.id);
+        assert.equal(ticket.vehicleId, second.item.id);
+        assert.equal(ticket.vinSnapshot, second.item.vin);
+        assert.equal(ticket.reason, 'CAR_SCRAPPED');
+        assert.equal(ticket.remarks, 'Keep these details');
+        assert.equal(ticket.status, 'PENDING');
+        await actions.getByRole('button', { name: 'Edit customer profile' }).click();
+        await page.getByRole('dialog', { name: /Edit customer/i }).waitFor();
+        await page.goto(`${frontend}/customers/${single.customer.id}`);
+        await page.locator('.customer-profile-actions').getByRole('button', { name: 'Deactivation' }).click();
+        await dialog.getByText(single.item.registrationNumber, { exact: true }).waitFor();
+        await dialog.getByText(single.item.vin, { exact: true }).waitFor();
+        assert.equal(await dialog.locator('select').count(), 1);
+        assert.equal(await dialog.getByRole('region', { name: 'Customer Details' }).getByText('—').count(), 1);
+        assert.equal(await dialog.getByRole('region', { name: 'Vehicle Details' }).getByText('—').count(), 1);
+        await dialog.getByRole('button', { name: 'Cancel' }).click();
+        assert.equal(await prisma.vehicleDeactivationTicket.count({ where: { vehicleId: single.item.id } }), 0);
+      } finally {
+        await browser.close();
+      }
+    });
+
     await t.test('browser decisions and resubmission update persisted tickets and tabs', { skip: !process.env.DATE_FILTER_BROWSER_EXECUTABLE }, async () => {
       const { item } = await vehicle();
       const ticket = await submit(item);
@@ -421,10 +609,12 @@ test('deactivation APIs preserve state under PostgreSQL concurrency', { skip: !e
         await page.getByLabel('Search ticket ID, registration or customer').fill(rejectedTicket.ticketCode);
         await page.getByRole('row').filter({ hasText: rejectedTicket.ticketCode }).getByRole('button', { name: 'View' }).click();
         await page.getByText('Please correct the sale details').waitFor();
+        assert.equal(await page.getByRole('button', { name: 'Delete request' }).count(), 0);
         await page.getByRole('button', { name: 'Resubmit request' }).click();
+        await page.getByLabel('Reason for Deactivation').selectOption('CAR_SOLD');
         const [resubmitResponse] = await Promise.all([
           page.waitForResponse((response) => response.url().endsWith(`/deactivation-tickets/${rejectedTicket.id}/resubmit`)),
-          page.getByRole('button', { name: 'Submit ticket' }).click(),
+          page.getByRole('button', { name: 'Save', exact: true }).click(),
         ]);
         assert.equal(resubmitResponse.status(), 201, await resubmitResponse.text());
         const resubmitted = await resubmitResponse.json();
@@ -433,6 +623,26 @@ test('deactivation APIs preserve state under PostgreSQL concurrency', { skip: !e
         await page.getByLabel('Search ticket ID, registration or customer').fill(resubmitted.ticket.ticketCode);
         await page.getByRole('row').filter({ hasText: resubmitted.ticket.ticketCode }).waitFor();
         assert.equal((await prisma.vehicleDeactivationTicket.findUnique({ where: { id: resubmitted.ticket.id } })).status, 'PENDING');
+        await page.getByRole('row').filter({ hasText: resubmitted.ticket.ticketCode }).getByRole('button', { name: 'View' }).click();
+        await page.getByRole('button', { name: 'Delete request' }).click();
+        const confirmation = page.getByRole('dialog', { name: 'Delete deactivation request?' });
+        await confirmation.getByRole('button', { name: 'Cancel' }).click();
+        assert.ok(await prisma.vehicleDeactivationTicket.findUnique({ where: { id: resubmitted.ticket.id } }));
+        await page.getByRole('button', { name: 'Delete request' }).click();
+        const deleteUrl = `**/deactivation-tickets/${resubmitted.ticket.id}`;
+        const rejectDelete = (route) => route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ message: 'Ticket was already decided.' }) });
+        await page.route(deleteUrl, rejectDelete);
+        await confirmation.getByRole('button', { name: 'Delete', exact: true }).click();
+        await confirmation.getByRole('alert').getByText('Ticket was already decided.').waitFor();
+        assert.ok(await prisma.vehicleDeactivationTicket.findUnique({ where: { id: resubmitted.ticket.id } }));
+        await page.unroute(deleteUrl, rejectDelete);
+        const [deleted] = await Promise.all([
+          page.waitForResponse((response) => response.url().endsWith(`/deactivation-tickets/${resubmitted.ticket.id}`) && response.request().method() === 'DELETE'),
+          confirmation.getByRole('button', { name: 'Delete', exact: true }).click(),
+        ]);
+        assert.equal(deleted.status(), 200, await deleted.text());
+        await page.getByRole('heading', { name: 'No matching requests' }).waitFor();
+        assert.equal(await prisma.vehicleDeactivationTicket.findUnique({ where: { id: resubmitted.ticket.id } }), null);
       } finally {
         await browser.close();
       }
