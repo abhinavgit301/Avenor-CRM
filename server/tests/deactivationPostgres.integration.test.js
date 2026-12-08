@@ -576,10 +576,10 @@ test('deactivation APIs preserve state under PostgreSQL concurrency', { skip: !e
         await page.getByRole('button', { name: /Deactivation/ }).click();
         await page.getByLabel('Search ticket ID, registration or customer').fill(ticket.ticketCode);
         await page.getByText(ticket.ticketCode, { exact: true }).waitFor();
-        await page.getByRole('row').filter({ hasText: ticket.ticketCode }).getByRole('button', { name: `Open ticket ${ticket.ticketCode}` }).click();
+        const approvalRow = page.getByRole('row').filter({ hasText: ticket.ticketCode });
         const [decisionResponse] = await Promise.all([
           page.waitForResponse((response) => response.url().endsWith(`/deactivation-tickets/${ticket.id}/decision`)),
-          page.getByRole('button', { name: 'Approve' }).click(),
+          approvalRow.getByRole('button', { name: `Approve ${ticket.ticketCode}` }).click(),
         ]);
         assert.equal(decisionResponse.status(), 200, await decisionResponse.text());
         await page.getByRole('tab', { name: 'Accepted' }).click();
@@ -590,11 +590,13 @@ test('deactivation APIs preserve state under PostgreSQL concurrency', { skip: !e
 
         await page.getByRole('tab', { name: 'Pending' }).click();
         await page.getByLabel('Search ticket ID, registration or customer').fill(rejectedTicket.ticketCode);
-        await page.getByRole('row').filter({ hasText: rejectedTicket.ticketCode }).getByRole('button', { name: `Open ticket ${rejectedTicket.ticketCode}` }).click();
-        await page.getByLabel('Rejection remarks (required to reject)').fill('Please correct the sale details');
+        const rejectionRow = page.getByRole('row').filter({ hasText: rejectedTicket.ticketCode });
+        await rejectionRow.getByRole('button', { name: `Reject ${rejectedTicket.ticketCode}` }).click();
+        const rejectionDialog = page.getByRole('dialog', { name: 'Reject deactivation request?' });
+        await rejectionDialog.getByLabel('Rejection remarks (required to reject)').fill('Please correct the sale details');
         const [rejectResponse] = await Promise.all([
           page.waitForResponse((response) => response.url().endsWith(`/deactivation-tickets/${rejectedTicket.id}/decision`)),
-          page.getByRole('button', { name: 'Reject' }).click(),
+          rejectionDialog.getByRole('button', { name: 'Reject', exact: true }).click(),
         ]);
         assert.equal(rejectResponse.status(), 200, await rejectResponse.text());
         await page.getByRole('tab', { name: 'Rejected' }).click();
@@ -607,10 +609,11 @@ test('deactivation APIs preserve state under PostgreSQL concurrency', { skip: !e
         await page.goto(`${frontend}/deactivation`);
         await page.getByRole('tab', { name: 'Rejected' }).click();
         await page.getByLabel('Search ticket ID, registration or customer').fill(rejectedTicket.ticketCode);
-        await page.getByRole('row').filter({ hasText: rejectedTicket.ticketCode }).getByRole('button', { name: `Open ticket ${rejectedTicket.ticketCode}` }).click();
-        await page.getByText('Please correct the sale details').waitFor();
+        const resubmissionRow = page.getByRole('row').filter({ hasText: rejectedTicket.ticketCode });
+        await resubmissionRow.waitFor();
+        assert.equal(await resubmissionRow.getByRole('button', { name: 'Resubmit request' }).count(), 1);
         assert.equal(await page.getByRole('button', { name: new RegExp(`Delete request ${rejectedTicket.ticketCode}`) }).count(), 0);
-        await page.getByRole('button', { name: 'Resubmit request' }).click();
+        await resubmissionRow.getByRole('button', { name: 'Resubmit request' }).click();
         await page.getByLabel('Reason for Deactivation').selectOption('CAR_SOLD');
         const [resubmitResponse] = await Promise.all([
           page.waitForResponse((response) => response.url().endsWith(`/deactivation-tickets/${rejectedTicket.id}/resubmit`)),

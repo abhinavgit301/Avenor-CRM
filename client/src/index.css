@@ -1483,12 +1483,13 @@ tbody tr:hover td { background: #fafbfb; }
 .deactivation-table table { min-width: calc(var(--crm-density-scale, 1) * 920px); }
 .deactivation-table td { vertical-align: middle; }
 .deactivation-ticket-code { color: var(--navy-700); font-weight: 700; }
-.deactivation-ticket-link { font-weight: 700; }
+.deactivation-actions { white-space: nowrap; }
+.deactivation-actions > button + button { margin-left: calc(var(--crm-density-scale, 1) * 6px); }
 .deactivation-status { display: inline-flex; border-radius: 999px; padding: calc(var(--crm-density-scale, 1) * 4px) calc(var(--crm-density-scale, 1) * 9px); background: #f0f3f3; color: #536368; font-size: calc(var(--crm-density-scale, 1) * 0.68rem); font-weight: 700; letter-spacing: 0.025em; }
 .deactivation-status-pending { background: #fff4e2; color: #8a5516; }
 .deactivation-status-accepted { background: #e8f5ee; color: #236a4c; }
 .deactivation-status-rejected { background: #fcefeb; color: #a13e32; }
-.deactivation-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
 .deactivation-empty { display: grid; justify-items: center; gap: calc(var(--crm-density-scale, 1) * 7px); border: calc(var(--crm-density-scale, 1) * 1px) dashed #dce5e5; border-radius: calc(var(--crm-density-scale, 1) * 8px); padding: calc(var(--crm-density-scale, 1) * 44px) calc(var(--crm-density-scale, 1) * 16px); background: #fafcfc; text-align: center; }
 .deactivation-empty-icon { display: grid; place-items: center; width: calc(var(--crm-density-scale, 1) * 48px); height: calc(var(--crm-density-scale, 1) * 48px); margin-bottom: calc(var(--crm-density-scale, 1) * 5px); border-radius: calc(var(--crm-density-scale, 1) * 12px); background: #eaf3f2; color: #247a79; }
 .deactivation-empty h4 { margin: 0; color: #344449; font-size: calc(var(--crm-density-scale, 1) * 0.91rem); }
@@ -1498,7 +1499,7 @@ tbody tr:hover td { background: #fafbfb; }
 .deactivation-pagination-controls { display: flex; align-items: center; gap: calc(var(--crm-density-scale, 1) * 10px); }
 .deactivation-pagination-controls span { min-width: calc(var(--crm-density-scale, 1) * 76px); text-align: center; }
 .deactivation-pagination-controls button:disabled { cursor: not-allowed; opacity: 0.45; }
-.deactivation-details { margin-top: calc(var(--crm-density-scale, 1) * 20px); }
+
 @media (max-width: 600px) {
   .deactivation-toolbar { align-items: start; flex-direction: column; gap: calc(var(--crm-density-scale, 1) * 10px); }
   .deactivation-count { margin: 0; }

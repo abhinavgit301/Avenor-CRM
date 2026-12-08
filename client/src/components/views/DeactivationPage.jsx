@@ -13,8 +13,8 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
   const [result, setResult] = useState({ tickets: [], total: 0 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [selected, setSelected] = useState(null);
-  const [detailError, setDetailError] = useState('');
+  const [rejectingTicket, setRejectingTicket] = useState(null);
+  const [decisionError, setDecisionError] = useState('');
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
   const [deletingTicket, setDeletingTicket] = useState(null);
@@ -46,30 +46,21 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
     return () => { window.clearTimeout(timeout); controller.abort(); };
   }, [tab, search, page, version]);
 
-  async function openTicket(ticket) {
-    setSelected(null);
-    setRemarks('');
-    setDetailError('');
-    try {
-      const response = await api.get(`/deactivation-tickets/${encodeURIComponent(ticket.id)}`);
-      setSelected(response.data.ticket);
-    } catch (requestError) {
-      setError(requestError.response?.data?.message || 'Could not load ticket details.');
-    }
-  }
-
-  async function decide(decision) {
+  async function decide(ticket, decision) {
     setSaving(true);
-    setDetailError('');
+    setDecisionError('');
     try {
-      await api.post(`/deactivation-tickets/${encodeURIComponent(selected.id)}/decision`, {
+      await api.post(`/deactivation-tickets/${encodeURIComponent(ticket.id)}/decision`, {
         decision, rejectionRemarks: remarks,
       });
-      setSelected(null);
+      setRejectingTicket(null);
+      setRemarks('');
       setVersion((value) => value + 1);
       onChanged?.();
     } catch (requestError) {
-      setDetailError(requestError.response?.data?.message || 'Could not update the ticket.');
+      const message = requestError.response?.data?.message || 'Could not update the ticket.';
+      if (decision === 'REJECTED') setDecisionError(message);
+      else setError(message);
     } finally {
       setSaving(false);
     }
@@ -81,7 +72,6 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
     try {
       await api.delete(`/deactivation-tickets/${encodeURIComponent(ticket.id)}`);
       setDeletingTicket(null);
-      setSelected((current) => current?.id === ticket.id ? null : current);
       setVersion((value) => value + 1);
       onChanged?.();
     } catch (requestError) {
@@ -113,7 +103,7 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
             setLoading(true);
             setError('');
             setTab(name);
-            setSelected(null);
+            setRejectingTicket(null);
             setResult({ tickets: [], total: 0 });
           }}>{name}</button>)}
       </div>
@@ -138,8 +128,7 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
         <thead><tr><th>Ticket</th><th>Customer</th><th>Registration</th><th>VIN</th><th>Status</th><th>Submitted</th><th>Actions</th></tr></thead>
         <tbody>
           {result.tickets.map((ticket) => <tr key={ticket.id}>
-            <td className="deactivation-ticket-code"><button type="button" className="text-link deactivation-ticket-link"
-              aria-label={`Open ticket ${ticket.ticketCode}`} onClick={() => openTicket(ticket)}>{ticket.ticketCode}</button></td>
+            <td className="deactivation-ticket-code">{ticket.ticketCode}</td>
             <td><button type="button" className="text-link"
               aria-label={`Open customer profile for ${ticket.customerNameSnapshot}`}
               onClick={() => openCustomerProfile?.({ customerId: ticket.customerId, vehicleId: ticket.vehicleId }, ticket)}>
@@ -147,9 +136,24 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
             </button></td>
             <td>{ticket.registrationSnapshot || '—'}</td><td>{ticket.vinSnapshot || '—'}</td>
             <td><span className={`deactivation-status deactivation-status-${ticket.status.toLowerCase()}`}>{ticket.status}</span></td><td>{dateText(ticket.createdAt)}</td>
-            <td>{role === 'CRE' && ticket.status === 'PENDING' && <button type="button" className="danger-btn compact-btn"
-              aria-label={`Delete request ${ticket.ticketCode}`} disabled={saving}
-              onClick={() => { setDeleteError(''); setDeletingTicket(ticket); }}>Delete request</button>}</td>
+            <td className="deactivation-actions">
+              {role === 'CCM' && ticket.status === 'PENDING' && <>
+                <button type="button" className="primary-btn compact-btn" disabled={saving}
+                  aria-label={`Approve ${ticket.ticketCode}`} onClick={() => decide(ticket, 'ACCEPTED')}>Approve</button>
+                <button type="button" className="outline-btn compact-btn" disabled={saving}
+                  aria-label={`Reject ${ticket.ticketCode}`} onClick={() => {
+                    setRemarks('');
+                    setDecisionError('');
+                    setRejectingTicket(ticket);
+                  }}>Reject</button>
+              </>}
+              {role === 'CRE' && ticket.status === 'REJECTED' && <DeactivationRequestButton
+                vehicleId={ticket.vehicleId} vehicleLabel={ticket.registrationSnapshot || ticket.vinSnapshot}
+                previousTicketId={ticket.id} onSubmitted={() => setVersion((value) => value + 1)} />}
+              {role === 'CRE' && ticket.status === 'PENDING' && <button type="button" className="danger-btn compact-btn"
+                aria-label={`Delete request ${ticket.ticketCode}`} disabled={saving}
+                onClick={() => { setDeleteError(''); setDeletingTicket(ticket); }}>Delete request</button>}
+            </td>
           </tr>)}
         </tbody>
       </table></div>}
@@ -171,34 +175,21 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
           <button type="button" className="outline-btn" disabled={loading || !result.hasMore} onClick={() => updateFilter({ page: page + 1 })}>Next</button>
         </div>
       </div>
-      {selected && <section className="panel deactivation-details" aria-label="Ticket details">
-        <div className="panel-header"><h3>{selected.ticketCode}</h3><button type="button" className="outline-btn" onClick={() => setSelected(null)}>Close</button></div>
-        {detailError && <p className="form-alert error" role="alert">{detailError}</p>}
-        <dl className="master-detail-grid">
-          {[
-            ['Customer', selected.customerNameSnapshot], ['Mobile', selected.customerMobileSnapshot],
-            ['Registration', selected.registrationSnapshot], ['VIN', selected.vinSnapshot],
-            ['Raised by', selected.createdByNameSnapshot], ['Submitted CCM', selected.submittedCcmId],
-            ['Reason', { CAR_SOLD: 'Car Sold', CAR_SCRAPPED: 'Car Scrapped', OTHER: 'Other' }[selected.reason] || selected.reason],
-            ['Reported sale date', selected.reportedSaleDate?.slice(0, 10)], ['CRE remarks', selected.remarks],
-            ['Submitted', dateText(selected.createdAt)], ['Status', selected.status],
-            ['Decision by', selected.decisionByNameSnapshot], ['Decision time', selected.decisionAt ? dateText(selected.decisionAt) : null],
-            ['Rejection remarks', selected.rejectionRemarks], ['Previous ticket', selected.previousTicket?.ticketCode],
-          ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || '—'}</dd></div>)}
-        </dl>
-        {role === 'CCM' && selected.status === 'PENDING' && <>
+      {rejectingTicket && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="reject-deactivation-title">
+        <div className="modal-card">
+          <h3 id="reject-deactivation-title">Reject deactivation request?</h3>
+          <p>Ticket {rejectingTicket.ticketCode}</p>
+          {decisionError && <p className="form-alert error" role="alert">{decisionError}</p>}
           <label>Rejection remarks (required to reject)
             <textarea maxLength="2000" rows="3" value={remarks} onChange={(event) => setRemarks(event.target.value)} />
           </label>
           <div className="form-actions">
-            <button type="button" className="outline-btn" disabled={saving || !remarks.trim()} onClick={() => decide('REJECTED')}>Reject</button>
-            <button type="button" className="primary-btn" disabled={saving} onClick={() => decide('ACCEPTED')}>Approve</button>
+            <button type="button" className="outline-btn" disabled={saving} onClick={() => setRejectingTicket(null)}>Cancel</button>
+            <button type="button" className="danger-btn" disabled={saving || !remarks.trim()}
+              onClick={() => decide(rejectingTicket, 'REJECTED')}>Reject</button>
           </div>
-        </>}
-        {role === 'CRE' && selected.status === 'REJECTED' && <DeactivationRequestButton
-          vehicleId={selected.vehicleId} vehicleLabel={selected.registrationSnapshot || selected.vinSnapshot}
-          previousTicketId={selected.id} onSubmitted={() => { setSelected(null); setVersion((value) => value + 1); }} />}
-      </section>}
+        </div>
+      </div>}
       {deletingTicket && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="delete-deactivation-title">
         <div className="modal-card">
           <h3 id="delete-deactivation-title">Delete deactivation request?</h3>

@@ -68,12 +68,14 @@ test('deactivation navigation, unread state, tabs and role controls', { skip: !b
     await page.getByText('DT-001').waitFor();
     await page.getByRole('tab', { name: 'Pending' }).click();
     assert.equal(await page.getByText('DT-001').count(), 1);
+    assert.equal(await page.getByRole('button', { name: 'Open ticket DT-001' }).count(), 0);
     await page.getByRole('button', { name: 'Open customer profile for Test Customer' }).click();
     await page.getByRole('heading', { name: 'Test Customer', exact: true }).waitFor();
     await page.goto(`${origin}/deactivation`);
     await page.getByRole('tab', { name: 'Pending' }).click();
-    await page.getByRole('button', { name: 'Open ticket DT-001' }).waitFor();
+    await page.getByRole('cell', { name: 'DT-001', exact: true }).waitFor();
     assert.equal(await page.getByRole('button', { name: /^View/ }).count(), 0);
+    assert.equal(await page.getByRole('region', { name: 'Ticket details' }).count(), 0);
     await page.getByRole('cell', { name: 'VIN', exact: true }).waitFor();
     assert.equal(await page.getByText('21 requests').count(), 1);
     assert.equal(await page.getByLabel('Unread deactivation tickets').count(), 0);
@@ -97,12 +99,15 @@ test('deactivation navigation, unread state, tabs and role controls', { skip: !b
     const searchBox = await page.getByLabel('Search ticket ID, registration or customer').boundingBox();
     assert.ok(searchBox && searchBox.x >= 0 && searchBox.x + searchBox.width <= 390);
     assert.equal(await page.getByRole('button', { name: 'Previous', exact: true }).isVisible(), true);
-    await page.getByRole('button', { name: 'Open ticket DT-002' }).click();
-    await page.getByText('Car Scrapped', { exact: true }).waitFor();
-    await page.getByRole('button', { name: 'Approve' }).waitFor();
-    assert.equal(await page.getByRole('button', { name: 'Reject' }).isDisabled(), true);
-    await page.getByLabel('Rejection remarks (required to reject)').fill('Incorrect');
-    assert.equal(await page.getByRole('button', { name: 'Reject' }).isEnabled(), true);
+    const pendingRow = page.getByRole('row').filter({ hasText: 'DT-002' });
+    await pendingRow.getByRole('button', { name: 'Approve DT-002' }).waitFor();
+    await pendingRow.getByRole('button', { name: 'Reject DT-002' }).click();
+    const rejectDialog = page.getByRole('dialog', { name: 'Reject deactivation request?' });
+    const rejectionRemarks = rejectDialog.getByLabel('Rejection remarks (required to reject)');
+    assert.equal(await rejectDialog.getByRole('button', { name: 'Reject', exact: true }).isDisabled(), true);
+    await rejectionRemarks.fill('Incorrect');
+    assert.equal(await rejectDialog.getByRole('button', { name: 'Reject', exact: true }).isEnabled(), true);
+    await rejectDialog.getByRole('button', { name: 'Cancel' }).click();
 
     role = 'ADMIN';
     await page.goto(origin);
