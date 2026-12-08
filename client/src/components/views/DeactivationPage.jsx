@@ -7,7 +7,7 @@ const tabs = ['Accepted', 'Pending', 'Rejected', 'All'];
 const initialFilters = Object.fromEntries(tabs.map((tab) => [tab, { search: '', page: 0 }]));
 const dateText = (value) => value ? new Date(value).toLocaleString() : '—';
 
-export default function DeactivationPage({ role, onChanged }) {
+export default function DeactivationPage({ role, onChanged, openCustomerProfile }) {
   const [tab, setTab] = useState('Pending');
   const [filters, setFilters] = useState(initialFilters);
   const [result, setResult] = useState({ tickets: [], total: 0 });
@@ -17,7 +17,8 @@ export default function DeactivationPage({ role, onChanged }) {
   const [detailError, setDetailError] = useState('');
   const [remarks, setRemarks] = useState('');
   const [saving, setSaving] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deletingTicket, setDeletingTicket] = useState(null);
+  const [deleteError, setDeleteError] = useState('');
   const [version, setVersion] = useState(0);
   const { search, page } = filters[tab];
 
@@ -74,17 +75,17 @@ export default function DeactivationPage({ role, onChanged }) {
     }
   }
 
-  async function deleteTicket() {
+  async function deleteTicket(ticket) {
     setSaving(true);
-    setDetailError('');
+    setDeleteError('');
     try {
-      await api.delete(`/deactivation-tickets/${encodeURIComponent(selected.id)}`);
-      setConfirmDelete(false);
-      setSelected(null);
+      await api.delete(`/deactivation-tickets/${encodeURIComponent(ticket.id)}`);
+      setDeletingTicket(null);
+      setSelected((current) => current?.id === ticket.id ? null : current);
       setVersion((value) => value + 1);
       onChanged?.();
     } catch (requestError) {
-      setDetailError(requestError.response?.data?.message || 'Could not delete the ticket.');
+      setDeleteError(requestError.response?.data?.message || 'Could not delete the ticket.');
     } finally {
       setSaving(false);
     }
@@ -134,12 +135,21 @@ export default function DeactivationPage({ role, onChanged }) {
       {error && <p className="form-alert error" role="alert">{error}</p>}
       {loading && <p className="deactivation-loading" role="status">Loading tickets…</p>}
       {result.tickets.length > 0 && <div className="table-scroll deactivation-table"><table>
-        <thead><tr><th>Ticket</th><th>Customer</th><th>Registration</th><th>Status</th><th>Submitted</th><th><span className="deactivation-visually-hidden">Actions</span></th></tr></thead>
+        <thead><tr><th>Ticket</th><th>Customer</th><th>Registration</th><th>VIN</th><th>Status</th><th>Submitted</th><th>Actions</th></tr></thead>
         <tbody>
           {result.tickets.map((ticket) => <tr key={ticket.id}>
-            <td className="deactivation-ticket-code">{ticket.ticketCode}</td><td>{ticket.customerNameSnapshot}</td><td>{ticket.registrationSnapshot || '—'}</td>
+            <td className="deactivation-ticket-code"><button type="button" className="text-link deactivation-ticket-link"
+              aria-label={`Open ticket ${ticket.ticketCode}`} onClick={() => openTicket(ticket)}>{ticket.ticketCode}</button></td>
+            <td><button type="button" className="text-link"
+              aria-label={`Open customer profile for ${ticket.customerNameSnapshot}`}
+              onClick={() => openCustomerProfile?.({ customerId: ticket.customerId, vehicleId: ticket.vehicleId }, ticket)}>
+              {ticket.customerNameSnapshot}
+            </button></td>
+            <td>{ticket.registrationSnapshot || '—'}</td><td>{ticket.vinSnapshot || '—'}</td>
             <td><span className={`deactivation-status deactivation-status-${ticket.status.toLowerCase()}`}>{ticket.status}</span></td><td>{dateText(ticket.createdAt)}</td>
-            <td><button type="button" className="outline-btn compact-btn" aria-label={`View ${ticket.ticketCode}`} onClick={() => openTicket(ticket)}>View</button></td>
+            <td>{role === 'CRE' && ticket.status === 'PENDING' && <button type="button" className="danger-btn compact-btn"
+              aria-label={`Delete request ${ticket.ticketCode}`} disabled={saving}
+              onClick={() => { setDeleteError(''); setDeletingTicket(ticket); }}>Delete request</button>}</td>
           </tr>)}
         </tbody>
       </table></div>}
@@ -163,7 +173,7 @@ export default function DeactivationPage({ role, onChanged }) {
       </div>
       {selected && <section className="panel deactivation-details" aria-label="Ticket details">
         <div className="panel-header"><h3>{selected.ticketCode}</h3><button type="button" className="outline-btn" onClick={() => setSelected(null)}>Close</button></div>
-        {detailError && !confirmDelete && <p className="form-alert error" role="alert">{detailError}</p>}
+        {detailError && <p className="form-alert error" role="alert">{detailError}</p>}
         <dl className="master-detail-grid">
           {[
             ['Customer', selected.customerNameSnapshot], ['Mobile', selected.customerMobileSnapshot],
@@ -188,20 +198,20 @@ export default function DeactivationPage({ role, onChanged }) {
         {role === 'CRE' && selected.status === 'REJECTED' && <DeactivationRequestButton
           vehicleId={selected.vehicleId} vehicleLabel={selected.registrationSnapshot || selected.vinSnapshot}
           previousTicketId={selected.id} onSubmitted={() => { setSelected(null); setVersion((value) => value + 1); }} />}
-        {role === 'CRE' && selected.status === 'PENDING' && <button type="button" className="danger-btn"
-          onClick={() => { setDetailError(''); setConfirmDelete(true); }}>Delete request</button>}
-        {confirmDelete && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="delete-deactivation-title">
-          <div className="modal-card">
-            <h3 id="delete-deactivation-title">Delete deactivation request?</h3>
-            <p>Delete {selected.ticketCode}? Deleting the request does not deactivate the vehicle. This cannot be undone.</p>
-            {detailError && <p className="form-alert error" role="alert">{detailError}</p>}
-            <div className="form-actions">
-              <button type="button" className="outline-btn" disabled={saving} onClick={() => setConfirmDelete(false)}>Cancel</button>
-              <button type="button" className="danger-btn" disabled={saving} onClick={deleteTicket}>{saving ? 'Deleting…' : 'Delete'}</button>
-            </div>
-          </div>
-        </div>}
       </section>}
+      {deletingTicket && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="delete-deactivation-title">
+        <div className="modal-card">
+          <h3 id="delete-deactivation-title">Delete deactivation request?</h3>
+          <p>Delete {deletingTicket.ticketCode}? Deleting the request does not deactivate the vehicle. This cannot be undone.</p>
+          {deleteError && <p className="form-alert error" role="alert">{deleteError}</p>}
+          <div className="form-actions">
+            <button type="button" className="outline-btn" disabled={saving} onClick={() => setDeletingTicket(null)}>Cancel</button>
+            <button type="button" className="danger-btn" disabled={saving} onClick={() => deleteTicket(deletingTicket)}>
+              {saving ? 'Deleting…' : 'Delete'}
+            </button>
+          </div>
+        </div>
+      </div>}
     </section>
   );
 }

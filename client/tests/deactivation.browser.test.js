@@ -21,11 +21,12 @@ test('deactivation navigation, unread state, tabs and role controls', { skip: !b
   const browser = await chromium.launch({ executablePath: browserPath, headless: true });
   let role = 'CCM';
   let unread = true;
+  let ticketDeleted = false;
   const requests = [];
   const ticket = {
-    id: 'ticket', ticketCode: 'DT-001', customerNameSnapshot: 'Test Customer',
+    id: 'ticket', ticketCode: 'DT-001', customerId: 'customer', vehicleId: 'v', customerNameSnapshot: 'Test Customer',
     registrationSnapshot: 'REG-1', vinSnapshot: 'VIN', createdAt: '2026-01-01T00:00:00Z',
-    status: 'PENDING', reason: 'CAR_SCRAPPED', vehicleId: 'v',
+    status: 'PENDING', reason: 'CAR_SCRAPPED',
   };
   const page = await browser.newPage({ serviceWorkers: 'block' });
   page.setDefaultTimeout(5000);
@@ -40,13 +41,21 @@ test('deactivation navigation, unread state, tabs and role controls', { skip: !b
     else if (path === '/notifications/quota') body = { callsMadeMissed: [], callsPickedUpMissed: [], totalCres: 0 };
     else if (path === '/deactivation-tickets/unread') body = { unread };
     else if (path === '/deactivation-tickets/read') { unread = false; body = { success: true }; }
-    else if (path === '/deactivation-tickets') {
+    else if (path === '/deactivation-tickets' && route.request().method() === 'GET') {
       requests.push(Object.fromEntries(url.searchParams));
       const offset = Number(url.searchParams.get('offset'));
-      body = url.searchParams.get('search') === 'EMPTY'
+      body = ticketDeleted || url.searchParams.get('search') === 'EMPTY'
         ? { tickets: [], total: 0, hasMore: false }
         : { tickets: [{ ...ticket, ticketCode: offset ? 'DT-002' : 'DT-001' }], total: 21, hasMore: !offset };
+    } else if (path === '/deactivation-tickets/ticket' && route.request().method() === 'DELETE') {
+      ticketDeleted = true;
+      body = { id: ticket.id };
     } else if (path === '/deactivation-tickets/ticket') body = { ticket };
+    else if (path === '/customers/customer') body = { customer: {
+      id: 'customer', fullName: 'Test Customer', mobileNumber: '9876543210',
+      vehicles: [{ id: 'v', vin: 'VIN', registrationNumber: 'REG-1', status: 'ACTIVE', allocations: [] }],
+      visits: [],
+    } };
     else if (path === '/dashboard/summary') body = {};
     else body = { records: [], cres: [], ccms: [] };
     try { await route.fulfill({ status: 200, headers, body: JSON.stringify(body) }); } catch { /* canceled request */ }
@@ -59,6 +68,13 @@ test('deactivation navigation, unread state, tabs and role controls', { skip: !b
     await page.getByText('DT-001').waitFor();
     await page.getByRole('tab', { name: 'Pending' }).click();
     assert.equal(await page.getByText('DT-001').count(), 1);
+    await page.getByRole('button', { name: 'Open customer profile for Test Customer' }).click();
+    await page.getByRole('heading', { name: 'Test Customer', exact: true }).waitFor();
+    await page.goto(`${origin}/deactivation`);
+    await page.getByRole('tab', { name: 'Pending' }).click();
+    await page.getByRole('button', { name: 'Open ticket DT-001' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: /^View/ }).count(), 0);
+    await page.getByRole('cell', { name: 'VIN', exact: true }).waitFor();
     assert.equal(await page.getByText('21 requests').count(), 1);
     assert.equal(await page.getByLabel('Unread deactivation tickets').count(), 0);
     await page.getByRole('button', { name: 'Next', exact: true }).click();
@@ -81,23 +97,33 @@ test('deactivation navigation, unread state, tabs and role controls', { skip: !b
     const searchBox = await page.getByLabel('Search ticket ID, registration or customer').boundingBox();
     assert.ok(searchBox && searchBox.x >= 0 && searchBox.x + searchBox.width <= 390);
     assert.equal(await page.getByRole('button', { name: 'Previous', exact: true }).isVisible(), true);
-    await page.getByRole('button', { name: 'View' }).click();
+    await page.getByRole('button', { name: 'Open ticket DT-002' }).click();
     await page.getByText('Car Scrapped', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Approve' }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Reject' }).isDisabled(), true);
     await page.getByLabel('Rejection remarks (required to reject)').fill('Incorrect');
     assert.equal(await page.getByRole('button', { name: 'Reject' }).isEnabled(), true);
 
-    role = 'GM';
-    await page.goto(`${origin}/deactivation`);
-    await page.getByRole('button', { name: 'View' }).click();
-    assert.equal(await page.getByRole('button', { name: 'Approve' }).count(), 0);
-    assert.equal(await page.getByRole('button', { name: 'Reject' }).count(), 0);
-
     role = 'ADMIN';
     await page.goto(origin);
     await page.getByRole('button', { name: 'User Management' }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Deactivation' }).count(), 0);
+
+    role = 'CRE';
+    await page.goto(origin);
+    await page.getByRole('button', { name: /Deactivation/ }).click();
+    await page.getByRole('button', { name: 'Delete request DT-001' }).waitFor();
+    await page.getByRole('button', { name: 'Delete request DT-001' }).click();
+    const deleteDialog = page.getByRole('dialog', { name: 'Delete deactivation request?' });
+    await deleteDialog.getByRole('button', { name: 'Cancel' }).click();
+    assert.equal(await page.getByRole('button', { name: 'Delete request DT-001' }).count(), 1);
+    await page.getByRole('button', { name: 'Delete request DT-001' }).click();
+    const [deleteResponse] = await Promise.all([
+      page.waitForResponse((response) => response.url().endsWith('/deactivation-tickets/ticket') && response.request().method() === 'DELETE'),
+      deleteDialog.getByRole('button', { name: 'Delete', exact: true }).click(),
+    ]);
+    assert.equal(deleteResponse.status(), 200);
+    await page.getByRole('heading', { name: 'No pending requests yet' }).waitFor();
   } finally {
     await browser.close();
     await vite.close();

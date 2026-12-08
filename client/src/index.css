@@ -1480,9 +1480,10 @@ tbody tr:hover td { background: #fafbfb; }
 .deactivation-count { flex: 0 0 auto; margin: 0 0 calc(var(--crm-density-scale, 1) * 10px); color: var(--text-muted); font-size: calc(var(--crm-density-scale, 1) * 0.78rem); }
 .deactivation-loading { margin: 0 0 calc(var(--crm-density-scale, 1) * 12px); color: var(--text-muted); font-size: calc(var(--crm-density-scale, 1) * 0.8rem); }
 .deactivation-table { border: calc(var(--crm-density-scale, 1) * 1px) solid #e6ebeb; border-radius: calc(var(--crm-density-scale, 1) * 8px); }
-.deactivation-table table { min-width: calc(var(--crm-density-scale, 1) * 760px); }
+.deactivation-table table { min-width: calc(var(--crm-density-scale, 1) * 920px); }
 .deactivation-table td { vertical-align: middle; }
 .deactivation-ticket-code { color: var(--navy-700); font-weight: 700; }
+.deactivation-ticket-link { font-weight: 700; }
 .deactivation-status { display: inline-flex; border-radius: 999px; padding: calc(var(--crm-density-scale, 1) * 4px) calc(var(--crm-density-scale, 1) * 9px); background: #f0f3f3; color: #536368; font-size: calc(var(--crm-density-scale, 1) * 0.68rem); font-weight: 700; letter-spacing: 0.025em; }
 .deactivation-status-pending { background: #fff4e2; color: #8a5516; }
 .deactivation-status-accepted { background: #e8f5ee; color: #236a4c; }

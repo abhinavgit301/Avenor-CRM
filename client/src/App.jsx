@@ -3615,7 +3615,9 @@ function App() {
         </header>
 
         {activeView === 'Deactivation' && ['CRE', 'CCM', 'GM'].includes(currentRole) ? (
-          <Suspense fallback={<SectionSkeleton />}><DeactivationPage role={currentRole} onChanged={refreshDeactivationUnread} /></Suspense>
+          <Suspense fallback={<SectionSkeleton />}><DeactivationPage
+            role={currentRole} onChanged={refreshDeactivationUnread} openCustomerProfile={openCustomerProfile}
+          /></Suspense>
         ) : activeView === 'User Management' ? (
           <Suspense fallback={<p className="panel service-empty">Loading…</p>}>
             <UserManagementPanel

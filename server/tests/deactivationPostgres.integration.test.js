@@ -576,7 +576,7 @@ test('deactivation APIs preserve state under PostgreSQL concurrency', { skip: !e
         await page.getByRole('button', { name: /Deactivation/ }).click();
         await page.getByLabel('Search ticket ID, registration or customer').fill(ticket.ticketCode);
         await page.getByText(ticket.ticketCode, { exact: true }).waitFor();
-        await page.getByRole('row').filter({ hasText: ticket.ticketCode }).getByRole('button', { name: 'View' }).click();
+        await page.getByRole('row').filter({ hasText: ticket.ticketCode }).getByRole('button', { name: `Open ticket ${ticket.ticketCode}` }).click();
         const [decisionResponse] = await Promise.all([
           page.waitForResponse((response) => response.url().endsWith(`/deactivation-tickets/${ticket.id}/decision`)),
           page.getByRole('button', { name: 'Approve' }).click(),
@@ -590,7 +590,7 @@ test('deactivation APIs preserve state under PostgreSQL concurrency', { skip: !e
 
         await page.getByRole('tab', { name: 'Pending' }).click();
         await page.getByLabel('Search ticket ID, registration or customer').fill(rejectedTicket.ticketCode);
-        await page.getByRole('row').filter({ hasText: rejectedTicket.ticketCode }).getByRole('button', { name: 'View' }).click();
+        await page.getByRole('row').filter({ hasText: rejectedTicket.ticketCode }).getByRole('button', { name: `Open ticket ${rejectedTicket.ticketCode}` }).click();
         await page.getByLabel('Rejection remarks (required to reject)').fill('Please correct the sale details');
         const [rejectResponse] = await Promise.all([
           page.waitForResponse((response) => response.url().endsWith(`/deactivation-tickets/${rejectedTicket.id}/decision`)),
@@ -607,9 +607,9 @@ test('deactivation APIs preserve state under PostgreSQL concurrency', { skip: !e
         await page.goto(`${frontend}/deactivation`);
         await page.getByRole('tab', { name: 'Rejected' }).click();
         await page.getByLabel('Search ticket ID, registration or customer').fill(rejectedTicket.ticketCode);
-        await page.getByRole('row').filter({ hasText: rejectedTicket.ticketCode }).getByRole('button', { name: 'View' }).click();
+        await page.getByRole('row').filter({ hasText: rejectedTicket.ticketCode }).getByRole('button', { name: `Open ticket ${rejectedTicket.ticketCode}` }).click();
         await page.getByText('Please correct the sale details').waitFor();
-        assert.equal(await page.getByRole('button', { name: 'Delete request' }).count(), 0);
+        assert.equal(await page.getByRole('button', { name: new RegExp(`Delete request ${rejectedTicket.ticketCode}`) }).count(), 0);
         await page.getByRole('button', { name: 'Resubmit request' }).click();
         await page.getByLabel('Reason for Deactivation').selectOption('CAR_SOLD');
         const [resubmitResponse] = await Promise.all([
@@ -623,12 +623,11 @@ test('deactivation APIs preserve state under PostgreSQL concurrency', { skip: !e
         await page.getByLabel('Search ticket ID, registration or customer').fill(resubmitted.ticket.ticketCode);
         await page.getByRole('row').filter({ hasText: resubmitted.ticket.ticketCode }).waitFor();
         assert.equal((await prisma.vehicleDeactivationTicket.findUnique({ where: { id: resubmitted.ticket.id } })).status, 'PENDING');
-        await page.getByRole('row').filter({ hasText: resubmitted.ticket.ticketCode }).getByRole('button', { name: 'View' }).click();
-        await page.getByRole('button', { name: 'Delete request' }).click();
+        await page.getByRole('button', { name: `Delete request ${resubmitted.ticket.ticketCode}` }).click();
         const confirmation = page.getByRole('dialog', { name: 'Delete deactivation request?' });
         await confirmation.getByRole('button', { name: 'Cancel' }).click();
         assert.ok(await prisma.vehicleDeactivationTicket.findUnique({ where: { id: resubmitted.ticket.id } }));
-        await page.getByRole('button', { name: 'Delete request' }).click();
+        await page.getByRole('button', { name: `Delete request ${resubmitted.ticket.ticketCode}` }).click();
         const deleteUrl = `**/deactivation-tickets/${resubmitted.ticket.id}`;
         const rejectDelete = (route) => route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ message: 'Ticket was already decided.' }) });
         await page.route(deleteUrl, rejectDelete);
