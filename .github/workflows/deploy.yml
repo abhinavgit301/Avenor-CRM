@@ -263,6 +263,7 @@ jobs:
             "20261207000000_customer_navigation_followup_lists"
             "20261207010000_already_serviced_outcome"
             "20261207020000_vehicle_deactivation"
+            "20261208000000_deactivation_scrapped_reason"
           )
           for migration in server/prisma/migrations/*; do
             [[ -d "$migration" ]] || continue
@@ -313,6 +314,8 @@ jobs:
           grep -Fxq './server/prisma/migrations/20261207010000_already_serviced_outcome/migration.sql' \
             "$RUNNER_TEMP/lhcrm-release-files.txt"
           grep -Fxq './server/prisma/migrations/20261207020000_vehicle_deactivation/migration.sql' \
+            "$RUNNER_TEMP/lhcrm-release-files.txt"
+          grep -Fxq './server/prisma/migrations/20261208000000_deactivation_scrapped_reason/migration.sql' \
             "$RUNNER_TEMP/lhcrm-release-files.txt"
           grep -Fxq './server/package-lock.json' "$RUNNER_TEMP/lhcrm-release-files.txt"
           grep -Fxq './server/src/server.js' "$RUNNER_TEMP/lhcrm-release-files.txt"
