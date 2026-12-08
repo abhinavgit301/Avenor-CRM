@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prisma } from '../src/config/prisma.js';
-import { isFollowUpConsistentReadsEnabled, listFollowUps } from '../src/controllers/callWorkflowController.js';
+import { getNavigationFollowUps, isFollowUpConsistentReadsEnabled, listFollowUps } from '../src/controllers/callWorkflowController.js';
 
 function response() {
   return {
@@ -16,6 +16,39 @@ test('follow-up consistent-read gate accepts only explicit enable values', () =>
   assert.equal(isFollowUpConsistentReadsEnabled({ FOLLOW_UP_CONSISTENT_READS_ENABLED: 'false' }), false);
   assert.equal(isFollowUpConsistentReadsEnabled({ FOLLOW_UP_CONSISTENT_READS_ENABLED: 'true' }), true);
   assert.equal(isFollowUpConsistentReadsEnabled({ FOLLOW_UP_CONSISTENT_READS_ENABLED: '1' }), true);
+});
+
+test('follow-up navigation reads identities once and rejects oversized snapshots', async (t) => {
+  const originalTransaction = prisma.$transaction;
+  t.after(() => { prisma.$transaction = originalTransaction; });
+  let size = 51;
+  let reads = 0;
+  const row = { id: 'follow-up', vehicleId: 'v', milestoneId: null, customer: { id: 'c' } };
+  prisma.$transaction = async (work) => work({
+    $executeRaw: async () => 0,
+    followUp: {
+      findMany: async (args) => {
+        reads += 1;
+        assert.equal(args.take, 100001);
+        assert.deepEqual(args.orderBy, [{ followUpAt: 'asc' }, { id: 'asc' }]);
+        assert.deepEqual(args.select, { id: true, vehicleId: true, milestoneId: true, customer: { select: { id: true } } });
+        return Array(size).fill(row);
+      },
+      count: async () => { throw new Error('navigation must not count each page'); },
+    },
+    callLog: { findMany: async () => { throw new Error('navigation must not load display-only calls'); } },
+  });
+  const req = { user: { id: 'u', role: 'CCM', ccmId: 'team' }, query: { source: 'WARRANTY' } };
+  const normal = response();
+  await getNavigationFollowUps(req, normal);
+  assert.equal(normal.statusCode, 200);
+  assert.equal(normal.body.records.length, 51);
+  assert.equal(reads, 1);
+  size = 100001;
+  const oversized = response();
+  await getNavigationFollowUps(req, oversized);
+  assert.equal(oversized.statusCode, 413);
+  assert.equal(reads, 2);
 });
 
 test('follow-up consistent-read uses repeatable read and returns 503 on timeout', async (t) => {

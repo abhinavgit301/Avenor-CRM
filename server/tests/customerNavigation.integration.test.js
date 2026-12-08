@@ -15,7 +15,10 @@ const cluster = process.env.NAVIGATION_REPLAY_LAB_CLUSTER;
 const directory = process.env.NAVIGATION_REPLAY_LAB_DATA;
 const enabled = Boolean(port && cluster && directory && process.env.NAVIGATION_REPLAY_LAB_PASSWORD);
 
-test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip: !enabled, timeout: 180000 }, async (t) => {
+test('customer navigation uses real CRM lists and PostgreSQL sequences', {
+  skip: !enabled, timeout: process.env.NAVIGATION_FULL_SCALE_TEST === '1' ? 900000
+    : process.env.NAVIGATION_SCALE_TEST === '1' ? 360000 : 180000,
+}, async (t) => {
   assert.match(cluster, /^navigation_test_[0-9a-f]{32}$/);
   const url = new URL(process.env.DATABASE_URL);
   assert.equal(url.hostname, '127.0.0.1');
@@ -125,6 +128,45 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
       });
       return { status: result.status, body: result.status === 204 ? null : await result.json() };
     }
+    await t.test('navigation timing correlates safe list and role metadata with Master sub-phases', async (t) => {
+      const previousTiming = process.env.CUSTOMER_NAVIGATION_TIMING_LOG;
+      const previousSql = process.env.MASTER_CALL_LIST_SQL_ENABLED;
+      process.env.CUSTOMER_NAVIGATION_TIMING_LOG = 'true';
+      process.env.MASTER_CALL_LIST_SQL_ENABLED = 'true';
+      t.after(() => {
+        if (previousTiming === undefined) delete process.env.CUSTOMER_NAVIGATION_TIMING_LOG;
+        else process.env.CUSTOMER_NAVIGATION_TIMING_LOG = previousTiming;
+        if (previousSql === undefined) delete process.env.MASTER_CALL_LIST_SQL_ENABLED;
+        else process.env.MASTER_CALL_LIST_SQL_ENABLED = previousSql;
+      });
+      const logs = [];
+      t.mock.method(console, 'info', (line) => logs.push(JSON.parse(line)));
+      const result = await request(cre, 'POST', '/customer-navigation', {
+        origin: {
+          list: 'master', rowId: 'row-due6-a',
+          filters: { search: 'due6-a', serviceListFilters: { pastDueOnly: 'false' } },
+        },
+        customerId: 'due6-a',
+      });
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+      const timing = logs.filter(({ component }) => component === 'customer_navigation_create');
+      assert.ok(timing.length);
+      assert.equal(new Set(timing.map(({ requestId }) => requestId)).size, 1);
+      assert.ok(timing.every(({ list, role }) => list === 'master' && role === 'CRE'));
+      assert.ok(timing.every(({ filterKeys }) => JSON.stringify(filterKeys) === '["search"]'));
+      assert.ok(['list_snapshot', 'master_sql_selection', 'master_identity_loading', 'customer_preflight', 'sequence_insert']
+        .every((phase) => timing.some((entry) => entry.event === 'phase_end' && entry.phase === phase)));
+      assert.doesNotMatch(JSON.stringify(timing), /due6-a|row-due6-a/);
+      await request(cre, 'DELETE', '/customer-navigation', { token: result.body.token });
+      logs.length = 0;
+      const invalid = await request(cre, 'POST', '/customer-navigation', {
+        origin: { list: 'private-unrecognized-list', rowId: 'private-row', filters: {} },
+        customerId: 'private-customer',
+      });
+      assert.equal(invalid.status, 400);
+      assert.ok(logs.some((entry) => entry.list === 'invalid' && entry.role === 'CRE'));
+      assert.doesNotMatch(JSON.stringify(logs), /private-unrecognized-list|private-row|private-customer/);
+    });
     await t.test('navigation customer preflight matches profile access and vehicle visibility', async () => {
       const { hasAccessibleNavigationCustomer } = await import('../src/controllers/recordsController.js');
       const unassigned = await prisma.user.create({ data: {
@@ -320,6 +362,64 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
       assert.equal(previous.body.customer.id, first.customer.id);
       await request(ccm, 'DELETE', '/customer-navigation', { token: created.body.token });
     }
+    await t.test('follow-up navigation preserves multi-page ordering and filters for CCM and CRE', async () => {
+      for (const source of ['FREE_SERVICE', 'WARRANTY']) {
+        const free = source === 'FREE_SERVICE';
+        const customerId = `nav-followup-${free ? 'free' : 'warranty'}-1`;
+        const vehicleId = `vehicle-${customerId}`;
+        const prefix = `batch-navigation-${source.toLowerCase()}`;
+        const rowId = `${prefix}-master`;
+        const serviceFilter = free ? { milestone: '1' } : { contactStatus: 'Not contacted' };
+        await prisma.masterCallList.create({ data: {
+          id: rowId, customerName: customerId, mobileNumber: '123', vin: `VIN-${customerId}`,
+          ccmId: 'team', ownerUserId: cre.id, vehicleId,
+        } });
+        await prisma.followUp.createMany({ data: Array.from({ length: 51 }, (_, index) => ({
+          id: `${prefix}-${String(index).padStart(3, '0')}`,
+          customerId, vehicleId, ccmId: 'team', creId: cre.id, source,
+          ...(free ? { milestoneId: `milestone-${customerId}` } : {}),
+          category: 'synthetic', followUpAt: new Date('2026-03-05T05:30:00Z'),
+        })) });
+        try {
+          for (const user of [ccm, cre]) {
+            for (const [serviceListFilters, followUpDateFilters] of [
+              [{}, {}],
+              [serviceFilter, {}],
+              [{}, { dateYear: '2026' }],
+              [serviceFilter, { dateYear: '2026' }],
+            ]) {
+              const query = new URLSearchParams({
+                source, search: prefix, limit: '50', offset: '0',
+                ...serviceListFilters, ...followUpDateFilters,
+              });
+              const first = await request(user, 'GET', `/follow-ups?${query}`);
+              assert.equal(first.status, 200, JSON.stringify(first.body));
+              assert.equal(first.body.followUps.length, 50);
+              query.set('offset', '50');
+              const second = await request(user, 'GET', `/follow-ups?${query}`);
+              assert.equal(second.status, 200, JSON.stringify(second.body));
+              assert.equal(second.body.followUps.length, 1);
+              const expected = [...first.body.followUps, ...second.body.followUps].map(({ id }) => id);
+              const created = await request(user, 'POST', '/customer-navigation', {
+                origin: {
+                  list: free ? 'follow_up_free_service' : 'follow_up_warranty', rowId: expected[0],
+                  filters: { search: prefix, serviceListFilters, followUpDateFilters },
+                },
+                customerId,
+              });
+              assert.equal(created.status, 200, JSON.stringify(created.body));
+              const hash = createHash('sha256').update(created.body.token, 'ascii').digest('hex');
+              const stored = await admin.query('SELECT entries FROM customer_navigation_sequences WHERE "tokenHash" = $1', [hash]);
+              assert.deepEqual(stored.rows[0].entries.map(({ rowId: id }) => id), expected);
+              await request(user, 'DELETE', '/customer-navigation', { token: created.body.token });
+            }
+          }
+        } finally {
+          await prisma.followUp.deleteMany({ where: { id: { startsWith: prefix } } });
+          await prisma.masterCallList.delete({ where: { id: rowId } });
+        }
+      }
+    });
     await t.test('Free Service navigation reads missing milestones without persisting them', async () => {
       const customer = await prisma.customer.create({ data: {
         id: 'navigation-readonly-free-service',
@@ -2391,6 +2491,7 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         id: 'navigation-scale-cre', name: 'Scale CRE', password: 'unused', role: 'CRE', ccmId: team,
       } });
       const ids = Array.from({ length: 5000 }, (_, i) => `navigation-scale-${i}`);
+      const fullScale = process.env.NAVIGATION_FULL_SCALE_TEST === '1';
       process.env.MASTER_CALL_LIST_SQL_ENABLED = 'true';
       try {
         await prisma.customer.createMany({ data: ids.map((id) => ({ id, customerCode: id, fullName: id, ccmId: team })) });
@@ -2415,6 +2516,35 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
           vehicleId: `vehicle-${id}`, physicalVehicleId: `physical-${id}`, ccmId: team,
           visitDate: new Date('2025-01-15T00:00:00Z'),
         }))) });
+        if (fullScale) {
+          await admin.query(`INSERT INTO customers (id, "customerCode", "fullName", "ccmId", "updatedAt")
+            SELECT 'scale-background-c-' || n, 'scale-background-c-' || n, 'Synthetic ' || n,
+              'navigation-background', now() FROM generate_series(1, 58057) n`);
+          await admin.query(`INSERT INTO physical_vehicles (id, vin, "updatedAt")
+            SELECT 'scale-background-p-' || n, 'VN' || lpad(n::text, 12, '0'), now()
+            FROM generate_series(1, 58057) n`);
+          await admin.query(`INSERT INTO vehicles (id, vin, "physicalVehicleId", "customerId", "ccmId", "updatedAt")
+            SELECT 'scale-background-v-' || n, 'VN' || lpad(n::text, 12, '0'),
+              'scale-background-p-' || n, 'scale-background-c-' || n, 'navigation-background', now()
+            FROM generate_series(1, 58057) n`);
+          await admin.query(`INSERT INTO master_call_lists (id, "customerName", "mobileNumber", vin, "ccmId", "ownerUserId", "vehicleId", "updatedAt")
+            SELECT 'scale-background-m-' || n, 'Synthetic ' || n, '123', 'VN' || lpad(n::text, 12, '0'),
+              'navigation-background', 'background-owner',
+              CASE WHEN n <= 58057 THEN 'scale-background-v-' || n END, now()
+            FROM generate_series(1, 78919) n`);
+          await admin.query(`INSERT INTO workshop_visits (id, "repairOrderNo", "normalizedRepairOrderNo",
+            "customerId", "vehicleId", "physicalVehicleId", "ccmId", "visitDate", "updatedAt")
+            SELECT 'scale-background-w-' || n, 'BACKGROUND-RO-' || n, 'BACKGROUND-RO-' || n,
+              'scale-background-c-' || ((n - 1) % 58057 + 1), 'scale-background-v-' || ((n - 1) % 58057 + 1),
+              'scale-background-p-' || ((n - 1) % 58057 + 1), 'navigation-background', '2025-01-15', now()
+            FROM generate_series(1, 379884) n`);
+          await admin.query('ANALYZE master_call_lists');
+          await admin.query('ANALYZE workshop_visits');
+          console.log(JSON.stringify({
+            kind: 'navigation-background-scale', syntheticMasterRows: 83919,
+            syntheticWorkshopVisits: 389984, teamMasterRows: 5000,
+          }));
+        }
         const now = new Date();
         const pagination = { limit: 100001, offset: 0, hasPagination: true };
         const filters = { creId: '', dueCategory: '', repairType: '', search: '' };
@@ -2513,6 +2643,54 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
           profileBeforeMs: median(profileBefore), profileAfterMs: median(profileAfter),
           searchMs: median(searchSamples),
         }));
+        const { loadCallListRecords, creDueWhere, getVisibilityWhere } = await import('../src/controllers/recordsController.js');
+        const dueAppointmentResults = [];
+        await prisma.$transaction(async (db) => {
+          for (const user of [owner, { id: 'navigation-scale-ccm', role: 'CCM', ccmId: team }]) {
+            const scope = user.role === 'CRE' ? creDueWhere(user.id, team) : getVisibilityWhere(user);
+            const where = { AND: [scope, { vin: { in: ids.slice(0, 500).map((id) => `VIN-${id}`) } }] };
+            const samples = { before: [], after: [] };
+            let expected;
+            for (let round = -1; round < 7; round += 1) {
+              const settings = round % 2 ? [true, false] : [false, true];
+              for (const navigationOnly of settings) {
+                const start = performance.now();
+                const records = await loadCallListRecords(where, now, user, {
+                  db, includeUpcomingAppointments: !navigationOnly,
+                });
+                const elapsed = performance.now() - start;
+                if (round >= 0) samples[navigationOnly ? 'after' : 'before'].push(elapsed);
+                if (!expected) expected = records;
+                else assert.deepEqual(records, expected);
+              }
+            }
+            assert.equal(expected.length, 500);
+            const concurrentStart = performance.now();
+            const concurrent = await Promise.all(Array.from({ length: 2 }, () => prisma.$transaction(
+              (connection) => loadCallListRecords(where, now, user, { db: connection, includeUpcomingAppointments: false }),
+              { isolationLevel: 'RepeatableRead', timeout: 120000 },
+            )));
+            const concurrentMs = performance.now() - concurrentStart;
+            for (const records of concurrent) assert.deepEqual(records, expected);
+            dueAppointmentResults.push({ role: user.role, beforeMs: median(samples.before), afterMs: median(samples.after), concurrentMs });
+          }
+        }, { isolationLevel: 'RepeatableRead', timeout: 120000 });
+        console.log(JSON.stringify({ kind: 'due-navigation-appointment-performance', rows: 500, results: dueAppointmentResults }));
+        const masterConcurrentResults = [];
+        for (const user of [owner, { id: 'navigation-scale-ccm', role: 'CCM', ccmId: team }]) {
+          const concurrentStart = performance.now();
+          const pages = await Promise.all(Array.from({ length: 2 }, () => prisma.$transaction(
+            (db) => loadCallListPageTwoPhase({
+              user, filters, pagination, now, today: now, db, navigationOnly: true,
+              runPage: (params) => runMasterCallListPagePrisma(db, params),
+            }),
+            { isolationLevel: 'RepeatableRead', timeout: 120000 },
+          )));
+          const concurrentMs = performance.now() - concurrentStart;
+          for (const page of pages) assert.deepEqual(page.records, lean.records);
+          masterConcurrentResults.push({ role: user.role, concurrentMs });
+        }
+        console.log(JSON.stringify({ kind: 'master-navigation-concurrent-performance', rows: 5000, results: masterConcurrentResults }));
         const first = lean.records[0];
         const start = performance.now();
         const created = await request(owner, 'POST', '/customer-navigation', {
@@ -2526,9 +2704,125 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
           rowId: id, customerId, vehicleId, milestoneId: null,
         })));
         console.log(JSON.stringify({ kind: 'cre-master-navigation-scale', rows: ids.length, legacyMs, leanMs, createMs, ccmFullMs, ccmLeanMs }));
+        await prisma.vehicle.updateMany({ where: { ccmId: team }, data: { saleDate: calendarDate(-120) } });
+        const freeIds = ids.slice(0, 500);
+        const warrantyIds = ids.slice(500, 1000);
+        for (const [subset, saleDate] of [[freeIds, calendarDate(-2)], [warrantyIds, calendarDate(-35)]]) {
+          await prisma.vehicle.updateMany({
+            where: { id: { in: subset.map((id) => `vehicle-${id}`) } }, data: { saleDate },
+          });
+        }
+        await prisma.freeServiceMilestone.createMany({ data: freeIds.map((id) => ({
+          id: `scale-milestone-${id}`, vehicleId: `vehicle-${id}`, physicalVehicleId: `physical-${id}`,
+          milestone: 1, dueDate: calendarDate(0), status: 'pending',
+        })) });
+        await prisma.followUp.createMany({ data: [
+          ...freeIds.map((id) => ({
+            id: `scale-followup-free-${id}`, customerId: id, vehicleId: `vehicle-${id}`,
+            milestoneId: `scale-milestone-${id}`, source: 'FREE_SERVICE', ccmId: team, creId: owner.id,
+            category: 'synthetic', followUpAt: now,
+          })),
+          ...warrantyIds.map((id) => ({
+            id: `scale-followup-warranty-${id}`, customerId: id, vehicleId: `vehicle-${id}`,
+            source: 'WARRANTY', ccmId: team, creId: owner.id, category: 'synthetic', followUpAt: now,
+          })),
+        ] });
+        const { loadFreeServiceList, loadWarrantyList } = await import('../src/controllers/serviceListsController.js');
+        const { getNavigationFollowUps, listFollowUps } = await import('../src/controllers/callWorkflowController.js');
+        const users = [
+          { ...owner, freeServiceEnabled: true, warrantyEnabled: true },
+          { id: 'navigation-scale-ccm', role: 'CCM', ccmId: team },
+        ];
+        const serviceSamples = [];
+        for (const user of users) {
+          for (const source of ['FREE_SERVICE', 'WARRANTY']) {
+            const samples = { before: [], after: [] };
+            let expected;
+            for (let round = -1; round < 3; round += 1) {
+              for (const navigationOnly of round % 2 ? [true, false] : [false, true]) {
+                const response = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
+                const start = performance.now();
+                await prisma.$transaction((db) => source === 'FREE_SERVICE'
+                  ? loadFreeServiceList({ user, query: {} }, response, { db, readOnly: true, navigationOnly })
+                  : loadWarrantyList({ user, query: {} }, response, db, { navigationOnly }),
+                { isolationLevel: 'RepeatableRead', timeout: 120000 });
+                const elapsed = performance.now() - start;
+                if (round >= 0) samples[navigationOnly ? 'after' : 'before'].push(elapsed);
+                assert.equal(response.statusCode, 200);
+                const identities = response.body.records.map(({ id, customerId, vehicleId }) => ({ id, customerId, vehicleId }));
+                if (!expected) expected = identities;
+                else assert.deepEqual(identities, expected);
+              }
+            }
+            assert.ok(expected.length >= 500);
+            const concurrentStart = performance.now();
+            const concurrent = await Promise.all(Array.from({ length: 2 }, async () => {
+              const response = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
+              await prisma.$transaction((db) => source === 'FREE_SERVICE'
+                ? loadFreeServiceList({ user, query: {} }, response, { db, readOnly: true, navigationOnly: true })
+                : loadWarrantyList({ user, query: {} }, response, db, { navigationOnly: true }),
+              { isolationLevel: 'RepeatableRead', timeout: 120000 });
+              assert.equal(response.statusCode, 200);
+              return response.body.records.map(({ id, customerId, vehicleId }) => ({ id, customerId, vehicleId }));
+            }));
+            const concurrentMs = performance.now() - concurrentStart;
+            for (const identities of concurrent) assert.deepEqual(identities, expected);
+            serviceSamples.push({ role: user.role, source, beforeMs: median(samples.before), afterMs: median(samples.after), concurrentMs });
+          }
+        }
+        console.log(JSON.stringify({ kind: 'service-navigation-performance', vehiclesPerList: 500, results: serviceSamples }));
+        const followUpSamples = [];
+        for (const user of users) {
+          for (const source of ['FREE_SERVICE', 'WARRANTY']) {
+            const samples = { before: [], after: [] };
+            let expected;
+            for (let round = -1; round < 3; round += 1) {
+              for (const navigationOnly of round % 2 ? [true, false] : [false, true]) {
+                const start = performance.now();
+                let rows;
+                if (navigationOnly) {
+                  const response = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
+                  await getNavigationFollowUps({ user, query: { source } }, response);
+                  assert.equal(response.statusCode, 200);
+                  rows = response.body.records;
+                } else {
+                  rows = [];
+                  let offset = 0;
+                  for (;;) {
+                    const response = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
+                    await listFollowUps({ user, query: { source, limit: '50', offset: String(offset) } }, response);
+                    assert.equal(response.statusCode, 200);
+                    rows.push(...response.body.followUps);
+                    if (!response.body.hasMore) break;
+                    offset += response.body.followUps.length;
+                  }
+                }
+                const elapsed = performance.now() - start;
+                if (round >= 0) samples[navigationOnly ? 'after' : 'before'].push(elapsed);
+                const identities = rows.map(({ id, vehicleId, milestoneId, customer }) => ({ id, vehicleId, milestoneId, customerId: customer.id }));
+                if (!expected) expected = identities;
+                else assert.deepEqual(identities, expected);
+              }
+            }
+            assert.equal(expected.length, 500);
+            const concurrentStart = performance.now();
+            const concurrent = await Promise.all(Array.from({ length: 2 }, async () => {
+              const response = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
+              await getNavigationFollowUps({ user, query: { source } }, response);
+              assert.equal(response.statusCode, 200);
+              return response.body.records.map(({ id, vehicleId, milestoneId, customer }) => ({ id, vehicleId, milestoneId, customerId: customer.id }));
+            }));
+            const concurrentMs = performance.now() - concurrentStart;
+            for (const identities of concurrent) assert.deepEqual(identities, expected);
+            followUpSamples.push({ role: user.role, source, beforeMs: median(samples.before), afterMs: median(samples.after), concurrentMs });
+          }
+        }
+        console.log(JSON.stringify({ kind: 'followup-navigation-performance', rowsPerList: 500, results: followUpSamples }));
       } finally {
         process.env.MASTER_CALL_LIST_SQL_ENABLED = 'false';
         await prisma.customerNavigationSequence.deleteMany({ where: { ownerId: owner.id } });
+        await prisma.followUp.deleteMany({ where: { ccmId: team } });
+        await prisma.freeServiceMilestone.deleteMany({ where: { vehicle: { ccmId: team } } });
         await prisma.masterCallList.deleteMany({ where: { ccmId: team } });
         await prisma.workshopVisit.deleteMany({ where: { ccmId: team } });
         await prisma.vehicle.deleteMany({ where: { ccmId: team } });
@@ -2537,6 +2831,7 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', { skip:
         await prisma.user.delete({ where: { id: owner.id } });
       }
     });
+    if (process.env.NAVIGATION_FULL_SCALE_TEST === '1' && process.env.NAVIGATION_SCALE_TEST === '1') return;
     await t.test('removing a list row does not revoke CCM customer access', async () => {
       const list = await request(ccm, 'GET', '/warranty?search=warranty');
       const [first, second] = list.body.records;

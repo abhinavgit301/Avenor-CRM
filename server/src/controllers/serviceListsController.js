@@ -24,6 +24,7 @@ import { canAccessServiceSource } from '../utils/creServicePermissions.js';
 import { creCustomerWhere, creVehicleWhere } from '../utils/creAccess.js';
 import { filterServiceListRecords, paginateRecords, parsePagination } from '../utils/pagination.js';
 import { readByIdBatches } from '../utils/readByIdBatches.js';
+import { traceDashboardPhase } from '../utils/dashboardTrace.js';
 import { creDueWhere, getVisibilityWhere, loadCallListRecords } from './recordsController.js';
 
 function scopeFor(user) {
@@ -102,7 +103,7 @@ export function getFreeServiceList(req, res) {
   return loadFreeServiceList(req, res);
 }
 
-export async function loadFreeServiceList(req, res, { readOnly = false, db = prisma } = {}) {
+export async function loadFreeServiceList(req, res, { readOnly = false, navigationOnly = false, db = prisma, trace = null } = {}) {
   if (!canAccessServiceSource(req.user, 'FREE_SERVICE')) {
     return res.status(403).json({ message: 'You do not have permission to access Free Service.' });
   }
@@ -119,10 +120,10 @@ export async function loadFreeServiceList(req, res, { readOnly = false, db = pri
       { vehicle: { is: { OR: [{ saleDate: null }, ...freeServiceSaleDateRanges(today).map((range) => ({ saleDate: range }))] } } },
     ],
   };
-  const records = await loadCallListRecords(freeServiceScope, now, req.user, {
+  const records = await traceDashboardPhase(trace, 'service_record_loading', () => loadCallListRecords(freeServiceScope, now, req.user, {
     includeUpcomingAppointments: false,
     db,
-  });
+  }));
   const { dated, dataIssues } = splitBySaleDate(records, now);
   const freePhaseVehicles = dated.filter(({ record }) => getServiceLifecycle(record, now).phase === 'free');
   const workflowWhere = workflowVisibilityWhere(req.user);
@@ -133,9 +134,9 @@ export async function loadFreeServiceList(req, res, { readOnly = false, db = pri
     saleDate,
     workshopVisits: record.workshopVisits,
   }));
-  const syncedMilestones = readOnly
-    ? await readFreeServiceMilestones(milestoneVehicles, db, now)
-    : await syncFreeServiceMilestones(milestoneVehicles, db);
+  const syncedMilestones = await traceDashboardPhase(trace, 'service_milestones', () => readOnly
+    ? readFreeServiceMilestones(milestoneVehicles, db, now)
+    : syncFreeServiceMilestones(milestoneVehicles, db));
   const milestones = filterMilestoneCompletionByVisits(
     syncedMilestones,
     freePhaseVehicles.map(({ record, saleDate }) => ({ ...record, saleDate })),
@@ -143,11 +144,11 @@ export async function loadFreeServiceList(req, res, { readOnly = false, db = pri
   const visibleMilestones = milestones.filter((milestone) => milestone.status === 'pending'
     && isFreeServiceListVisible(milestone.dueDate, today));
   const allOpenFollowUps = req.query.followUpStatus
-    ? await readByIdBatches(visibleMilestones.map(({ id }) => id), (ids) => db.followUp.findMany({
+    ? await traceDashboardPhase(trace, 'service_workflow_filters', () => readByIdBatches(visibleMilestones.map(({ id }) => id), (ids) => db.followUp.findMany({
       where: { ...workflowWhere, source: 'FREE_SERVICE', status: 'pending', milestoneId: { in: ids } },
       orderBy: { followUpAt: 'asc' },
       select: { id: true, milestoneId: true, followUpAt: true },
-    }))
+    })))
     : [];
   const openFollowUpByMilestone = latestBy(allOpenFollowUps, 'milestoneId');
   const byVehicle = new Map(freePhaseVehicles.map((entry) => [entry.record.vehicleId, entry]));
@@ -173,6 +174,7 @@ export async function loadFreeServiceList(req, res, { readOnly = false, db = pri
   const filtered = filterServiceListRecords(rows, req.query);
   if (filtered.error) return res.status(400).json({ message: filtered.error });
   const page = pagination.hasPagination ? paginateRecords(filtered.records, pagination) : { records: filtered.records };
+  if (navigationOnly) return res.json({ ...page, dataIssues, asOf: zonedDateKey(now) });
   const ids = page.records.map((record) => record.milestoneId);
   // Preserve the legacy page-detail fallback when no pending Free Service follow-up exists anywhere in scope.
   const hasOpenFreeServiceFollowUps = allOpenFollowUps.length > 0
@@ -213,7 +215,7 @@ export function getWarrantyList(req, res) {
   return loadWarrantyList(req, res);
 }
 
-export async function loadWarrantyList(req, res, db = prisma) {
+export async function loadWarrantyList(req, res, db = prisma, { navigationOnly = false, trace = null } = {}) {
   if (!canAccessServiceSource(req.user, 'WARRANTY')) {
     return res.status(403).json({ message: 'You do not have permission to access Warranty.' });
   }
@@ -231,10 +233,10 @@ export async function loadWarrantyList(req, res, db = prisma) {
       { vehicle: { is: { OR: [{ saleDate: null }, { saleDate: warrantySaleDateRange(today) }] } } },
     ],
   };
-  const records = await loadCallListRecords(warrantyScope, now, req.user, {
+  const records = await traceDashboardPhase(trace, 'service_record_loading', () => loadCallListRecords(warrantyScope, now, req.user, {
     includeUpcomingAppointments: false,
     db,
-  });
+  }));
   const { dated, dataIssues } = splitBySaleDate(records, now);
   const workflowWhere = workflowVisibilityWhere(req.user);
 
@@ -245,14 +247,14 @@ export async function loadWarrantyList(req, res, db = prisma) {
   const followUpStatusRequested = Boolean(String(req.query.followUpStatus || '').trim());
   const allVehicleIds = callable.map((entry) => entry.record.vehicleId);
   const [statusCalls, statusFollowUps] = allVehicleIds.length
-    ? await Promise.all([
+    ? await traceDashboardPhase(trace, 'service_workflow_filters', () => Promise.all([
       contactStatusRequested
         ? readByIdBatches(allVehicleIds, (ids) => db.callLog.findMany({ where: { ...workflowWhere, vehicleId: { in: ids }, callSource: 'WARRANTY' }, orderBy: { createdAt: 'desc' }, select: { vehicleId: true, outcome: true, createdAt: true, callSource: true } }))
         : Promise.resolve([]),
       followUpStatusRequested
         ? readByIdBatches(allVehicleIds, (ids) => db.followUp.findMany({ where: { ...workflowWhere, vehicleId: { in: ids }, source: 'WARRANTY', status: 'pending' }, orderBy: { followUpAt: 'asc' }, select: { id: true, vehicleId: true, followUpAt: true } }))
         : Promise.resolve([]),
-    ])
+    ]))
     : [[], []];
   const callsByVehicle = new Map();
   for (const call of statusCalls) {
@@ -280,6 +282,7 @@ export async function loadWarrantyList(req, res, db = prisma) {
   const filtered = filterServiceListRecords(rows, req.query);
   if (filtered.error) return res.status(400).json({ message: filtered.error });
   const page = pagination.hasPagination ? paginateRecords(filtered.records, pagination) : { records: filtered.records };
+  if (navigationOnly) return res.json({ ...page, dataIssues, asOf: zonedDateKey(now) });
   const pageVehicleIds = page.records.map((record) => record.vehicleId);
   const [pageCalls, pageFollowUps] = pageVehicleIds.length
     ? await Promise.all([

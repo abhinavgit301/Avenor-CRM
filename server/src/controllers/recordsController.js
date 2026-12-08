@@ -54,6 +54,7 @@ const CALL_LIST_SELECTION_CHUNK_SIZE = 500;
 const DUE_TRACE = Symbol('dueTrace');
 const DUE_AS_OF = Symbol('dueAsOf');
 const DUE_BYPASS_CACHE = Symbol('dueBypassCache');
+const DUE_NAVIGATION = Symbol('dueNavigation');
 const DUE_CONSISTENT_READ_TIMEOUT_MS = 60 * 1000;
 const DUE_CONSISTENT_READ_MAX_WAIT_MS = 2 * 1000;
 
@@ -1247,6 +1248,7 @@ async function readCallList(req, res, navigation, db = prisma) {
           pagination: paginationResult,
           db,
           navigationOnly: navigation,
+          trace: req.navigationTrace,
           runPage: (params) => runMasterCallListPagePrisma(db, params),
         });
         // Not cached: a forbidden team request must be re-evaluated against the current GM team list.
@@ -1266,14 +1268,14 @@ async function readCallList(req, res, navigation, db = prisma) {
   );
   if (scope.error) return res.status(403).json({ message: scope.error });
   const cacheKey = `${req.user?.id}|${role}|${req.user?.ccmId || ''}|${JSON.stringify(req.query)}`;
-  const response = await loadPage(cacheKey, () => loadCallListPageResponse({
+  const response = await traceDashboardPhase(req.navigationTrace, 'master_legacy_loading', () => loadPage(cacheKey, () => loadCallListPageResponse({
     user: req.user,
     scope,
     pagination: paginationResult,
     filters: validated.filters,
     narrowDueCandidates: lifecycleDueFilter && isMasterCallListDueCandidateEnabled(),
     db,
-  }), { kind: 'master', ccmId: cacheScopeCcm(req.user) });
+  }), { kind: 'master', ccmId: cacheScopeCcm(req.user) }));
   return res.json(response);
 }
 
@@ -1290,68 +1292,72 @@ export async function loadCallListPageTwoPhase({
   db = prisma,
   runPage,
   navigationOnly = false,
+  trace = null,
 }) {
   const role = normalizeRole(user?.role);
   if (role === 'FREE_SERVICE_CRE') return { error: 'Free-Service CRE accounts cannot access the Master Call List.' };
-  const page = await runPage({ user, filters, pagination, requestedCcmId, now, today, options });
+  const page = await traceDashboardPhase(trace, 'master_sql_selection', () =>
+    runPage({ user, filters, pagination, requestedCcmId, now, today, options }));
   if (page.forbidden) return { error: 'You are not permitted to view this CCM team.' };
 
   // The SQL page already selects the canonical, filtered order; navigation needs only its identities.
   if (navigationOnly) {
-    if (page.total > 100000) {
-      return { records: [], total: page.total, limit: pagination.limit, offset: pagination.offset, hasMore: true };
-    }
-    if (role !== 'CCM' && page.queueIds.length) throw new Error('Unexpected allocation queue in Master Call List page.');
-    const queueIds = new Set(page.queueIds);
-    const byId = new Map();
-    const canonicalKeys = new Set();
-    for (const ids of splitIntoChunks(page.ids.filter((id) => !queueIds.has(id)), NAVIGATION_ID_QUERY_CHUNK_SIZE)) {
-      const rows = await db.masterCallList.findMany({
-        where: { AND: [getVisibilityWhere(user), { id: { in: ids } }] },
-        select: {
-          id: true, vin: true, ccmId: true,
-          vehicle: { select: { id: true, customerId: true, physicalVehicle: { select: { deactivatedAt: true } } } },
-        },
-      });
-      for (const row of await activeMasterRows(rows, db)) {
-        const key = `${row.ccmId}\u0000${row.vin}`;
-        if (canonicalKeys.has(key)) throw new Error('Duplicate canonical Master Call List entry.');
-        canonicalKeys.add(key);
-        byId.set(row.id, { id: row.id, customerId: row.vehicle?.customerId || null, vehicleId: row.vehicle?.id || null });
+    return traceDashboardPhase(trace, 'master_identity_loading', async () => {
+      if (page.total > 100000) {
+        return { records: [], total: page.total, limit: pagination.limit, offset: pagination.offset, hasMore: true };
       }
-    }
-    for (const ids of splitIntoChunks(page.queueIds, NAVIGATION_ID_QUERY_CHUNK_SIZE)) {
-      const allocationIds = ids.map((id) => {
-        if (!id.startsWith('allocation:')) throw new Error('Invalid allocation queue ID in Master Call List page.');
-        return id.slice('allocation:'.length);
-      });
-      const allocations = await db.allocation.findMany({
-        where: {
-          id: { in: allocationIds }, ccmId: user?.ccmId || 'no-access', status: 'assigned', creId: null,
-          vehicle: { is: activePhysicalVehicleWhere },
-        },
-        select: { id: true, ccmId: true, vehicle: { select: { id: true, vin: true, customerId: true } } },
-      });
-      for (const allocation of allocations) {
-        const key = `${allocation.ccmId}\u0000${allocation.vehicle.vin}`;
-        if (!allocation.vehicle.vin || canonicalKeys.has(key)) throw new Error('Duplicate or invalid canonical Master Call List entry.');
-        canonicalKeys.add(key);
-        const id = `allocation:${allocation.id}`;
-        byId.set(id, { id, customerId: allocation.vehicle.customerId || null, vehicleId: allocation.vehicle.id });
+      if (role !== 'CCM' && page.queueIds.length) throw new Error('Unexpected allocation queue in Master Call List page.');
+      const queueIds = new Set(page.queueIds);
+      const byId = new Map();
+      const canonicalKeys = new Set();
+      for (const ids of splitIntoChunks(page.ids.filter((id) => !queueIds.has(id)), NAVIGATION_ID_QUERY_CHUNK_SIZE)) {
+        const rows = await db.masterCallList.findMany({
+          where: { AND: [getVisibilityWhere(user), { id: { in: ids } }] },
+          select: {
+            id: true, vin: true, ccmId: true,
+            vehicle: { select: { id: true, customerId: true, physicalVehicle: { select: { deactivatedAt: true } } } },
+          },
+        });
+        for (const row of await activeMasterRows(rows, db)) {
+          const key = `${row.ccmId}\u0000${row.vin}`;
+          if (canonicalKeys.has(key)) throw new Error('Duplicate canonical Master Call List entry.');
+          canonicalKeys.add(key);
+          byId.set(row.id, { id: row.id, customerId: row.vehicle?.customerId || null, vehicleId: row.vehicle?.id || null });
+        }
       }
-    }
-    const missing = page.ids.filter((id) => !byId.has(id));
-    if (missing.length) {
-      throw Object.assign(
-        new Error(`Master Call List page could not be assembled: ${missing.length} selected record(s) were not loadable.`),
-        { code: 'MASTER_CALL_LIST_PAGE_INCOMPLETE', missingIds: missing },
-      );
-    }
-    return {
-      records: page.ids.map((id) => byId.get(id)),
-      total: page.total, limit: pagination.limit, offset: pagination.offset,
-      hasMore: pagination.offset + page.ids.length < page.total,
-    };
+      for (const ids of splitIntoChunks(page.queueIds, NAVIGATION_ID_QUERY_CHUNK_SIZE)) {
+        const allocationIds = ids.map((id) => {
+          if (!id.startsWith('allocation:')) throw new Error('Invalid allocation queue ID in Master Call List page.');
+          return id.slice('allocation:'.length);
+        });
+        const allocations = await db.allocation.findMany({
+          where: {
+            id: { in: allocationIds }, ccmId: user?.ccmId || 'no-access', status: 'assigned', creId: null,
+            vehicle: { is: activePhysicalVehicleWhere },
+          },
+          select: { id: true, ccmId: true, vehicle: { select: { id: true, vin: true, customerId: true } } },
+        });
+        for (const allocation of allocations) {
+          const key = `${allocation.ccmId}\u0000${allocation.vehicle.vin}`;
+          if (!allocation.vehicle.vin || canonicalKeys.has(key)) throw new Error('Duplicate or invalid canonical Master Call List entry.');
+          canonicalKeys.add(key);
+          const id = `allocation:${allocation.id}`;
+          byId.set(id, { id, customerId: allocation.vehicle.customerId || null, vehicleId: allocation.vehicle.id });
+        }
+      }
+      const missing = page.ids.filter((id) => !byId.has(id));
+      if (missing.length) {
+        throw Object.assign(
+          new Error(`Master Call List page could not be assembled: ${missing.length} selected record(s) were not loadable.`),
+          { code: 'MASTER_CALL_LIST_PAGE_INCOMPLETE', missingIds: missing },
+        );
+      }
+      return {
+        records: page.ids.map((id) => byId.get(id)),
+        total: page.total, limit: pagination.limit, offset: pagination.offset,
+        hasMore: pagination.offset + page.ids.length < page.total,
+      };
+    });
   }
 
   const queueIds = new Set(page.queueIds);
@@ -1672,7 +1678,7 @@ function expiredFreeServiceSaleDateCandidates(saleDateRanges) {
 // Candidate windows include physical visits and sale dates whose third Free Service expiry can
 // fall in an exact cohort month. Lifecycle classification remains authoritative after loading.
 export async function loadDueCohorts(where, asOf = new Date(), user = null, {
-  db = prisma, trace = null, maxCandidateVins = null, maxCandidateRows = null,
+  db = prisma, trace = null, navigationOnly = false, maxCandidateVins = null, maxCandidateRows = null,
   maxDetailRowsPerChunk = null, maxVisitsPerVehicle = null, maxVisitsPerChunk = null, maxDueRecords = null,
 } = {}) {
   for (const [name, value] of Object.entries({
@@ -1717,7 +1723,8 @@ export async function loadDueCohorts(where, asOf = new Date(), user = null, {
     const lifecycleByRecord = new WeakMap();
     const records = await traceDashboardPhase(trace, 'record_loading', () =>
       loadCallListRecords({ AND: [where, { vin: { in: chunk } }] }, asOf, user, {
-        db, maxSourceRows: maxDetailRowsPerChunk, maxVisitsPerVehicle, maxVisitsPerLoad: maxVisitsPerChunk,
+        db, includeUpcomingAppointments: !navigationOnly,
+        maxSourceRows: maxDetailRowsPerChunk, maxVisitsPerVehicle, maxVisitsPerLoad: maxVisitsPerChunk,
         lifecycleByRecord,
       }));
     const classified = await traceDashboardPhase(trace, 'cohort_classification', () =>
@@ -1773,8 +1780,9 @@ export async function getNavigationDueCallList(req, res) {
 }
 
 async function readDueCallList(req, res, navigation) {
-  const trace = createTimingTrace('due_call_list', process.env.DUE_CALL_LIST_TIMING_LOG);
+  const trace = req.navigationTrace || createTimingTrace('due_call_list', process.env.DUE_CALL_LIST_TIMING_LOG);
   req[DUE_AS_OF] = new Date(Date.now());
+  req[DUE_NAVIGATION] = navigation;
   if (req.query.fresh === '1') invalidateCallListCache({ ccmIds: [cacheScopeCcm(req.user)], kinds: ['master'] });
   req[DUE_BYPASS_CACHE] = navigation || req.query.fresh === '1' || process.env.DUE_CALL_LIST_CACHE_BYPASS === 'true'
     || isDueConsistentReadsEnabled();
@@ -1793,6 +1801,7 @@ async function readDueCallList(req, res, navigation) {
     delete req[DUE_TRACE];
     delete req[DUE_AS_OF];
     delete req[DUE_BYPASS_CACHE];
+    delete req[DUE_NAVIGATION];
   }
 }
 
@@ -1817,7 +1826,9 @@ async function loadDueCallListResponse(req, res) {
     : creDueWhere(req.user?.id, req.user?.ccmId);
   const asOf = req[DUE_AS_OF];
   const trace = req[DUE_TRACE];
-  const loadCohorts = (db = prisma) => loadDueCohorts(where, asOf, req.user, { db, trace });
+  const loadCohorts = (db = prisma) => loadDueCohorts(where, asOf, req.user, {
+    db, trace, navigationOnly: req[DUE_NAVIGATION],
+  });
   const cohorts = await traceDashboardPhase(trace, 'cohort_cache', () => (
     req[DUE_BYPASS_CACHE]
       ? traceDashboardPhase(trace, 'consistent_read', () => prisma.$transaction(async (transaction) => {

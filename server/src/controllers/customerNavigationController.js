@@ -19,6 +19,11 @@ import { createTimingTrace, traceDashboardPhase } from '../utils/dashboardTrace.
 
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const MAX_ROWS = 100000;
+const NAVIGATION_LISTS = [
+  'master', 'due_6_month', 'due_1_year', 'free_service', 'warranty',
+  'follow_up_free_service', 'follow_up_warranty',
+];
+const NAVIGATION_ROLES = ['ADMIN', 'GM', 'CCM', 'CRE', 'FREE_SERVICE_CRE'];
 const SERVICE_FILTERS = [
   'milestone', 'graceStatus', 'contactStatus', 'assigneeId', 'followUpStatus',
   'saleFrom', 'saleTo', 'dueFrom', 'dueTo', 'expiryFrom', 'expiryTo',
@@ -27,6 +32,24 @@ const FOLLOW_UP_DATE_FILTERS = [
   'dateYear', 'dateMonth', 'dateDay', 'saleFrom', 'saleTo', 'dueFrom', 'dueTo',
   'expiryFrom', 'expiryTo', 'followUpFrom', 'followUpTo',
 ];
+
+function activeFilterNames(filters) {
+  if (!filters || typeof filters !== 'object' || Array.isArray(filters)) return [];
+  const active = (value) => typeof value === 'string' ? Boolean(value.trim()) : value !== undefined && value !== null;
+  const names = ['search', 'dueCategory', 'repairType', 'creId', 'ccmId']
+    .filter((key) => active(filters[key]));
+  for (const [group, keys] of [
+    ['serviceListFilters', [...SERVICE_FILTERS, 'pastDueOnly']],
+    ['followUpDateFilters', FOLLOW_UP_DATE_FILTERS],
+  ]) {
+    const values = filters[group];
+    if (!values || typeof values !== 'object' || Array.isArray(values)) continue;
+    for (const key of keys) {
+      if (key === 'pastDueOnly' ? values[key] === 'true' : active(values[key])) names.push(`${group}.${key}`);
+    }
+  }
+  return names;
+}
 
 function scope(user) {
   return {
@@ -102,7 +125,7 @@ async function capture(handler, req) {
   return { status, body };
 }
 
-async function readList(user, list, filters) {
+async function readList(user, list, filters, trace) {
   const query = listQuery(list, filters);
   if (!query) return { error: 'Invalid navigation list or filters.', status: 400 };
   const isFollowUpList = ['follow_up_free_service', 'follow_up_warranty'].includes(list);
@@ -114,12 +137,12 @@ async function readList(user, list, filters) {
   }
   const handler = list === 'master' ? getNavigationMasterList
     : list === 'free_service' ? (req, res) => withNavigationListSnapshot(
-      (transaction) => loadFreeServiceList(req, res, { readOnly: true, db: transaction }), res,
+      (transaction) => loadFreeServiceList(req, res, { readOnly: true, navigationOnly: true, db: transaction, trace }), res,
     )
       : list === 'warranty' ? (req, res) => withNavigationListSnapshot(
-        (transaction) => loadWarrantyList(req, res, transaction), res,
+        (transaction) => loadWarrantyList(req, res, transaction, { navigationOnly: true, trace }), res,
       ) : isFollowUpList ? getNavigationFollowUps : getNavigationDueCallList;
-  const result = await capture(handler, { user, query });
+  const result = await capture(handler, { user, query, navigationTrace: trace });
   if (result.status !== 200) return { error: result.body?.message || 'List unavailable.', status: result.status };
   if (!Array.isArray(result.body?.records)) throw new Error('Navigation list response is invalid.');
   if (result.body.records.length > MAX_ROWS || result.body.hasMore) {
@@ -295,8 +318,13 @@ export async function createCustomerNavigation(req, res) {
   }
   const user = await currentUser(req.user.id);
   if (!user) return res.status(401).json({ message: 'Account is unavailable.' });
-  const trace = createTimingTrace('customer_navigation_create', process.env.CUSTOMER_NAVIGATION_TIMING_LOG);
-  const result = await traceDashboardPhase(trace, 'list_snapshot', () => readList(user, origin.list, origin.filters));
+  const role = String(user.role || '').toUpperCase();
+  const trace = createTimingTrace('customer_navigation_create', process.env.CUSTOMER_NAVIGATION_TIMING_LOG, {
+    list: NAVIGATION_LISTS.includes(origin.list) ? origin.list : 'invalid',
+    role: NAVIGATION_ROLES.includes(role) ? role : 'other',
+    filterKeys: activeFilterNames(origin.filters),
+  });
+  const result = await traceDashboardPhase(trace, 'list_snapshot', () => readList(user, origin.list, origin.filters, trace));
   if (result.error) return response(res, result);
   let position = result.entries.findIndex((entry) => entry.rowId === origin.rowId && entry.customerId === customerId);
   if (position < 0 && origin.list === 'free_service'

@@ -59,7 +59,7 @@ Do not configure `DATABASE_URL`, backend `.env`, JWT keys, or database passwords
 
 Customer navigation has two independent gates: the repository variable above controls the client build, while the API also requires `CUSTOMER_NAVIGATION_ENABLED=true` in the protected runtime `shared/backend.env`. Configure the server gate separately through the authorized backend-configuration process; do not put it in GitHub or have the release workflow modify the protected environment file. Setting only one gate does not enable navigation end to end.
 
-For latency diagnosis, optional backend setting `CUSTOMER_NAVIGATION_TIMING_LOG=true` logs navigation phase durations without customer IDs or filter values. Creation reports list snapshot, customer preflight and sequence insertion separately; validate/next/previous report their total navigation phase. Use the authorized backend-configuration process for runtime changes.
+For latency diagnosis, optional backend setting `CUSTOMER_NAVIGATION_TIMING_LOG=true` logs navigation phase durations without customer IDs or filter values. Creation reports the list type, role, active filter names, list snapshot, customer preflight, sequence insertion, and list-specific sub-phases under one request ID. Master SQL selection and identity loading, due candidate selection and record loading, service record and milestone loading, and follow-up loading can be compared separately. Validate/next/previous report their total navigation phase. Use the authorized backend-configuration process for runtime changes.
 
 ## VPS prerequisites (manual; not performed here)
 

@@ -5,16 +5,17 @@ export function createDashboardTrace(env = process.env) {
   return createTimingTrace('dashboard_summary', env.DASHBOARD_TIMING_LOG);
 }
 
-export function createTimingTrace(component, enabled) {
+export function createTimingTrace(component, enabled, context = {}) {
   if (String(enabled || '').trim().toLowerCase() !== 'true') return null;
   const requestId = randomUUID();
   const started = performance.now();
   return {
     start(phase) {
       const phaseStarted = performance.now();
-      console.info(JSON.stringify({ component, event: 'phase_start', requestId, phase }));
+      console.info(JSON.stringify({ component, ...context, event: 'phase_start', requestId, phase }));
       return (outcome) => console.info(JSON.stringify({
         component,
+        ...context,
         event: 'phase_end',
         requestId,
         phase,
@@ -26,6 +27,7 @@ export function createTimingTrace(component, enabled) {
     counts(candidateVins, oneYearRecords, sixMonthRecords) {
       console.info(JSON.stringify({
         component, event: 'cohort_counts', requestId,
+        ...context,
         candidateVins, oneYearRecords, sixMonthRecords,
         elapsedMs: Math.round(performance.now() - started),
       }));

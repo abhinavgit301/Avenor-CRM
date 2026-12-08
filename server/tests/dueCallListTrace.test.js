@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prisma } from '../src/config/prisma.js';
-import { getDueCallList, isDueConsistentReadsEnabled, loadDueCohorts } from '../src/controllers/recordsController.js';
+import { getDueCallList, getNavigationDueCallList, isDueConsistentReadsEnabled, loadDueCohorts } from '../src/controllers/recordsController.js';
 import { invalidateCallListCache } from '../src/utils/callListCache.js';
 import { createTimingTrace } from '../src/utils/dashboardTrace.js';
 
@@ -25,6 +25,49 @@ function mockConsistentDueTransaction(t) {
   t.after(() => { prisma.$transaction = originalTransaction; });
   return calls;
 }
+
+test('due navigation retains filtered identities without loading display-only appointments', async (t) => {
+  const originalFindMany = prisma.masterCallList.findMany;
+  t.after(() => { prisma.masterCallList.findMany = originalFindMany; });
+  mockConsistentDueTransaction(t);
+  t.mock.method(Date, 'now', () => new Date(2026, 10, 15, 12).getTime());
+  const appointment = { id: 'appointment', scheduledAt: new Date(2026, 10, 16), status: 'CONFIRMED' };
+  const row = {
+    id: 'm', vin: 'vin', ccmId: 'team', ownerUserId: null, createdAt: new Date(2025, 0, 1),
+    customerName: 'Test', mobileNumber: '', status: 'pending', registrationNumber: null,
+    vehicle: {
+      id: 'v', customerId: 'c', model: null, saleDate: null, registrationNumber: null,
+      physicalVehicleId: 'p', allocations: [], monthlyDataEntries: [],
+      physicalVehicle: { deactivatedAt: null, workshopVisits: [{
+        id: 'visit', visitDate: new Date(2025, 10, 10), ccmId: null,
+        importedDetails: { workType: 'Paid Service' },
+      }] },
+    },
+  };
+  const detailSelections = [];
+  prisma.masterCallList.findMany = async ({ select }) => {
+    if (!select.vehicle) return [{ id: row.id, vin: row.vin }];
+    detailSelections.push(select.vehicle.select);
+    return [{
+      ...row,
+      vehicle: {
+        ...row.vehicle,
+        ...(select.vehicle.select.appointments ? { appointments: [appointment], customer: { appointments: [] } } : {}),
+      },
+    }];
+  };
+  const req = () => ({ user: { id: 'u', role: 'CCM', ccmId: 'team' }, query: { window: '1y', search: 'vin' } });
+  const regular = response();
+  const navigation = response();
+  await getDueCallList(req(), regular);
+  await getNavigationDueCallList(req(), navigation);
+  const identities = (res) => res.body.records.map(({ id, customerId, vehicleId }) => ({ id, customerId, vehicleId }));
+  assert.deepEqual(identities(navigation), identities(regular));
+  assert.equal(regular.body.records[0].scheduledAppointment.id, appointment.id);
+  assert.ok(detailSelections[0].appointments);
+  assert.equal(detailSelections[1].appointments, undefined);
+  assert.equal(detailSelections[1].customer, undefined);
+});
 
 test('due request tracing preserves responses and excludes request data on misses and hits', async (t) => {
   const originalFlag = process.env.DUE_CALL_LIST_TIMING_LOG;

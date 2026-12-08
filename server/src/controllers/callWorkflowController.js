@@ -34,6 +34,7 @@ import { classifyServiceDue } from '../utils/serviceDue.js';
 import { lockCcmAllocationTeam } from '../utils/customerAllocation.js';
 import { lockPhysicalVehicles } from '../utils/physicalVehicleMilestones.js';
 import { lockCallableVehicle } from '../utils/deactivationEligibility.js';
+import { traceDashboardPhase } from '../utils/dashboardTrace.js';
 
 function normalizeRole(role) {
   const value = String(role || '').toUpperCase();
@@ -1292,30 +1293,23 @@ export async function getNavigationFollowUps(req, res) {
       await transaction.$executeRaw`SET TRANSACTION READ ONLY`;
       await transaction.$executeRaw`SET LOCAL statement_timeout = '60s'`;
       await transaction.$executeRaw`SET LOCAL idle_in_transaction_session_timeout = '60s'`;
-      const followUps = [];
-      let offset = 0;
-      for (;;) {
-        const captured = {
-          statusCode: 200,
-          status(code) { this.statusCode = code; return this; },
-          json(body) { this.body = body; return this; },
-        };
-        await loadListFollowUps({
-          ...req,
-          query: { ...req.query, limit: '50', offset: String(offset) },
-        }, captured, transaction, { includeServiceRecords: false });
-        if (captured.statusCode !== 200) return { statusCode: captured.statusCode, body: captured.body };
-        if (!Array.isArray(captured.body?.followUps)) {
-          throw new Error('Follow-up navigation query returned an invalid response.');
-        }
-        followUps.push(...captured.body.followUps);
-        if (followUps.length > 100000) {
-          return { statusCode: 413, body: { message: 'This follow-up list is too large for navigation.' } };
-        }
-        if (!captured.body.hasMore) break;
-        offset += captured.body.followUps.length;
+      const captured = {
+        statusCode: 200,
+        status(code) { this.statusCode = code; return this; },
+        json(body) { this.body = body; return this; },
+      };
+      await traceDashboardPhase(req.navigationTrace, 'followup_loading', () => loadListFollowUps({
+        ...req,
+        query: { ...req.query, limit: '50', offset: '0' },
+      }, captured, transaction, { includeServiceRecords: false, navigationOnly: true }));
+      if (captured.statusCode !== 200) return { statusCode: captured.statusCode, body: captured.body };
+      if (!Array.isArray(captured.body?.followUps)) {
+        throw new Error('Follow-up navigation query returned an invalid response.');
       }
-      return { statusCode: 200, body: { records: followUps, hasMore: false } };
+      if (captured.body.followUps.length > 100000 || captured.body.hasMore) {
+        return { statusCode: 413, body: { message: 'This follow-up list is too large for navigation.' } };
+      }
+      return { statusCode: 200, body: { records: captured.body.followUps, hasMore: false } };
     }, { isolationLevel: 'RepeatableRead', timeout: 60000, maxWait: 2000 });
     return res.status(result.statusCode).json(result.body);
   } catch (error) {
@@ -1326,7 +1320,7 @@ export async function getNavigationFollowUps(req, res) {
   }
 }
 
-async function loadListFollowUps(req, res, db, { includeServiceRecords = true } = {}) {
+async function loadListFollowUps(req, res, db, { includeServiceRecords = true, navigationOnly = false } = {}) {
   const source = req.query.source ? String(req.query.source).trim().toUpperCase() : null;
   if (source && !['SERVICE', 'FREE_SERVICE', 'WARRANTY'].includes(source)) {
     return res.status(400).json({ message: 'Follow-up source is invalid.' });
@@ -1334,8 +1328,9 @@ async function loadListFollowUps(req, res, db, { includeServiceRecords = true } 
   if (source && !canAccessServiceSource(req.user, source)) {
     return res.status(403).json({ message: 'You do not have permission to access this follow-up category.' });
   }
-  const pagination = parsePagination(req.query);
+  let pagination = parsePagination(req.query);
   if (pagination.error) return res.status(400).json({ message: pagination.error });
+  if (navigationOnly) pagination = { limit: 100001, offset: 0, hasPagination: true };
   const components = parseDateComponents(req.query);
   if (components.error) return res.status(400).json({ message: components.error });
   const search = String(req.query.search || '').trim().toLocaleLowerCase();
@@ -1422,19 +1417,21 @@ async function loadListFollowUps(req, res, db, { includeServiceRecords = true } 
     } : {}),
   };
   if (hasDateComponents(components.filters)) {
-    const result = await listFollowUpsByDateComponents(
+    const result = await traceDashboardPhase(req.navigationTrace, 'followup_date_filter', () => listFollowUpsByDateComponents(
       where, req.user, source, contactStatus, pagination, components.filters, db,
-    );
+    ));
     if (includeServiceRecords && source === 'SERVICE') {
       result.followUps = await addServiceRecordsToFollowUps(result.followUps, req.user, db);
     }
     return res.json(result);
   }
   if ((!source || source === 'FREE_SERVICE') && canAccessServiceSource(req.user, 'FREE_SERVICE')) {
-    where = await excludeIneligibleFreeServiceFollowUps(where, req.user, db);
+    where = await traceDashboardPhase(req.navigationTrace, 'followup_eligibility', () =>
+      excludeIneligibleFreeServiceFollowUps(where, req.user, db));
   }
   if (source === 'WARRANTY' && contactStatus) {
-    const result = await listWarrantyFollowUpsByContactStatus(where, req.user, contactStatus, pagination, db);
+    const result = await traceDashboardPhase(req.navigationTrace, 'followup_contact_filter', () =>
+      listWarrantyFollowUpsByContactStatus(where, req.user, contactStatus, pagination, db));
     if (!result.hasPagination) return res.json({ followUps: result.records });
     return res.json({
       followUps: result.records,
@@ -1445,6 +1442,13 @@ async function loadListFollowUps(req, res, db, { includeServiceRecords = true } 
     });
   }
   const orderBy = [{ followUpAt: 'asc' }, { id: 'asc' }];
+  if (navigationOnly) {
+    const followUps = await traceDashboardPhase(req.navigationTrace, 'followup_identity_query', () => db.followUp.findMany({
+      where, orderBy, take: pagination.limit,
+      select: { id: true, vehicleId: true, milestoneId: true, customer: { select: { id: true } } },
+    }));
+    return res.json({ followUps, hasMore: followUps.length > 100000 });
+  }
   if (pagination.hasPagination) {
     const [followUps, total] = await Promise.all([
       db.followUp.findMany({

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prisma } from '../src/config/prisma.js';
-import { getFreeServiceList, getWarrantyList } from '../src/controllers/serviceListsController.js';
+import { getFreeServiceList, getWarrantyList, loadFreeServiceList, loadWarrantyList } from '../src/controllers/serviceListsController.js';
 import { getVisibilityWhere } from '../src/controllers/recordsController.js';
 import { workshopToday } from '../src/utils/workshopTime.js';
 
@@ -111,6 +111,46 @@ test('Warranty contact-status filtering reads call history across the candidate 
   assert.deepEqual(calls.master[0].where.AND[0], getVisibilityWhere({ role: 'CCM', ccmId: 'ccm-test' }));
   assert.deepEqual(calls.callLog[0].where.vehicleId.in, ['vehicle-1', 'vehicle-2', 'vehicle-3']);
   assert.deepEqual(calls.followUp[0].where.vehicleId.in, [response.body.records[0].vehicleId]);
+});
+
+test('Warranty navigation preserves filtered identities without loading display-only details', async (t) => {
+  const calls = installPrismaMocks(t, callableRows());
+  const user = { id: 'warranty-navigation', role: 'CCM', ccmId: 'ccm-test' };
+  for (const query of [{}, { contactStatus: 'Not contacted', followUpStatus: 'notScheduled' }]) {
+    const regular = mockResponse();
+    await loadWarrantyList({ user, query }, regular);
+    calls.callLog.length = 0;
+    calls.followUp.length = 0;
+    const navigation = mockResponse();
+    await loadWarrantyList({ user, query }, navigation, prisma, { navigationOnly: true });
+    const identities = (response) => response.body.records.map(({ id, customerId, vehicleId }) => ({ id, customerId, vehicleId }));
+    assert.deepEqual(identities(navigation), identities(regular));
+    assert.equal(calls.callLog.length, query.contactStatus ? 1 : 0);
+    assert.equal(calls.followUp.length, query.followUpStatus ? 1 : 0);
+  }
+});
+
+test('Free Service navigation skips display-only details after applying follow-up filters', async (t) => {
+  const today = workshopToday(new Date());
+  const saleDate = new Date(today.getFullYear(), today.getMonth() - 2, today.getDate());
+  const row = masterRow('free-navigation', saleDate);
+  const calls = installPrismaMocks(t, [row]);
+  const original = prisma.freeServiceMilestone.findMany;
+  prisma.freeServiceMilestone.findMany = async () => [{
+    id: 'free-navigation-milestone', vehicleId: row.vehicle.id, physicalVehicleId: row.vehicle.physicalVehicleId,
+    milestone: 1, dueDate: today, status: 'pending',
+  }];
+  t.after(() => { prisma.freeServiceMilestone.findMany = original; });
+  const user = { id: 'free-navigation', role: 'CCM', ccmId: 'ccm-test' };
+  for (const query of [{}, { followUpStatus: 'notScheduled' }]) {
+    calls.callLog.length = 0;
+    calls.followUp.length = 0;
+    const navigation = mockResponse();
+    await loadFreeServiceList({ user, query }, navigation, { db: prisma, readOnly: true, navigationOnly: true });
+    assert.ok(navigation.body.records.some(({ milestoneId }) => milestoneId === 'free-navigation-milestone'));
+    assert.equal(calls.callLog.length, 0);
+    assert.equal(calls.followUp.length, query.followUpStatus ? 1 : 0);
+  }
 });
 
 test('Warranty status lookup batches large candidate sets and retains the team scope', async (t) => {
