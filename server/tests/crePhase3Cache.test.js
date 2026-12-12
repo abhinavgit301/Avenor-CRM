@@ -99,3 +99,24 @@ test('performance summary still rejects non-CRE roles without touching the cache
     assert.equal(state.loads, 0);
   });
 });
+
+test('CCM cannot retrieve the conversion metrics of a CRE outside their team', async () => {
+  await withStubs(async (state) => {
+    const original = prisma.user.findFirst;
+    let lookup;
+    prisma.user.findFirst = async ({ where }) => { lookup = where; return null; };
+    try {
+      const res = makeRes();
+      await getCrePerformanceSummary(request({ id: 'ccm-user', role: 'CCM', ccmId: 'ccm-a' }, {
+        creId: 'cre-b1',
+        range: 'month',
+      }), res);
+      assert.deepEqual(lookup, { id: 'cre-b1', role: 'CRE', ccmId: 'ccm-a' });
+      assert.equal(res.statusCode, 404);
+      assert.equal(state.loads, 0);
+      assert.equal(res.body.appointmentConversionRatePercent, undefined);
+    } finally {
+      prisma.user.findFirst = original;
+    }
+  });
+});

@@ -42,8 +42,37 @@ test('turnover card shows CRE and CCM results, honest states, and excludes Free-
     await card.waitFor();
     assert.match(await card.innerText(), /67%/);
     assert.match(await card.innerText(), /2 of 3 appointments/);
+    const conversion = page.locator('.performance-kpi').filter({ hasText: 'Appointment Conversion Rate' });
+    assert.match(await conversion.innerText(), /18%/);
+    assert.match(await conversion.innerText(), /18 appointments from 100 calls ever logged/);
+    await page.getByRole('button', { name: 'Day view', exact: true }).click();
+    assert.equal(await conversion.count(), 0);
+    assert.equal(await card.count(), 1);
+    await page.getByRole('button', { name: 'Month view', exact: true }).click();
     await page.getByRole('button', { name: 'CCM', exact: true }).click();
     assert.match(await card.innerText(), /67%/);
+    assert.match(await conversion.innerText(), /18%/);
+    await page.getByRole('button', { name: 'Day view', exact: true }).click();
+    assert.equal(await conversion.count(), 0);
+    await page.getByRole('button', { name: 'Month view', exact: true }).click();
+    await page.getByRole('button', { name: 'No CRE', exact: true }).click();
+    assert.equal(await conversion.count(), 0);
+    await page.getByRole('button', { name: 'Original CRE', exact: true }).click();
+    await page.getByRole('button', { name: 'Other CRE', exact: true }).click();
+    assert.match(await conversion.innerText(), /—/);
+    assert.doesNotMatch(await conversion.innerText(), /18%|100 calls/);
+    await page.getByRole('button', { name: 'Original CRE', exact: true }).click();
+    await page.getByRole('button', { name: 'Previous month response', exact: true }).click();
+    assert.match(await conversion.innerText(), /—/);
+    assert.doesNotMatch(await conversion.innerText(), /18%|100 calls/);
+    await page.getByRole('button', { name: 'Current month response', exact: true }).click();
+    assert.match(await conversion.innerText(), /18%/);
+    await page.getByRole('button', { name: 'Conversion pending', exact: true }).click();
+    assert.match(await conversion.innerText(), /Lifetime totals/);
+    assert.doesNotMatch(await conversion.innerText(), /undefined|18%/);
+    await page.getByRole('button', { name: 'No calls', exact: true }).click();
+    assert.match(await conversion.innerText(), /0%/);
+    assert.match(await conversion.innerText(), /0 appointments from 0 calls ever logged/);
     for (const [button, message] of [
       ['Pending', /Preparing in background; reopen Performance to update/],
       ['Failed', /refresh failed/],
@@ -58,11 +87,17 @@ test('turnover card shows CRE and CCM results, honest states, and excludes Free-
     await card.scrollIntoViewIfNeeded();
     const box = await card.boundingBox();
     assert.ok(box && box.width <= 390 && box.x >= 0);
+    await conversion.scrollIntoViewIfNeeded();
+    const conversionBox = await conversion.boundingBox();
+    assert.ok(conversionBox && conversionBox.width <= 390 && conversionBox.x >= 0
+      && conversionBox.x + conversionBox.width <= 390);
     await page.getByRole('button', { name: 'Loading', exact: true }).click();
     assert.match(await card.innerText(), /Loading appointment turnover/);
     assert.doesNotMatch(await card.innerText(), /50%/);
+    assert.match(await conversion.innerText(), /—/);
     await page.getByRole('button', { name: 'Free Service', exact: true }).click();
     assert.equal(await card.count(), 0);
+    assert.equal(await conversion.count(), 0);
   } finally {
     await browser.close();
     await vite.close();

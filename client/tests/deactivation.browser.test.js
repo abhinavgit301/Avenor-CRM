@@ -74,6 +74,20 @@ test('deactivation navigation, unread state, tabs and role controls', { skip: !b
   try {
     await page.goto(origin);
     await page.getByLabel('Unread deactivation tickets').waitFor();
+    const unreadBadge = page.getByLabel('Unread deactivation tickets');
+    const deactivationNav = page.getByRole('button', { name: /Deactivation/ });
+    assert.equal(await unreadBadge.textContent(), 'Unread');
+    for (const width of [1280, 700, 390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await deactivationNav.scrollIntoViewIfNeeded();
+      assert.equal(await unreadBadge.isVisible(), true, `unread indicator at ${width}px`);
+      const navBox = await deactivationNav.boundingBox();
+      const badgeBox = await unreadBadge.boundingBox();
+      assert.ok(navBox && badgeBox && badgeBox.x >= navBox.x && badgeBox.y >= navBox.y &&
+        badgeBox.x + badgeBox.width <= navBox.x + navBox.width &&
+        badgeBox.y + badgeBox.height <= navBox.y + navBox.height, `unread indicator fits at ${width}px`);
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
     await page.getByRole('button', { name: /Deactivation/ }).click();
     await page.getByRole('heading', { name: 'Deactivation', exact: true }).waitFor();
     await page.getByText('DT-001').waitFor();
@@ -84,10 +98,30 @@ test('deactivation navigation, unread state, tabs and role controls', { skip: !b
     await ticketButton.click();
     const details = page.getByRole('dialog', { name: 'Deactivation request · DT-001' });
     await details.waitFor();
+    const requestDetails = await details.getByRole('region', { name: 'Request Details' }).boundingBox();
+    const customerDetails = await details.getByRole('region', { name: 'Customer Details' }).boundingBox();
+    const vehicleDetails = await details.getByRole('region', { name: 'Vehicle Details' }).boundingBox();
+    assert.ok(requestDetails && customerDetails && vehicleDetails &&
+      Math.abs(requestDetails.width - (vehicleDetails.x + vehicleDetails.width - customerDetails.x)) < 1,
+    'Request Details spans both desktop columns');
     for (const text of ['Test Customer', '9876543210', 'REG-1', 'VIN', 'Car Scrapped', 'Damaged beyond repair', 'CRE Tester', 'PENDING']) {
       assert.equal(await details.getByText(text, { exact: true }).count(), 1);
     }
     assert.equal(await details.getByText(/sale date/i).count(), 0);
+    const detailsBox = await details.boundingBox();
+    assert.ok(detailsBox && detailsBox.x > 10);
+    await page.mouse.click(detailsBox.x + 5, detailsBox.y + 5);
+    assert.equal(await details.isVisible(), true);
+    await page.mouse.move(detailsBox.x + 5, detailsBox.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(detailsBox.x - 10, detailsBox.y + 5);
+    await page.mouse.up();
+    assert.equal(await details.isVisible(), true);
+    await page.mouse.click(detailsBox.x - 10, detailsBox.y + 5);
+    await details.waitFor({ state: 'hidden' });
+    assert.equal(await ticketButton.evaluate((element) => document.activeElement === element), true);
+    await ticketButton.click();
+    await details.waitFor();
     await page.keyboard.press('Escape');
     await details.waitFor({ state: 'hidden' });
     assert.equal(await ticketButton.evaluate((element) => document.activeElement === element), true);
@@ -138,6 +172,12 @@ test('deactivation navigation, unread state, tabs and role controls', { skip: !b
     const mobileDetails = page.getByRole('dialog', { name: 'Deactivation request · DT-002' });
     const modalBox = await mobileDetails.boundingBox();
     assert.ok(modalBox && modalBox.x >= 0 && modalBox.x + modalBox.width <= 390);
+    const mobileRequest = await mobileDetails.getByRole('region', { name: 'Request Details' }).boundingBox();
+    assert.ok(mobileRequest && mobileRequest.x >= modalBox.x &&
+      mobileRequest.x + mobileRequest.width <= modalBox.x + modalBox.width);
+    await page.mouse.click(modalBox.x - 5, modalBox.y + modalBox.height / 2);
+    await mobileDetails.waitFor({ state: 'hidden' });
+    await pendingRow.getByRole('button', { name: 'Open ticket DT-002' }).click();
     await mobileDetails.getByRole('button', { name: 'Close' }).click();
     await pendingRow.getByRole('button', { name: 'Approve DT-002' }).waitFor();
     await pendingRow.getByRole('button', { name: 'Reject DT-002' }).click();

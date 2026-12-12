@@ -11,13 +11,26 @@ const reasonLabels = { CAR_SOLD: 'Car Sold', CAR_SCRAPPED: 'Car Scrapped', OTHER
 
 function TicketDetailsModal({ ticket, onClose }) {
   const dialogRef = useRef(null);
+  const backdropPress = useRef(false);
   useEffect(() => {
     if (!dialogRef.current.open) dialogRef.current.showModal();
   }, []);
 
+  const isBackdrop = (event) => {
+    if (event.target !== event.currentTarget) return false;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    return event.clientX < bounds.left || event.clientX > bounds.right ||
+      event.clientY < bounds.top || event.clientY > bounds.bottom;
+  };
+
   return createPortal(
     <dialog ref={dialogRef} className="modal-card deactivation-request-modal deactivation-details-modal"
-      aria-labelledby="deactivation-details-title" onClose={onClose}>
+      aria-labelledby="deactivation-details-title" onClose={onClose}
+      onPointerDown={(event) => { backdropPress.current = isBackdrop(event); }}
+      onClick={(event) => {
+        if (backdropPress.current && isBackdrop(event)) event.currentTarget.close();
+        backdropPress.current = false;
+      }}>
       <h2 id="deactivation-details-title">Deactivation request · {ticket.ticketCode}</h2>
       <div className="deactivation-request-summary">
         <section aria-label="Customer Details">
@@ -34,7 +47,7 @@ function TicketDetailsModal({ ticket, onClose }) {
             <div><dt>VIN / Chassis number</dt><dd>{ticket.vinSnapshot || '—'}</dd></div>
           </dl>
         </section>
-        <section aria-label="Request Details">
+        <section className="deactivation-details-request" aria-label="Request Details">
           <h3>Request Details</h3>
           <dl>
             <div><dt>Reason for Deactivation</dt><dd>{reasonLabels[ticket.reason] || ticket.reason || '—'}</dd></div>

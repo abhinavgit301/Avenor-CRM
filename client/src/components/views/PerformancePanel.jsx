@@ -55,6 +55,13 @@ export default function PerformancePanel(props) {
     recentCallsTotal,
   );
   const turnover = performanceLoading ? null : performance?.appointmentTurnover;
+  const conversion = !performanceLoading
+    && performance?.performanceRange === performanceRange
+    && performance?.period?.year === Number(performanceYear)
+    && performance?.period?.month === Number(performanceMonth)
+    && (currentRole !== 'CCM' || performance?.cre?.id === performanceCreId)
+    ? performance
+    : null;
   const turnoverDetail = !turnover ? 'Loading appointment turnover'
     : turnover.status === 'unavailable' ? 'Background performance snapshots are not enabled'
       : turnover.status === 'failed' && turnover.scheduled == null ? 'Calculation unavailable; refresh failed'
@@ -111,11 +118,11 @@ export default function PerformancePanel(props) {
                   icon: Activity,
                   tone: 'teal',
                 }] : []),
-                ...(currentRole === 'CRE' ? [{
+                ...(performanceRange === 'month' && (currentRole === 'CRE' || currentRole === 'CCM') ? [{
                   label: 'Appointment Conversion Rate',
-                  value: performance?.appointmentConversionRatePercent == null ? '—' : `${performance.appointmentConversionRatePercent}%`,
-                  detail: performance?.lifetimeCalls != null
-                    ? `${performance.lifetimeAppointments} appointments from ${performance.lifetimeCalls} calls ever logged`
+                  value: conversion?.appointmentConversionRatePercent == null ? '—' : `${conversion.appointmentConversionRatePercent}%`,
+                  detail: conversion?.lifetimeAppointments != null && conversion?.lifetimeCalls != null
+                    ? `${conversion.lifetimeAppointments} appointments from ${conversion.lifetimeCalls} calls ever logged`
                     : 'Lifetime totals',
                   icon: CalendarCheck,
                   tone: 'green',

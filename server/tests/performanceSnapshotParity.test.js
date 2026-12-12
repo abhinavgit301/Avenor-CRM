@@ -16,13 +16,22 @@ const CRE = {
   status: 'active',
 };
 
-function installFixture(t, { freeServiceEnabled = false, warrantyEnabled = false, extraCalls = 0 } = {}) {
+function installFixture(t, { freeServiceEnabled = false, warrantyEnabled = false, extraCalls = 0, boundaryCalls = false } = {}) {
   const sourceRows = [
     { id: 'call-service', customerId: 'customer-1', vehicleId: 'vehicle-1', callSource: 'SERVICE', outcome: 'APPOINTMENT_SET', createdAt: new Date('2026-10-12T08:00:00.000Z') },
     { id: 'call-free', customerId: 'customer-2', vehicleId: 'vehicle-2', callSource: 'FREE_SERVICE', outcome: 'COMPLETED', createdAt: new Date('2026-10-20T08:00:00.000Z') },
     { id: 'call-warranty', customerId: 'customer-3', vehicleId: 'vehicle-3', callSource: 'WARRANTY', outcome: 'NO_RESPONSE', createdAt: new Date('2026-10-22T08:00:00.000Z') },
     { id: 'call-historical', customerId: 'customer-1', vehicleId: 'vehicle-1', callSource: 'SERVICE', outcome: 'CONTACTED', createdAt: new Date('2026-09-15T08:00:00.000Z') },
     { id: 'call-other-owner', customerId: 'other-customer', vehicleId: 'other-vehicle', callSource: 'SERVICE', outcome: 'COMPLETED', createdAt: new Date('2026-10-23T08:00:00.000Z'), owned: false, assignedToId: 'other-cre' },
+    ...(boundaryCalls ? [
+      ['before-start', '2026-09-30T18:29:59.999Z'],
+      ['at-start', '2026-09-30T18:30:00.000Z'],
+      ['before-end', '2026-10-31T18:29:59.999Z'],
+      ['at-end', '2026-10-31T18:30:00.000Z'],
+    ].map(([id, date]) => ({
+      id, createdAt: new Date(date), customerId: 'customer-1', vehicleId: 'vehicle-1',
+      callSource: 'SERVICE', outcome: 'CONTACTED',
+    })) : []),
     ...Array.from({ length: extraCalls }, (_, index) => ({
       id: `call-extra-${String(index).padStart(2, '0')}`,
       customerId: `customer-extra-${index}`,
@@ -313,6 +322,12 @@ test('snapshot metrics match the legacy live endpoint across permissions, owners
     });
     const expected = comparable(live);
     const actual = comparable(snapshot);
+    if (scenario.name === 'ordinary CRE') {
+      assert.equal(live.callsThisMonth, 1);
+      assert.equal(live.lifetimeCalls, 2, 'lifetime calls include an earlier month');
+      assert.equal(live.lifetimeAppointments, 1);
+      assert.equal(live.appointmentConversionRatePercent, 50);
+    }
     for (const metric of Object.keys(expected)) {
       if (JSON.stringify(expected[metric]) !== JSON.stringify(actual[metric])) {
         mismatches.push({ scenario: scenario.name, metric, live: expected[metric], snapshot: actual[metric] });
@@ -344,6 +359,33 @@ test('monthly Performance calls are paginated in the database with an all-calls 
   assert.equal(result.callsThisMonth, 31, 'monthly summary metrics still count every call');
   assert.equal(result.recentCalls[0].id, 'call-extra-02');
   assert.equal(result.recentCalls.at(-1).id, 'call-extra-00');
+});
+
+test('monthly call boundaries use workshop time while conversion retains lifetime totals', async (t) => {
+  const originalDate = globalThis.Date;
+  const fixedNow = new originalDate('2026-11-06T08:30:00.000Z');
+  globalThis.Date = class FixedDate extends originalDate {
+    constructor(...args) { super(...(args.length ? args : [fixedNow])); }
+    static now() { return fixedNow.getTime(); }
+  };
+  const enabled = process.env.PERFORMANCE_AGGREGATES_ENABLED;
+  const timezone = process.env.WORKSHOP_TIMEZONE;
+  process.env.PERFORMANCE_AGGREGATES_ENABLED = 'false';
+  process.env.WORKSHOP_TIMEZONE = 'Asia/Kolkata';
+  t.after(() => {
+    globalThis.Date = originalDate;
+    if (enabled === undefined) delete process.env.PERFORMANCE_AGGREGATES_ENABLED;
+    else process.env.PERFORMANCE_AGGREGATES_ENABLED = enabled;
+    if (timezone === undefined) delete process.env.WORKSHOP_TIMEZONE;
+    else process.env.WORKSHOP_TIMEZONE = timezone;
+  });
+
+  const result = await getLegacyMetrics(t, { boundaryCalls: true }, 'CRE');
+  assert.deepEqual(new Set(result.recentCalls.map((call) => call.id)), new Set(['at-start', 'before-end', 'call-service']));
+  assert.equal(result.dailyTargets.callsMade.actual, 3);
+  assert.equal(result.lifetimeCalls, 6);
+  assert.equal(result.lifetimeAppointments, 1);
+  assert.equal(result.appointmentConversionRatePercent, 17);
 });
 
 test('monthly Performance pagination also applies to the aggregate summary path', async (t) => {

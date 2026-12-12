@@ -3379,18 +3379,18 @@ function App() {
               <Fragment key={item}>
               <button
                 type="button"
-                title={item}
+                title={item === 'Deactivation' && currentRole === 'CCM' && deactivationUnread ? 'Deactivation — unread tickets' : item}
                 aria-current={item === activeView && !accordion || customerProfileActive ? 'page' : undefined}
                 aria-expanded={accordion ? accordionOpen : undefined}
                 onClick={() => {
                   if (item === 'Deactivation' && activeView === 'Deactivation') markDeactivationRead();
                   return accordion ? accordion.toggle() : item === 'Dashboard' ? openDashboard() : item === 'Import' ? setActiveView('Free-Service Import') : item === 'Master list' ? openMasterList() : item === 'Customers' ? openCustomers() : item === 'Appointments' ? openAppointments() : item === 'Allocations' ? openAllocations() : item === 'Imports' ? openImports() : item === 'User Management' ? openUserManagement() : item === 'Monthly Data' ? openOwnMonthlyData() : item === 'Performance' ? openPerformance() : item === 'Reports' ? openReports() : setActiveView(item);
                 }}
-                className={navItemActive ? 'nav-item active' : 'nav-item'}
+                className={`nav-item${navItemActive ? ' active' : ''}${item === 'Deactivation' ? ' deactivation-nav-item' : ''}`}
               >
                 <NavIcon size={18} strokeWidth={1.8} aria-hidden="true" />
                 <span>{item}</span>
-                {item === 'Deactivation' && currentRole === 'CCM' && deactivationUnread && <span className="deactivation-unread" aria-label="Unread deactivation tickets" />}
+                {item === 'Deactivation' && currentRole === 'CCM' && deactivationUnread && <span className="deactivation-unread" aria-label="Unread deactivation tickets">Unread</span>}
                 {accordion && <ChevronDown className={accordionOpen ? 'nav-chevron open' : 'nav-chevron'} size={15} aria-hidden="true" />}
               </button>
               {item === 'Deactivation' && currentRole === 'CCM' && deactivationNoticeError && <p className="form-alert error" role="alert">{deactivationNoticeError}</p>}

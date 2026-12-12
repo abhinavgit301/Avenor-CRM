@@ -1891,6 +1891,8 @@ td.serial-number {
 .deactivation-request-summary dd { margin: 0; color: var(--navy-900); font-size: calc(var(--crm-density-scale, 1) * 0.82rem); font-weight: 600; overflow-wrap: anywhere; }
 .deactivation-details-modal { width: min(calc(100% - 32px), calc(var(--crm-density-scale, 1) * 620px)); }
 .deactivation-details-modal::backdrop { background: rgba(15, 23, 42, 0.6); backdrop-filter: blur(calc(var(--crm-density-scale, 1) * 2px)); }
+.deactivation-details-request { grid-column: 1 / -1; }
+.deactivation-details-request dl { grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); }
 .deactivation-detail-remarks { white-space: pre-wrap; }
 
 .master-call-modal-card {
@@ -2406,11 +2408,52 @@ select:not([multiple]):not([size]):not(:disabled):hover { border-color: #91adaf;
   .app-shell .nav-item svg[width] { width: calc(var(--crm-density-scale) * 15px); height: calc(var(--crm-density-scale) * 15px); }
   .app-shell .header-date svg[width] { width: calc(var(--crm-density-scale) * 14px); height: calc(var(--crm-density-scale) * 14px); }
 }
-.deactivation-unread {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #d72d2d;
+.deactivation-nav-item {
+  position: relative;
+}
+.deactivation-nav-item:focus-visible {
+  outline: 2px solid #ffd1c2;
+  outline-offset: -2px;
+}
+.nav-item .deactivation-unread {
+  display: inline-flex;
+  position: static;
   flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  width: auto;
+  height: auto;
+  margin-left: auto;
+  padding: 3px 6px;
+  overflow: visible;
+  clip: auto;
+  border: 1px solid #966155;
+  border-radius: 999px;
+  background: #62403a;
+  color: #ffe4db;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+.deactivation-unread::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #ffad95;
+}
+@media (min-width: 577px) and (max-width: 880px) {
+  .nav-item .deactivation-unread {
+    position: absolute;
+    top: 5px;
+    right: 6px;
+    width: 10px;
+    height: 10px;
+    justify-content: center;
+    gap: 0;
+    margin: 0;
+    padding: 0;
+    font-size: 0;
+  }
 }
