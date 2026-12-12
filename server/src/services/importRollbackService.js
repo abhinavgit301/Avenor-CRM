@@ -70,13 +70,19 @@ function snapshotMatches(record, expected, requireFullRecord, entityType) {
   const legacyAssignmentReviewFlag = entityType === 'MasterCallList'
     && !Object.hasOwn(expected || {}, 'assignmentNeedsReview')
     && record?.assignmentNeedsReview === false;
+  const legacyVehicleProfileFields = entityType === 'Vehicle'
+    ? ['profileServiceContactStatus', 'profileServiceStatusCohort'].filter((field) => (
+      !Object.hasOwn(expected || {}, field) && record?.[field] === null
+    ))
+    : [];
   if (legacyNormalizedRepairOrder
     && record.normalizedRepairOrderNo !== normalizeRepairOrderNo(expected.repairOrderNo)) return false;
   if (requireFullRecord) {
     const expectedFields = Object.keys(expected || {}).sort();
     const actualFields = Object.keys(record || {})
       .filter((field) => !((legacyNormalizedRepairOrder && field === 'normalizedRepairOrderNo')
-        || (legacyAssignmentReviewFlag && field === 'assignmentNeedsReview')))
+        || (legacyAssignmentReviewFlag && field === 'assignmentNeedsReview')
+        || legacyVehicleProfileFields.includes(field)))
       .sort();
     if (expectedFields.length !== actualFields.length
       || expectedFields.some((field, index) => field !== actualFields[index])) return false;

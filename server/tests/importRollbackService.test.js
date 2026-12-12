@@ -496,6 +496,7 @@ test('rollback reverses a valid customer, vehicle, and repair-order import in de
     customerId: customer.id,
     vehicleId: vehicle.id,
   });
+
   const { database, state } = createDatabase({
     batch: makeBatch({
       changes: [
@@ -517,6 +518,28 @@ test('rollback reverses a valid customer, vehicle, and repair-order import in de
   assert.equal(state.records.Customer[customer.id], undefined);
   assert.equal(state.records.Vehicle[vehicle.id], undefined);
   assert.equal(state.records.WorkshopVisit[visit.id], undefined);
+});
+
+test('legacy vehicle snapshots tolerate only unchanged, null profile status fields', async () => {
+  for (const [profileStatus, profileCohort] of [[null, null], ['CONTACTED', null], [null, 'cohort']]) {
+    const vehicle = fullRecord('Vehicle', 'vehicle-legacy');
+    const visit = fullRecord('WorkshopVisit', 'visit-legacy', { vehicleId: vehicle.id });
+    const { database, state } = createDatabase({
+      batch: makeBatch({ changes: [createChange('Vehicle', vehicle), createChange('WorkshopVisit', visit)] }),
+      records: {
+        Vehicle: { [vehicle.id]: { ...vehicle, profileServiceContactStatus: profileStatus, profileServiceStatusCohort: profileCohort } },
+        WorkshopVisit: { [visit.id]: visit },
+      },
+    });
+    if (profileStatus === null && profileCohort === null) {
+      await rollbackImportBatch('batch-1', 'admin-1', database);
+      assert.equal(state.records.Vehicle[vehicle.id], undefined);
+    } else {
+      await assert.rejects(rollbackImportBatch('batch-1', 'admin-1', database), ImportRollbackConflict);
+      assert.ok(state.records.Vehicle[vehicle.id]);
+      assert.ok(state.records.WorkshopVisit[visit.id]);
+    }
+  }
 });
 
 test('a later customer phone update is not overwritten by rollback', async () => {

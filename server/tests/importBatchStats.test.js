@@ -298,6 +298,7 @@ test('created row evidence accepts the full Customer snapshot including profile 
   const create = (entityType, after) => ({
     entityType, entityId: after.id, operation: 'CREATE', before: {}, after,
   });
+
   const customer = {
     id: 'customer-1', customerCode: 'CUS-1', fullName: 'Customer', mobileNumber: '123',
     alternatePhone: null, email: null, address: null, city: null, pin: null,
@@ -315,4 +316,19 @@ test('created row evidence accepts the full Customer snapshot including profile 
     create('Customer', customer),
     create('WorkshopVisit', visit),
   ]), true);
+});
+
+test('vehicle creation evidence accepts profile status fields without accepting unknown fields', () => {
+  const timestamp = '2025-01-01T00:00:00.000Z';
+  const legacy = {
+    id: 'vehicle-1', vin: 'VIN-1', registrationNumber: null, make: null, model: null, variant: null,
+    year: null, saleDate: null, status: 'ACTIVE', customerId: 'customer-1', ccmId: 'ccm-1',
+    createdAt: timestamp, updatedAt: timestamp, physicalVehicleId: 'physical-1',
+    serviceContactStatus: null, serviceStatusCohort: null,
+  };
+  const vehicle = { ...legacy, profileServiceContactStatus: null, profileServiceStatusCohort: null };
+  const change = { entityType: 'Vehicle', entityId: vehicle.id, operation: 'CREATE', before: {}, after: vehicle };
+  assert.equal(importChangeLogIsComplete(change), true);
+  assert.equal(importChangeLogIsComplete({ ...change, after: { ...vehicle, unexpected: null } }), false);
+  assert.equal(importChangeLogIsComplete({ ...change, after: legacy }), true);
 });

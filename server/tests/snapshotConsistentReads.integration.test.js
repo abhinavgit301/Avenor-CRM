@@ -28,7 +28,7 @@ test('both loaders read one PostgreSQL snapshot and reject publication after a c
   const vin = `${id}-vin`;
   const now = new Date('2026-11-14T06:00:00Z');
   const key = { creId: cre.id, ccmId, year: 2026, month: 11, viewer: 'CRE' };
-  const params = { targetCre: cre, viewer: 'CRE', year: 2026, month: 11, now };
+  const params = { targetCre: cre, viewer: 'CRE', year: 2026, month: 11, now, includeAppointmentTurnover: true };
   const deferred = () => {
     let resolve;
     const promise = new Promise((done) => { resolve = done; });
