@@ -6,7 +6,6 @@ export default function DeactivationRequestButton({ vehicleId, vehicleLabel, pre
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState('');
   const [remarks, setRemarks] = useState('');
-  const [reportedSaleDate, setReportedSaleDate] = useState('');
   const [selectedVehicleId, setSelectedVehicleId] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -33,13 +32,12 @@ export default function DeactivationRequestButton({ vehicleId, vehicleLabel, pre
       const response = await api.post(endpoint, {
         vehicleId: isProfile ? selectedVehicle.id : vehicleId,
         ...(isProfile ? { customerId: customer.id } : {}),
-        reason, remarks, reportedSaleDate,
+        reason, remarks,
       });
       setMessage(`Ticket ${response.data.ticket.ticketCode} submitted.`);
       setOpen(false);
       setReason('');
       setRemarks('');
-      setReportedSaleDate('');
       onSubmitted?.();
     } catch (requestError) {
       setError(requestError.response?.data?.message || 'Could not submit the deactivation ticket.');
@@ -104,9 +102,6 @@ export default function DeactivationRequestButton({ vehicleId, vehicleLabel, pre
                   <option value="CAR_SCRAPPED">Car Scrapped</option>
                   <option value="OTHER">Other</option>
                 </select>
-              </label>
-              <label>Sale date (optional)
-                <input type="date" value={reportedSaleDate} onChange={(event) => setReportedSaleDate(event.target.value)} />
               </label>
               <label>Reason / Additional Details {reason === 'OTHER' ? '(required)' : '(optional)'}
                 <textarea required={reason === 'OTHER'} maxLength="2000" rows="3" value={remarks} onChange={(event) => setRemarks(event.target.value)} />

@@ -104,6 +104,7 @@ export default function CreDashboard(props) {
                       <table>
                         <thead>
                           <tr>
+                            <th className="serial-number" scope="col">S.No.</th>
                             <th>Customer</th>
                             <th>Vehicle</th>
                             <th>Due Time</th>
@@ -112,8 +113,9 @@ export default function CreDashboard(props) {
                           </tr>
                         </thead>
                         <tbody>
-                          {(dashboardData?.cre?.urgentFollowUps || []).map((fu) => (
+                          {(dashboardData?.cre?.urgentFollowUps || []).map((fu, index) => (
                             <tr key={fu.id}>
+                              <td className="serial-number">{index + 1}</td>
                               <td>
                                 <strong><button type="button" className="text-link" onClick={() => openCustomerProfile({
                                   customerId: fu.customerId,
@@ -143,7 +145,7 @@ export default function CreDashboard(props) {
                           ))}
                           {(!dashboardData?.cre?.urgentFollowUps || dashboardData.cre.urgentFollowUps.length === 0) && (
                             <tr>
-                              <td colSpan="5" className="empty-state">
+                              <td colSpan="6" className="empty-state">
                                 No pending follow-ups scheduled for today. Great job keeping your queue clear!
                               </td>
                             </tr>
@@ -160,15 +162,18 @@ export default function CreDashboard(props) {
                     </div>
 
                     <ul className="stack-list">
-                      {(dashboardData?.cre?.todayAppointments || []).map((appointment) => (
+                      {(dashboardData?.cre?.todayAppointments || []).map((appointment, index) => (
                         <li key={appointment.id || appointment.customer || appointment.time}>
-                          <div>
-                            <strong><button type="button" className="text-link" onClick={() => openCustomerProfile({
-                              customerId: appointment.customerId,
-                              vehicleId: appointment.vehicleId,
-                              name: appointment.customer,
-                            })}>{appointment.customer}</button></strong>
-                            <small>{appointment.vehicle}</small>
+                          <div className="stack-list-customer">
+                            <span className="stack-list-serial">S.No. {index + 1}</span>
+                            <div>
+                              <strong><button type="button" className="text-link" onClick={() => openCustomerProfile({
+                                customerId: appointment.customerId,
+                                vehicleId: appointment.vehicleId,
+                                name: appointment.customer,
+                              })}>{appointment.customer}</button></strong>
+                              <small>{appointment.vehicle}</small>
+                            </div>
                           </div>
                           <div className="meta-block" style={{ display: 'flex', alignItems: 'center', gap: 'calc(var(--crm-density-scale, 1) * 8px)' }}>
                             <span>{appointment.time || new Date(appointment.scheduledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>

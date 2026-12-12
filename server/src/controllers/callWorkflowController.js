@@ -7,6 +7,7 @@ import {
   classifyFreeServiceStatus,
   DAILY_TARGETS,
   freeServiceCustomerIdsForMonth,
+  freeServiceCallStart,
   freeServiceExpiryDate,
   getServiceLifecycle,
   isAnsweredOutcome,
@@ -22,7 +23,7 @@ import { scopeCacheInvalidation, withCachedResponse } from '../utils/callListCac
 import { appointmentConversionRatePercent } from '../utils/performanceMetrics.js';
 import { addCallToAggregates } from '../utils/creCallAggregates.js';
 import { readCreCallCounts, readCreDailyRows } from '../utils/creCallAggregateReaders.js';
-import { describeSnapshot, invalidateSnapshotSourceWrite, isPerformanceAggregatesEnabled } from '../utils/performanceSnapshotState.js';
+import { describeSnapshot, invalidateSnapshotSourceWrite, isPerformanceAggregateMaintenanceEnabled, isPerformanceAggregatesEnabled } from '../utils/performanceSnapshotState.js';
 import { signalSnapshotRefresh } from '../utils/performanceRefreshSignal.js';
 import { traceSnapshotPhase } from '../utils/performanceSnapshotTrace.js';
 import { getSnapshot, requestSnapshotRefresh } from '../services/performanceSnapshotService.js';
@@ -36,6 +37,11 @@ import { lockCcmAllocationTeam } from '../utils/customerAllocation.js';
 import { lockPhysicalVehicles } from '../utils/physicalVehicleMilestones.js';
 import { lockCallableVehicle } from '../utils/deactivationEligibility.js';
 import { traceDashboardPhase } from '../utils/dashboardTrace.js';
+import { freeServiceCallStatus, warrantyDisplayCallsWhere } from '../utils/listCallStatus.js';
+import { readByIdBatches } from '../utils/readByIdBatches.js';
+import { latestWorkshopVisitOrderBy } from '../utils/workshopVisitOrdering.js';
+import { workflowVisibilityWhere } from './serviceListsController.js';
+import { computeAppointmentTurnover, selectAppointmentTurnover } from '../utils/appointmentTurnover.js';
 
 function normalizeRole(role) {
   const value = String(role || '').toUpperCase();
@@ -483,7 +489,7 @@ const cachedCrePerformanceSummary = withCachedResponse('performance-cre', loadCr
 // The snapshot refresh job calls this, so a stored snapshot always equals what the live path would return.
 // `viewer` is the role of the person looking at the CRE: a CCM sees every service category enabled, while a
 // CRE viewer is evaluated with the CRE's own (default-off) Free Service and Warranty flags, as the live path does.
-export async function computeCrePerformanceMetrics({ targetCre, viewer, year, month, now = new Date(), trace, db = prisma, deferClassification = false }) {
+export async function computeCrePerformanceMetrics({ targetCre, viewer, year, month, now = new Date(), trace, db = prisma, deferClassification = false, includeAppointmentTurnover = false }) {
   const slimCallList = isSnapshotSlimCallListEnabled();
   const streamedCallList = isSnapshotStreamedCallListEnabled();
   const targetUser = {
@@ -529,7 +535,7 @@ export async function computeCrePerformanceMetrics({ targetCre, viewer, year, mo
   }, targetUser, db);
   const resolveLifecycle = slimCallList ? createSnapshotLifecycleResolver() : undefined;
 
-  const [callsThisMonth, customersReached, callListResult, pendingFollowUps, appointmentsSetThisMonth, missedWarrantyCases, lifetimeCalls, lifetimeAppointments] = await Promise.all([
+  const [callsThisMonth, customersReached, callListResult, pendingFollowUps, appointmentsSetThisMonth, missedWarrantyCases, lifetimeCalls, lifetimeAppointments, appointmentTurnover] = await Promise.all([
     traceSnapshotPhase(trace, 'monthly_calls', () => db.callLog.count({ where: monthFilter })),
     traceSnapshotPhase(trace, 'customers_reached', () => db.callLog.groupBy({ by: ['customerId'], where: monthFilter })),
     traceSnapshotPhase(trace, 'call_list', () => (
@@ -567,6 +573,11 @@ export async function computeCrePerformanceMetrics({ targetCre, viewer, year, mo
       },
     })),
     traceSnapshotPhase(trace, 'lifetime_appointments', () => db.appointment.count({ where: appointmentVisibilityWhere(targetUser) })),
+    includeAppointmentTurnover
+      ? traceSnapshotPhase(trace, 'appointment_turnover', () => computeAppointmentTurnover({
+        db, creId: targetCre.id, ccmId: targetCre.ccmId, year, month, now,
+      }))
+      : Promise.resolve(null),
   ]);
 
   const finish = async () => {
@@ -599,6 +610,7 @@ export async function computeCrePerformanceMetrics({ targetCre, viewer, year, mo
       dueServicesCount: metrics.dueServicesCount,
       missedWarrantyCount: canAccessServiceSource(targetUser, 'WARRANTY') ? missedWarrantyCases.length : null,
       details: {
+        ...(appointmentTurnover ? { appointmentTurnover } : {}),
         lifetimeCalls,
         lifetimeAppointments,
         appointmentConversionRatePercent: appointmentConversionRatePercent(lifetimeAppointments, lifetimeCalls),
@@ -624,6 +636,18 @@ export function getCrePerformanceSummary(req, res) {
   const role = normalizeRole(req.user?.role);
   if (role !== 'CRE' && role !== 'CCM') return res.status(403).json({ message: 'Not permitted.' });
   return cachedCrePerformanceSummary(req, res);
+}
+
+function turnoverFromSnapshot(row, key, { now, performanceRange, performanceDateKey }) {
+  const turnover = selectAppointmentTurnover(row, {
+    year: key.year, month: key.month, range: performanceRange, date: performanceDateKey, now,
+  });
+  if (!row || turnover.status === 'pending' || turnover.isStale) {
+    requestSnapshotRefresh(key, {
+      outdatedComputedAt: row?.status === 'ok' ? row.computedAt : null,
+    });
+  }
+  return turnover;
 }
 
 // Feature-flagged read path. Today's call activity comes from the transactional counters and never depends on a
@@ -662,10 +686,10 @@ async function buildAggregatedCreSummary({
   ]);
 
   const snapshot = describeSnapshot(row, { now, isCurrentMonth });
-  if (['pending', 'dirty', 'stale'].includes(snapshot.status)) requestSnapshotRefresh(key);
   const hasValues = Boolean(row?.computedAt);
   const details = (hasValues && row.details) || {};
   const pick = (value) => (hasValues ? value : null);
+  const appointmentTurnover = turnoverFromSnapshot(row, key, { now, performanceRange, performanceDateKey });
 
   return {
     cre: { id: targetCre.id, name: targetCre.name },
@@ -681,6 +705,7 @@ async function buildAggregatedCreSummary({
     lifetimeCalls: pick(details.lifetimeCalls),
     lifetimeAppointments: pick(details.lifetimeAppointments),
     appointmentConversionRatePercent: pick(details.appointmentConversionRatePercent),
+    appointmentTurnover,
     customersReachedThisMonth: pick(details.customersReachedThisMonth),
     assignedCustomerCount: pick(row?.assignedCustomerCount),
     assignedBreakdown: hasValues
@@ -768,6 +793,16 @@ async function loadCrePerformanceSummary(req, res) {
     }));
   }
 
+  const turnoverKey = { creId: targetCre.id, ccmId: targetCre.ccmId, year, month, viewer: role === 'CCM' ? 'CCM' : 'CRE' };
+  const turnoverPromise = isPerformanceAggregateMaintenanceEnabled() && targetCre.ccmId
+    ? getSnapshot(turnoverKey)
+      .then((row) => turnoverFromSnapshot(row, turnoverKey, { now, performanceRange, performanceDateKey }))
+      .catch((error) => {
+        console.error('Appointment turnover snapshot could not be read:', error);
+        return { status: 'failed' };
+      })
+    : Promise.resolve({ status: 'unavailable' });
+
   const latestMonthlyImport = await prisma.monthlyCustomerDataImport.findFirst({
     where: {
       status: 'completed',
@@ -799,7 +834,7 @@ async function loadCrePerformanceSummary(req, res) {
     status: 'pending',
   }, targetUser);
 
-  const [callsThisMonth, customersReachedThisMonth, scopedRecords, pendingFollowUps, appointmentsSetThisMonth, recentCalls, recentCallsTotal, selectedCounts, missedWarrantyCases, lifetimeCalls, lifetimeAppointments] = await Promise.all([
+  const [callsThisMonth, customersReachedThisMonth, scopedRecords, pendingFollowUps, appointmentsSetThisMonth, recentCalls, recentCallsTotal, selectedCounts, missedWarrantyCases, lifetimeCalls, lifetimeAppointments, appointmentTurnover] = await Promise.all([
     prisma.callLog.count({ where: monthFilter }),
     prisma.callLog.groupBy({ by: ['customerId'], where: monthFilter }),
     loadCallListRecords(dueWhere, now, targetUser, { includeUpcomingAppointments: false }),
@@ -863,6 +898,7 @@ async function loadCrePerformanceSummary(req, res) {
     // Count each persisted appointment row once, including cancelled appointments. Deleted rows
     // are intentionally absent, matching the appointment system's existing hard-delete behavior.
     prisma.appointment.count({ where: appointmentVisibilityWhere(targetUser) }),
+    turnoverPromise,
   ]);
 
   // Assigned workload is the unique customers across the month's 1-Year Due, 6-Month Due and Free Service
@@ -894,6 +930,7 @@ async function loadCrePerformanceSummary(req, res) {
     lifetimeCalls,
     lifetimeAppointments,
     appointmentConversionRatePercent: appointmentConversionRatePercent(lifetimeAppointments, lifetimeCalls),
+    appointmentTurnover,
     customersReachedThisMonth: customersReachedThisMonth.length,
     assignedCustomerCount,
     assignedBreakdown: {
@@ -981,6 +1018,7 @@ export async function createCallLog(req, res) {
         ccmId,
         outcome,
         callSource,
+        callOrigin: callOrigin === 'PROFILE' ? 'PROFILE' : null,
         milestoneId: profileMilestone || milestoneId,
         notes,
         followUpAt,
@@ -1023,9 +1061,14 @@ export async function createCallLog(req, res) {
     }
 
     const serviceStatus = statusForServiceCall(outcome, followUpAt);
-    if ((isServiceContactStatusEnabled() || outcome === 'ALREADY_SERVICED')
+    if ((isServiceContactStatusEnabled() || outcome === 'ALREADY_SERVICED' || callOrigin === 'PROFILE')
       && callSource === 'SERVICE' && vehicleId && serviceStatus) {
-      await saveServiceContactStatus(transaction, { vehicleId, ccmId, user: req.user, status: serviceStatus, ...(context ? { now: context.now } : {}) });
+      await saveServiceContactStatus(transaction, {
+        vehicleId, ccmId, user: req.user, status: serviceStatus,
+        profileOrigin: callOrigin === 'PROFILE',
+        profileOnly: !isServiceContactStatusEnabled() && outcome !== 'ALREADY_SERVICED',
+        ...(context ? { now: context.now } : {}),
+      });
     }
     if (context) {
       await transaction.auditLog.create({
@@ -1058,7 +1101,7 @@ export async function createCallLog(req, res) {
   signalSnapshotRefresh();
   scopeCacheInvalidation(res, {
     ccmIds: [ccmId],
-    ...((isServiceContactStatusEnabled() || outcome === 'ALREADY_SERVICED') && callSource === 'SERVICE' && vehicleId
+    ...((isServiceContactStatusEnabled() || outcome === 'ALREADY_SERVICED' || callOrigin === 'PROFILE') && callSource === 'SERVICE' && vehicleId
       ? {} : { kinds: ['workflow'] }),
   });
   return res.status(201).json(result);
@@ -1066,7 +1109,7 @@ export async function createCallLog(req, res) {
 
 const FOLLOW_UP_INCLUDE = {
   customer: { select: { id: true, fullName: true, mobileNumber: true } },
-  vehicle: { select: { id: true, vin: true, model: true, registrationNumber: true, saleDate: true } },
+  vehicle: { select: { id: true, vin: true, model: true, registrationNumber: true, saleDate: true, physicalVehicleId: true } },
   cre: { select: { id: true, name: true } },
   milestone: { select: { id: true, milestone: true, dueDate: true } },
 };
@@ -1109,7 +1152,7 @@ async function addServiceRecordsToFollowUps(followUps, user, db) {
         : { id: 'no-access' };
   const records = await loadCallListRecords({
     AND: [scope, { vehicleId: { in: vehicleIds } }],
-  }, new Date(), user, { db, includeUpcomingAppointments: false });
+  }, new Date(), user, { db, includeUpcomingAppointments: false, includeProfileCallStatus: true });
   const recordsByVehicleId = new Map(records.map((record) => [record.vehicleId, {
     vehicleId: record.vehicleId,
     vehicleAgeMonths: record.vehicleAgeMonths,
@@ -1181,13 +1224,14 @@ function warrantySaleDateRange(expiryRange) {
 }
 
 async function addWarrantyContactStatus(followUps, user, now = new Date(), db = prisma) {
+  followUps = await addFollowUpSaleDates(followUps, user, db, now);
   const vehicleIds = [...new Set(followUps.map((followUp) => followUp.vehicleId).filter(Boolean))];
   const calls = vehicleIds.length
-    ? await db.callLog.findMany({
-      where: { ...callLogVisibility(user), vehicleId: { in: vehicleIds }, callSource: 'WARRANTY' },
-      select: { vehicleId: true, outcome: true, callSource: true, createdAt: true },
-      orderBy: { createdAt: 'asc' },
-    })
+    ? await readByIdBatches(vehicleIds, (ids) => db.callLog.findMany({
+      where: warrantyDisplayCallsWhere(workflowVisibilityWhere(user), ids),
+      select: { vehicleId: true, outcome: true, callSource: true, callOrigin: true, createdAt: true },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    }))
     : [];
   const callsByVehicle = new Map();
   for (const call of calls) callsByVehicle.set(call.vehicleId, [...(callsByVehicle.get(call.vehicleId) || []), call]);
@@ -1199,8 +1243,63 @@ async function addWarrantyContactStatus(followUps, user, now = new Date(), db = 
       calls: callsByVehicle.get(followUp.vehicleId) || [],
       now,
       timeZone,
+      includeProfileCalls: true,
     }).contacted;
-    return { ...includeFormerFollowUpCre(followUp), contactStatus: contacted ? 'Contacted' : 'Not contacted' };
+    const last = callsByVehicle.get(followUp.vehicleId)?.[0];
+    return {
+      ...includeFormerFollowUpCre(followUp),
+      contactStatus: contacted ? 'Contacted' : 'Not contacted',
+      lastCall: last ? { createdAt: last.createdAt, outcome: last.outcome } : null,
+    };
+  });
+}
+
+async function addFreeServiceCallStatus(followUps, user, db) {
+  followUps = await addFollowUpSaleDates(followUps, user, db);
+  const milestoneIds = [...new Set(followUps.map((followUp) => followUp.milestoneId).filter(Boolean))];
+  const visibility = workflowVisibilityWhere(user);
+  const calls = await readByIdBatches(milestoneIds, (ids) => db.callLog.findMany({
+    where: {
+      ...visibility,
+      milestoneId: { in: ids },
+      AND: [...(visibility.AND || []), { callSource: { in: ['FREE_SERVICE', 'SERVICE'] } }],
+    },
+    select: { vehicleId: true, milestoneId: true, outcome: true, createdAt: true },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+  }));
+  const callsByMilestone = new Map();
+  for (const call of calls) {
+    const key = `${call.vehicleId}\u0000${call.milestoneId}`;
+    if (!callsByMilestone.has(key)) callsByMilestone.set(key, []);
+    callsByMilestone.get(key).push(call);
+  }
+  return followUps.map((followUp) => ({
+    ...includeFormerFollowUpCre(followUp),
+    callingStartDate: followUp.milestone?.dueDate ? freeServiceCallStart(followUp.milestone.dueDate) : null,
+    ...freeServiceCallStatus(callsByMilestone.get(`${followUp.vehicleId}\u0000${followUp.milestoneId}`) || []),
+  }));
+}
+
+async function addFollowUpSaleDates(followUps, user, db, now = new Date()) {
+  const physicalIds = [...new Set(followUps
+    .filter((followUp) => followUp.vehicle?.physicalVehicleId && !followUp.vehicle.saleDate)
+    .map((followUp) => followUp.vehicle.physicalVehicleId))];
+  if (!physicalIds.length) return followUps;
+  const visits = await readByIdBatches(physicalIds, (ids) => db.workshopVisit.findMany({
+    where: { ...workshopVisitVisibilityWhere(user), physicalVehicleId: { in: ids } },
+    select: { physicalVehicleId: true, importedDetails: true },
+    orderBy: latestWorkshopVisitOrderBy,
+  }));
+  const byPhysical = new Map();
+  for (const visit of visits) {
+    if (!byPhysical.has(visit.physicalVehicleId)) byPhysical.set(visit.physicalVehicleId, []);
+    byPhysical.get(visit.physicalVehicleId).push(visit);
+  }
+  return followUps.map((followUp) => {
+    const vehicle = followUp.vehicle;
+    if (!vehicle?.physicalVehicleId || vehicle.saleDate) return followUp;
+    const saleDate = resolveSaleDate({ workshopVisits: byPhysical.get(vehicle.physicalVehicleId) || [] }, now);
+    return saleDate ? { ...followUp, vehicle: { ...vehicle, saleDate } } : followUp;
   });
 }
 
@@ -1462,6 +1561,9 @@ async function loadListFollowUps(req, res, db, { includeServiceRecords = true, n
     if (includeServiceRecords && source === 'SERVICE') {
       result.followUps = await addServiceRecordsToFollowUps(result.followUps, req.user, db);
     }
+    if (includeServiceRecords && source === 'FREE_SERVICE') {
+      result.followUps = await addFreeServiceCallStatus(result.followUps, req.user, db);
+    }
     return res.json(result);
   }
   if ((!source || source === 'FREE_SERVICE') && canAccessServiceSource(req.user, 'FREE_SERVICE')) {
@@ -1501,6 +1603,8 @@ async function loadListFollowUps(req, res, db, { includeServiceRecords = true, n
     ]);
     const resultFollowUps = source === 'WARRANTY'
       ? await addWarrantyContactStatus(followUps, req.user, new Date(), db)
+      : source === 'FREE_SERVICE' && includeServiceRecords
+      ? await addFreeServiceCallStatus(followUps, req.user, db)
       : followUps.map(includeFormerFollowUpCre);
     const enrichedFollowUps = includeServiceRecords && source === 'SERVICE'
       ? await addServiceRecordsToFollowUps(resultFollowUps, req.user, db)
@@ -1521,6 +1625,8 @@ async function loadListFollowUps(req, res, db, { includeServiceRecords = true, n
   });
   const resultFollowUps = source === 'WARRANTY'
     ? await addWarrantyContactStatus(followUps, req.user, new Date(), db)
+    : source === 'FREE_SERVICE' && includeServiceRecords
+    ? await addFreeServiceCallStatus(followUps, req.user, db)
     : followUps.map(includeFormerFollowUpCre);
   const enrichedFollowUps = includeServiceRecords && source === 'SERVICE'
     ? await addServiceRecordsToFollowUps(resultFollowUps, req.user, db)

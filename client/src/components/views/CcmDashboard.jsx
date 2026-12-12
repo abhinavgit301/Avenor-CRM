@@ -142,15 +142,18 @@ export default function CcmDashboard(props) {
                       <span>{(dashboardData?.ccm?.todayAppointments || []).length} booked</span>
                     </div>
                     <ul className="stack-list">
-                      {(dashboardData?.ccm?.todayAppointments || []).map((appointment) => (
+                      {(dashboardData?.ccm?.todayAppointments || []).map((appointment, index) => (
                         <li key={appointment.id || appointment.customer || appointment.time}>
-                          <div>
-                            <strong><button type="button" className="text-link" onClick={() => openCustomerProfile({
-                              customerId: appointment.customerId,
-                              vehicleId: appointment.vehicleId,
-                              name: appointment.customer,
-                            })}>{appointment.customer}</button></strong>
-                            <small>{appointment.vehicle} {appointment.assigneeName ? `· ${appointment.assigneeName}` : ''}</small>
+                          <div className="stack-list-customer">
+                            <span className="stack-list-serial">S.No. {index + 1}</span>
+                            <div>
+                              <strong><button type="button" className="text-link" onClick={() => openCustomerProfile({
+                                customerId: appointment.customerId,
+                                vehicleId: appointment.vehicleId,
+                                name: appointment.customer,
+                              })}>{appointment.customer}</button></strong>
+                              <small>{appointment.vehicle} {appointment.assigneeName ? `· ${appointment.assigneeName}` : ''}</small>
+                            </div>
                           </div>
                           <div className="meta-block" style={{ display: 'flex', alignItems: 'center', gap: 'calc(var(--crm-density-scale, 1) * 8px)' }}>
                             <span>{appointment.time || new Date(appointment.scheduledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>

@@ -191,7 +191,7 @@ function installFixture(t, { freeServiceEnabled = false, warrantyEnabled = false
         pendingFollowUps: 0,
         dueServicesCount: 0,
         missedWarrantyCount: 0,
-        details: {},
+        details: { appointmentTurnover: { completedBefore: '2026-11-01', days: [] } },
       }),
     },
   };
@@ -256,6 +256,26 @@ test('CCM snapshot traces each calculation branch and aggregate call-list progre
   assert.ok(events.some((event) => event.event === 'call_list_progress' && event.pages === 1 && event.rows === 3));
   assert.ok(!JSON.stringify(events).includes('Customer One'));
   assert.ok(!JSON.stringify(events).includes('9999999991'));
+});
+
+test('background CRE metrics include turnover counts in snapshot details', async (t) => {
+  const { targetCre } = installFixture(t);
+  const original = prisma.$queryRaw;
+  t.after(() => { prisma.$queryRaw = original; });
+  let queries = 0;
+  prisma.$queryRaw = async () => {
+    queries += 1;
+    return [{ date: '2026-10-05', scheduled: 2, matched: 1 }];
+  };
+  const result = await computeCrePerformanceMetrics({
+    targetCre, viewer: 'CRE', year: 2026, month: 10,
+    now: new Date('2026-11-06T08:30:00Z'), includeAppointmentTurnover: true,
+  });
+  assert.equal(queries, 1);
+  assert.deepEqual(result.details.appointmentTurnover, {
+    completedBefore: '2026-11-01',
+    days: [{ date: '2026-10-05', scheduled: 2, matched: 1 }],
+  });
 });
 
 test('snapshot metrics match the legacy live endpoint across permissions, ownership and historical periods', async (t) => {
@@ -333,6 +353,7 @@ test('monthly Performance pagination also applies to the aggregate summary path'
     if (originalEnabled === undefined) delete process.env.PERFORMANCE_AGGREGATES_ENABLED;
     else process.env.PERFORMANCE_AGGREGATES_ENABLED = originalEnabled;
   });
+
   invalidateCallListCache();
 
   const result = await getLegacyMetrics(t, {}, 'CRE', {
@@ -349,4 +370,31 @@ test('monthly Performance pagination also applies to the aggregate summary path'
   });
   assert.equal(result.recentCalls[0].id, 'call-extra-02');
   assert.equal(result.recentCalls.at(-1).id, 'call-extra-00');
+});
+
+test('turnover uses stored snapshots only and reports disabled maintenance', async (t) => {
+  const enabled = process.env.PERFORMANCE_AGGREGATES_ENABLED;
+  const maintain = process.env.PERFORMANCE_AGGREGATES_MAINTAIN;
+  const raw = prisma.$queryRaw;
+  t.after(() => {
+    prisma.$queryRaw = raw;
+    if (enabled === undefined) delete process.env.PERFORMANCE_AGGREGATES_ENABLED;
+    else process.env.PERFORMANCE_AGGREGATES_ENABLED = enabled;
+    if (maintain === undefined) delete process.env.PERFORMANCE_AGGREGATES_MAINTAIN;
+    else process.env.PERFORMANCE_AGGREGATES_MAINTAIN = maintain;
+  });
+  prisma.$queryRaw = () => { throw new Error('dashboard must not calculate turnover'); };
+  process.env.PERFORMANCE_AGGREGATES_ENABLED = 'true';
+  process.env.PERFORMANCE_AGGREGATES_MAINTAIN = 'false';
+  const aggregate = await getLegacyMetrics(t, {}, 'CRE');
+  assert.equal(aggregate.appointmentTurnover.scheduled, 0);
+  assert.equal(aggregate.appointmentTurnover.percent, null);
+
+  process.env.PERFORMANCE_AGGREGATES_ENABLED = 'false';
+  const disabled = await getLegacyMetrics(t, {}, 'CRE');
+  assert.equal(disabled.appointmentTurnover.status, 'unavailable');
+
+  process.env.PERFORMANCE_AGGREGATES_MAINTAIN = 'true';
+  const maintained = await getLegacyMetrics(t, {}, 'CCM');
+  assert.equal(maintained.appointmentTurnover.scheduled, 0);
 });

@@ -18,6 +18,7 @@ const ServiceListRow = memo(function ServiceListRow({
   const graceLabel = record.graceStatus === 'grace' ? 'Grace period' : record.graceStatus === 'expired' ? 'Expired' : 'Upcoming';
   return (
     <tr ref={measureRef} data-index={index}>
+      <td className="serial-number">{index + 1}</td>
       <td><button type="button" className="text-link" onClick={() => onOpenCustomer(record, 'profile')}>{record.name || '—'}</button></td>
       <td>{record.mobile || '—'}</td>
       <td>{record.registrationNumber || '—'}</td>
@@ -78,7 +79,7 @@ function ServiceListTableBase({
 }) {
   const isFree = kind === 'free';
   const isCcm = currentRole === 'CCM';
-  const columnCount = 11 + (isFree ? 1 : 0) + (followUpQueue ? 1 : 0);
+  const columnCount = 12 + (isFree ? 1 : 0) + (followUpQueue ? 1 : 0);
   const { enabled, attachBody, indexes, measureElement, paddingTop, paddingBottom } = useWindowRows(records.length);
   const renderRow = (record, index, measureRef) => (
     <ServiceListRow
@@ -99,6 +100,7 @@ function ServiceListTableBase({
       <table className="master-call-list-table service-list-table">
         <thead>
           <tr>
+            <th className="serial-number" scope="col">S.No.</th>
             <th>Customer</th>
             <th>Number</th>
             <th>Regd no.</th>
@@ -132,7 +134,7 @@ function ServiceListTableBase({
               {indexes.map((index) => renderRow(records[index], index, measureElement))}
               <SpacerRow height={paddingBottom} columns={columnCount} />
             </>
-          ) : records.map((record) => renderRow(record))}
+          ) : records.map((record, index) => renderRow(record, index))}
           {!loading && records.length === 0 && (
             <tr><td colSpan={columnCount} className="empty-state">{emptyMessage || (followUpQueue ? `No ${isFree ? 'free service' : 'warranty'} follow-ups scheduled.` : isFree ? 'No free-service customers are ready to call.' : 'No warranties are in their calling month.')}</td></tr>
           )}

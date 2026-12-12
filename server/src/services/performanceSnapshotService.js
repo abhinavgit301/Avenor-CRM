@@ -115,7 +115,7 @@ async function refreshSnapshotWithTrace(key, { now, db, compute, computeFreeServ
       return traceSnapshotPhase(trace, 'compute', () => (
         key.viewer === 'FREE_SERVICE_CRE'
           ? computeFreeService({ targetCre: user, year: key.year, month: key.month, now, db: readDb, trace })
-          : compute({ targetCre: user, viewer: key.viewer, year: key.year, month: key.month, now, db: readDb, trace, deferClassification: consistent })
+          : compute({ targetCre: user, viewer: key.viewer, year: key.year, month: key.month, now, db: readDb, trace, deferClassification: consistent, includeAppointmentTurnover: true })
       ));
     };
     const inputs = consistent
@@ -215,13 +215,19 @@ async function refreshSnapshotWithTrace(key, { now, db, compute, computeFreeServ
 }
 
 // Persist missing work before waking the bounded scheduler; API reads never wait for recalculation.
-export function requestSnapshotRefresh(key, { db = prisma, signal = kickSnapshotRefresh } = {}) {
+export function requestSnapshotRefresh(key, { db = prisma, signal = kickSnapshotRefresh, outdatedComputedAt = null } = {}) {
   const id = keyOf(key);
   if (requested.has(id)) return requested.get(id);
   const { creId, ccmId, year, month, viewer } = key;
   const request = Promise.resolve().then(() => db.crePerformanceSnapshot.createMany({
     data: [{ creId, ccmId, year, month, viewer }], skipDuplicates: true,
-  })).then(() => {
+  })).then(async () => {
+    if (outdatedComputedAt) {
+      await db.crePerformanceSnapshot.updateMany({
+        where: { creId, ccmId, year, month, viewer, status: 'ok', computedAt: outdatedComputedAt },
+        data: { status: 'dirty', dirtySince: new Date(), dirtyVersion: { increment: 1 } },
+      });
+    }
     signal();
     return true;
   }).catch((error) => {

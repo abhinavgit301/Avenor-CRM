@@ -26,6 +26,7 @@ const MasterCallRow = memo(function MasterCallRow({
   const dueDate = record.dueDate ? new Date(record.dueDate) : null;
   return (
     <tr ref={measureRef} data-index={index}>
+      <td className="serial-number">{index + 1}</td>
       <td><RepairTypeBadge type={record.type} /></td>
       <td className={isPastDueDate(dueDate) ? 'due-overdue' : undefined}>{formatMasterCallListDueDate(record, dateDisplayTimeZone)}</td>
       <td>{canOpenProfile ? (
@@ -117,6 +118,7 @@ function MasterCallTableBase({
         <table className="master-call-list-table">
           <thead>
             <tr>
+              <th className="serial-number" scope="col">S.No.</th>
               <th>Type</th>
               <th>Due</th>
               <th>Name</th>
@@ -133,12 +135,12 @@ function MasterCallTableBase({
           <tbody ref={attachBody}>
             {enabled ? (
               <>
-                <SpacerRow height={paddingTop} columns={11} />
+                <SpacerRow height={paddingTop} columns={12} />
                 {indexes.map((index) => renderRow(records[index], index, measureElement))}
-                <SpacerRow height={paddingBottom} columns={11} />
+                <SpacerRow height={paddingBottom} columns={12} />
               </>
-            ) : records.map((record) => renderRow(record))}
-            {!loading && records.length === 0 && <tr><td colSpan="11" className="empty-state">{emptyMessage || 'No master call list records found.'}</td></tr>}
+            ) : records.map((record, index) => renderRow(record, index))}
+            {!loading && records.length === 0 && <tr><td colSpan="12" className="empty-state">{emptyMessage || 'No master call list records found.'}</td></tr>}
           </tbody>
         </table>
       </div>

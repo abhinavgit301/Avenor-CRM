@@ -90,10 +90,11 @@ export default function AppointmentsPanel(props) {
               </div>
               <div className="table-scroll">
                 <table>
-                  <thead><tr><th>Customer</th><th>Vehicle</th><th>Time</th><th>CRE</th><th>Status</th><th>Action</th></tr></thead>
+                  <thead><tr><th className="serial-number" scope="col">S.No.</th><th>Customer</th><th>Vehicle</th><th>Time</th><th>CRE</th><th>Status</th><th>Action</th></tr></thead>
                   <tbody>
-                    {dayAppointments.map((appointment) => (
+                    {dayAppointments.map((appointment, index) => (
                       <tr key={appointment.id}>
+                        <td className="serial-number">{index + 1}</td>
                         <td>{appointment.customerId ? (
                           <button type="button" className="text-link" onClick={() => openCustomerProfile({
                             customerId: appointment.customerId,
@@ -110,7 +111,7 @@ export default function AppointmentsPanel(props) {
                         <td><button type="button" className="icon-btn compact-delete-btn" aria-label={`Delete appointment for ${appointment.customer}`} title="Delete appointment" disabled={appointmentDeletingId === appointment.id} onClick={() => deleteAppointment(appointment)}><Trash2 size={17} aria-hidden="true" /></button></td>
                       </tr>
                     ))}
-                    {!appointmentsLoading && dayAppointments.length === 0 && <tr><td colSpan="6" className="empty-state">No appointments on this day.</td></tr>}
+                    {!appointmentsLoading && dayAppointments.length === 0 && <tr><td colSpan="7" className="empty-state">No appointments on this day.</td></tr>}
                   </tbody>
                 </table>
               </div>

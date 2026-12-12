@@ -107,11 +107,14 @@ export default function GmDashboard(props) {
                       </div>
                     )}
                     <ul className="stack-list">
-                      {(dashboardData?.gm?.todayAppointments || []).map((appointment) => (
+                      {(dashboardData?.gm?.todayAppointments || []).map((appointment, index) => (
                         <li key={appointment.id || appointment.customer || appointment.time}>
-                          <div>
-                            <strong>{appointment.customer}</strong>
-                            <small>{appointment.vehicle} {appointment.assigneeName ? `· ${appointment.assigneeName}` : ''}</small>
+                          <div className="stack-list-customer">
+                            <span className="stack-list-serial">S.No. {index + 1}</span>
+                            <div>
+                              <strong>{appointment.customer}</strong>
+                              <small>{appointment.vehicle} {appointment.assigneeName ? `· ${appointment.assigneeName}` : ''}</small>
+                            </div>
                           </div>
                           <div className="meta-block">
                             <span>{appointment.time || new Date(appointment.scheduledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>

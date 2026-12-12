@@ -354,7 +354,6 @@ function App() {
   const [accordionDueCategoryFilter, setAccordionDueCategoryFilter] = useState('');
   const [accordionRepairTypeFilter, setAccordionRepairTypeFilter] = useState('');
   const [serviceListFilters, setServiceListFilters] = useState({});
-  const [followUpListRecords, setFollowUpListRecords] = useState([]);
   const [allocationSearch, setAllocationSearch] = useState('');
   const [dueIssues, setDueIssues] = useState([]);
   const [followUpMenuOpen, setFollowUpMenuOpen] = useState(false);
@@ -393,6 +392,7 @@ function App() {
   const [callSaving, setCallSaving] = useState(false);
   const [callError, setCallError] = useState('');
   const [callMessage, setCallMessage] = useState('');
+  const [profileCallNotice, setProfileCallNotice] = useState(null);
   const [performance, setPerformance] = useState(null);
   const [performanceLoading, setPerformanceLoading] = useState(false);
   const [performanceError, setPerformanceError] = useState('');
@@ -1250,6 +1250,7 @@ function App() {
   function startCall(customer, vehicleId, { callSource = 'SERVICE', milestoneId = '', callOrigin = '', originRecordId = '', expectedCohortKey = '', originalVehicleLabel = '' } = {}) {
     setCallError('');
     setCallMessage('');
+    setProfileCallNotice(null);
     setCallForm({ customerId: customer.id, vehicleId: vehicleId || customer.vehicles?.[0]?.id || '', originalVehicleId: vehicleId || '', originalVehicleLabel, outcome: 'CONTACTED', notes: '', nextAction: 'none', scheduledAt: '', callSource, milestoneId, callOrigin, originRecordId, expectedCohortKey });
     setCustomerPanel({ customerId: customer.id, mode: 'call' });
   }
@@ -1649,7 +1650,9 @@ function App() {
       callSaved = true;
       setCallLogs((current) => [response.data.callLog, ...current]);
       if (callForm.callOrigin === 'PROFILE' && callForm.vehicleId) {
-        setDueAppliedFilters((current) => ({ ...current, 'Free Service': '' }));
+        masterListAppliedFiltersRef.current = '';
+        setDueAppliedFilters({});
+        setFollowUpAppliedFilters({});
       }
       if (callForm.nextAction === 'appointment') {
         const appointmentPayload = {
@@ -1707,13 +1710,15 @@ function App() {
       }
     } catch (error) {
       const reason = error.response?.data?.message || 'Check the details and try again.';
-      setCallError(callSaved
+      const message = callSaved
         ? callForm.nextAction === 'appointment'
           ? error.response && error.response.status < 500
             ? `Call saved, but the appointment could not be booked: ${reason}`
             : 'Call saved, but the appointment result is unknown. Check the appointment list before trying again.'
           : `Call saved, but the interface could not refresh: ${reason}`
-        : `Could not save the call. ${reason}`);
+        : `Could not save the call. ${reason}`;
+      setCallError(message);
+      if (callSaved && callForm.callOrigin === 'PROFILE') setProfileCallNotice({ customerId: callForm.customerId, message });
       if (callSaved) setCustomerPanel({ customerId: null, mode: 'options' });
     } finally {
       setCallSaving(false);
@@ -1793,13 +1798,7 @@ function App() {
       for (const key of supportedFilters) {
         if (serviceListFilters[key]) params.set(key, serviceListFilters[key]);
       }
-      const requests = [api.get(`/follow-ups?${params}`, { signal: controller.signal })];
-      if (!append) {
-        requests.push(api.get('/call-list?limit=50&offset=0', { signal: controller.signal }));
-        if (source === 'FREE_SERVICE') requests.push(api.get('/free-service?limit=50&offset=0', { signal: controller.signal }));
-        if (source === 'WARRANTY') requests.push(api.get('/warranty?limit=50&offset=0', { signal: controller.signal }));
-      }
-      const [followUpResponse, recordsResponse, sourceListResponse] = await Promise.all(requests);
+      const followUpResponse = await api.get(`/follow-ups?${params}`, { signal: controller.signal });
       if (requestId !== followUpRequestRef.current[requestKey]) return;
       if (followUpResponse.headers['x-workshop-timezone']) setWorkshopTimeZone(followUpResponse.headers['x-workshop-timezone']);
       const next = followUpResponse.data.followUps || [];
@@ -1815,8 +1814,6 @@ function App() {
           offset: followUpResponse.data.offset || 0,
         },
       }));
-      if (sourceListResponse) setFollowUpListRecords(sourceListResponse.data.records || []);
-      else if (recordsResponse) setFollowUpListRecords(recordsResponse.data.records || []);
     } catch (error) {
       if (!isCanceled(error) && requestId === followUpRequestRef.current[requestKey]) {
         setFollowUpError(error.response?.data?.message || 'Could not load follow-ups. Sign in and try again.');
@@ -2670,7 +2667,6 @@ function App() {
           navigate(routeByView.Dashboard, { replace: true });
           setDueRecords([]);
           setFollowUps([]);
-          setFollowUpListRecords([]);
         }
       } catch (error) {
         if (error.response?.status !== 401) console.error('Failed to refresh CRE permissions.', error);
@@ -2874,6 +2870,7 @@ function App() {
           key={customerProfile.id}
           callLogs={callLogs}
           callLogsLoading={callLogsLoading}
+          callNotice={profileCallNotice?.customerId === customerProfile.id ? profileCallNotice.message : ''}
           currentRole={currentRole}
           currentUser={currentUser}
           customerPanel={customerPanel}
@@ -2970,45 +2967,42 @@ function App() {
   const activeFollowUpSource = followUpViews[activeView]?.source;
   const followUpServiceKind = activeFollowUpSource === 'FREE_SERVICE' ? 'free' : activeFollowUpSource === 'WARRANTY' ? 'warranty' : null;
   const followUpTableRecords = followUpServiceKind ? followUps.map((followUp) => {
-    const sourceRecord = (followUp.vehicleId && followUpListRecords.find((entry) => entry.vehicleId === followUp.vehicleId))
-      || (followUp.vehicleId && calls.find((entry) => entry.vehicleId === followUp.vehicleId))
-      || followUpListRecords.find((entry) => entry.customerId === followUp.customer.id)
-      || calls.find((entry) => entry.customerId === followUp.customer.id);
-    const saleDate = followUp.vehicle?.saleDate || sourceRecord?.saleDate;
+    const saleDate = followUp.vehicle?.saleDate;
     const fallbackExpiry = saleDate ? new Date(saleDate) : null;
     if (fallbackExpiry && !Number.isNaN(fallbackExpiry.getTime())) {
       const targetMonth = new Date(fallbackExpiry.getFullYear() + 3, fallbackExpiry.getMonth(), 1);
       const lastDay = new Date(targetMonth.getFullYear(), targetMonth.getMonth() + 1, 0).getDate();
       fallbackExpiry.setFullYear(targetMonth.getFullYear(), targetMonth.getMonth(), Math.min(fallbackExpiry.getDate(), lastDay));
     }
-    const expiryValue = sourceRecord?.warrantyExpiryDate || followUp.warrantyExpiryDate
+    const expiryValue = followUp.warrantyExpiryDate
       || (fallbackExpiry && !Number.isNaN(fallbackExpiry.getTime()) ? fallbackExpiry : null);
     const expiry = expiryValue ? new Date(expiryValue) : null;
     const fallbackWindowStart = expiry ? new Date(expiry.getFullYear(), expiry.getMonth() - 1, 1) : null;
     const fallbackWindowEnd = expiry ? new Date(expiry.getFullYear(), expiry.getMonth(), 0) : null;
     return {
-      ...sourceRecord,
       id: followUp.id,
       followUpId: followUp.id,
-      recordId: sourceRecord?.recordId || sourceRecord?.id,
       customerId: followUp.customer.id,
-      vehicleId: followUp.vehicleId || sourceRecord?.vehicleId,
-      name: followUp.customer.fullName || sourceRecord?.name,
-      mobile: followUp.customer.mobileNumber || sourceRecord?.mobile,
-      model: followUp.vehicle?.model || sourceRecord?.model,
-      registrationNumber: followUp.vehicle?.registrationNumber || sourceRecord?.registrationNumber,
-      vin: followUp.vehicle?.vin || sourceRecord?.vin,
+      vehicleId: followUp.vehicleId,
+      milestoneId: followUp.milestoneId,
+      name: followUp.customer.fullName,
+      mobile: followUp.customer.mobileNumber,
+      model: followUp.vehicle?.model,
+      registrationNumber: followUp.vehicle?.registrationNumber,
+      vin: followUp.vehicle?.vin,
       saleDate,
-      milestoneName: sourceRecord?.milestoneName || (followUp.milestone?.milestone ? `${['', 'First', 'Second', 'Third'][followUp.milestone.milestone]} free service` : 'Free service'),
-      dueDate: followUp.milestone?.dueDate || sourceRecord?.dueDate,
-      expiryDate: sourceRecord?.expiryDate || followUp.expiryDate,
-      graceStatus: sourceRecord?.graceStatus || followUp.graceStatus,
+      milestoneName: followUp.milestone?.milestone ? `${['', 'First', 'Second', 'Third'][followUp.milestone.milestone]} free service` : 'Free service',
+      dueDate: followUp.milestone?.dueDate,
+      expiryDate: followUp.expiryDate,
+      graceStatus: followUp.graceStatus,
+      callingStartDate: followUp.callingStartDate,
       warrantyExpiryDate: expiry,
-      callingWindow: sourceRecord?.callingWindow || (fallbackWindowStart ? { start: fallbackWindowStart, end: fallbackWindowEnd } : null),
-      contactStatus: sourceRecord?.contactStatus || 'Not contacted',
-      callStatus: sourceRecord?.callStatus || (sourceRecord?.lastCall ? 'Called' : 'Not called'),
-      assigneeName: sourceRecord?.assigneeName || followUp.cre?.name || null,
-      assigneeId: sourceRecord?.assigneeId || followUp.cre?.id || null,
+      callingWindow: fallbackWindowStart ? { start: fallbackWindowStart, end: fallbackWindowEnd } : null,
+      contactStatus: followUp.contactStatus || 'Not contacted',
+      callStatus: followUp.callStatus || 'Not called',
+      lastCall: followUp.lastCall,
+      assigneeName: followUp.cre?.name || null,
+      assigneeId: followUp.cre?.id || null,
       followUp: { id: followUp.id, followUpAt: followUp.followUpAt },
       callSource: followUp.source,
     };
@@ -3344,7 +3338,7 @@ function App() {
                 <p className="auth-brand-name">AVENOR</p>
               </div>
             </div>
-            <h1>Know who to call. And when.</h1>
+            <h1><span>Know who to call.</span><br />{' '}And when.</h1>
           </section>
           <form className="auth-form" onSubmit={submitLogin}>
             <p className="eyebrow">Team access</p>

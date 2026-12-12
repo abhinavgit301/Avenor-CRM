@@ -28,6 +28,9 @@ test('Already Serviced uses list context and CREs can repeatedly edit profiles',
   let failSave = false;
   let omitCohort = false;
   let freeLaterCall = false;
+  let masterReads = 0;
+  let profileSaved = false;
+  let failBooking = false;
   const customer = { id: 'customer', fullName: 'Test Customer', mobileNumber: '9876543210', vehicles: [
     { id: 'vehicle', vin: 'VIN' }, { id: 'other', vin: 'OTHER' },
   ] };
@@ -48,6 +51,10 @@ test('Already Serviced uses list context and CREs can repeatedly edit profiles',
       Object.assign(customer, profileUpdates.at(-1));
       body = { customer };
     }
+    else if (path === '/appointments' && route.request().method() === 'POST' && failBooking) {
+      status = 400;
+      body = { message: 'Booking rejected.' };
+    }
     else if (path === '/call-logs' && route.request().method() === 'POST') {
       payloads.push(route.request().postDataJSON());
       if (failSave) {
@@ -56,9 +63,11 @@ test('Already Serviced uses list context and CREs can repeatedly edit profiles',
         failSave = false;
       } else {
         if (payloads.at(-1).outcome === 'ALREADY_SERVICED') savedOrigins.add(payloads.at(-1).callOrigin);
+        if (payloads.at(-1).callOrigin === 'PROFILE') profileSaved = true;
         body = { callLog: { id: 'call', customerId: 'customer' } };
       }
     } else if (path === '/call-list' || path === '/call-list/due' || path === '/free-service') {
+      if (path === '/call-list') masterReads += 1;
       if (failRefresh && path === '/call-list/due') {
         status = 503;
         body = { message: 'List unavailable' };
@@ -66,12 +75,12 @@ test('Already Serviced uses list context and CREs can repeatedly edit profiles',
       } else {
         const window = url.searchParams.get('window');
         const row = path === '/free-service'
-          ? { ...record, id: 'milestone', recordId: 'master', milestoneId: 'milestone', milestoneName: 'First free service', callStatus: freeLaterCall ? 'Contacted' : 'Called', lastCall: { createdAt: '2026-12-01T00:00:00Z', outcome: freeLaterCall ? 'NO_RESPONSE' : 'ALREADY_SERVICED' } }
-          : { ...record, status: savedOrigins.has(window === '6m' ? 'SIX_MONTH' : window === '1y' ? 'ONE_YEAR' : 'MASTER') ? 'serviced' : 'pending', ...(window && !omitCohort ? { serviceCohortKey: `${window}:2026-12` } : {}) };
+          ? { ...record, id: 'milestone', recordId: 'master', milestoneId: 'milestone', milestoneName: 'First free service', callStatus: 'Contacted', lastCall: { createdAt: '2026-12-01T00:00:00Z', outcome: freeLaterCall ? 'NO_RESPONSE' : 'ALREADY_SERVICED' } }
+          : { ...record, status: profileSaved && path === '/call-list' ? 'contacted' : savedOrigins.has(window === '6m' ? 'SIX_MONTH' : window === '1y' ? 'ONE_YEAR' : 'MASTER') ? 'serviced' : 'pending', ...(window && !omitCohort ? { serviceCohortKey: `${window}:2026-12` } : {}) };
         body = { records: [row], total: 1, offset: 0, hasMore: false };
       }
     } else if (path === '/follow-ups') {
-      body = { followUps: [{ id: 'follow', customer, vehicleId: 'vehicle', source: url.searchParams.get('source'), milestoneId: 'milestone', followUpAt: '2026-12-01T00:00:00Z' }], total: 1, hasMore: false };
+      body = { followUps: [{ id: 'follow', customer, vehicleId: 'vehicle', source: url.searchParams.get('source'), milestoneId: 'milestone', followUpAt: '2026-12-01T00:00:00Z', callStatus: 'Contacted', lastCall: { createdAt: '2026-12-01T00:00:00Z', outcome: freeLaterCall ? 'NO_RESPONSE' : 'ALREADY_SERVICED' } }], total: 1, hasMore: false };
     } else body = { records: [], cres: [], ccms: [] };
     try { await route.fulfill({ status, headers, body: JSON.stringify(body) }); } catch { /* canceled request */ }
   });
@@ -161,7 +170,9 @@ test('Already Serviced uses list context and CREs can repeatedly edit profiles',
     dialog = page.getByRole('dialog', { name: 'Log a call' });
     assert.equal(await dialog.getByLabel('Call outcome').locator('option[value="ALREADY_SERVICED"]').count(), 0);
 
-    await page.goto(`${origin}/customers/customer`);
+    await page.goto(`${origin}/master-call-list`);
+    await page.getByRole('button', { name: 'Test Customer', exact: true }).click();
+    await page.getByRole('heading', { name: 'Test Customer', exact: true, level: 3 }).waitFor();
     await page.getByRole('button', { name: 'Call customer', exact: true }).click();
     dialog = page.getByRole('dialog', { name: 'Log a call' });
     await dialog.getByLabel('Call outcome').waitFor();
@@ -189,6 +200,34 @@ test('Already Serviced uses list context and CREs can repeatedly edit profiles',
       customerId: 'customer', vehicleId: 'other', outcome: 'ALREADY_SERVICED',
       callSource: 'SERVICE', notes: 'Profile service', callOrigin: 'PROFILE',
     });
+    const readsBeforeReturn = masterReads;
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    await page.waitForURL(`${origin}/master-call-list`);
+    await page.getByRole('row').filter({ hasText: 'Test Customer' }).getByText('contacted', { exact: true }).waitFor();
+    assert.ok(masterReads > readsBeforeReturn, 'returning to Master reloads after the profile call');
+    await page.getByRole('button', { name: 'Test Customer', exact: true }).click();
+    await page.getByRole('heading', { name: 'Test Customer', exact: true, level: 3 }).waitFor();
+    failBooking = true;
+    await page.getByRole('button', { name: 'Call customer', exact: true }).click();
+    dialog = page.getByRole('dialog', { name: 'Log a call' });
+    await dialog.getByLabel('Vehicle').selectOption('vehicle');
+    await dialog.getByLabel('Feedback').fill('Appointment requested');
+    await dialog.getByLabel('Arrange appointment').check();
+    await dialog.getByLabel('Appointment date and time').fill('2099-01-01T10:00');
+    await dialog.getByRole('button', { name: 'Save call' }).click();
+    await page.getByText('Call saved, but the appointment could not be booked: Booking rejected.').waitFor();
+    assert.equal(payloads.at(-1).callOrigin, 'PROFILE');
+    assert.equal(payloads.at(-1).outcome, 'APPOINTMENT_SET');
+    const readsBeforeFailureReturn = masterReads;
+    const refreshedMaster = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/v1/call-list' && response.request().method() === 'GET');
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    await page.waitForURL(`${origin}/master-call-list`);
+    await refreshedMaster;
+    await page.getByRole('row').filter({ hasText: 'Test Customer' }).getByText('contacted', { exact: true }).waitFor();
+    assert.ok(masterReads > readsBeforeFailureReturn, 'returning after booking failure reloads Master');
+    await page.getByRole('button', { name: 'Test Customer', exact: true }).click();
+    await page.getByRole('heading', { name: 'Test Customer', exact: true, level: 3 }).waitFor();
     const edit = page.getByRole('button', { name: 'Edit customer profile' });
     await edit.click();
     let editor = page.getByRole('dialog', { name: 'Edit customer profile' });

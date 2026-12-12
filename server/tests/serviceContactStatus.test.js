@@ -73,7 +73,10 @@ test('status updates classify the vehicle using shared visible history', async (
   await saveServiceContactStatus(db, {
     vehicleId: 'vehicle', ccmId: 'team', user: { role: 'CCM', ccmId: 'team' }, status: 'follow-up', now,
   });
-  assert.deepEqual(write.data, { serviceContactStatus: 'follow-up', serviceStatusCohort: '6m:2026-11' });
+  assert.deepEqual(write.data, {
+    serviceContactStatus: 'follow-up', serviceStatusCohort: '6m:2026-11',
+    profileServiceContactStatus: null, profileServiceStatusCohort: null,
+  });
 });
 
 test('expired incomplete Free Service status uses the third expiry as its normal cohort reference', async () => {
@@ -99,6 +102,8 @@ test('expired incomplete Free Service status uses the third expiry as its normal
   assert.deepEqual(write.data, {
     serviceContactStatus: 'contacted',
     serviceStatusCohort: '1y:2026-11',
+    profileServiceContactStatus: null,
+    profileServiceStatusCohort: null,
   });
 });
 

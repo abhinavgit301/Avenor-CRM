@@ -838,6 +838,7 @@ export async function loadCallListRecords(
     snapshotTrace = null,
     selectionOnly = false,
     includeUpcomingAppointments = true,
+    includeProfileCallStatus = false,
     eligibilityAsOf = null,
     db = prisma,
     maxSourceRows = null,
@@ -885,6 +886,7 @@ export async function loadCallListRecords(
         saleDate: true,
         serviceContactStatus: true,
         serviceStatusCohort: true,
+        ...(includeProfileCallStatus ? { profileServiceContactStatus: true, profileServiceStatusCohort: true } : {}),
         registrationNumber: true,
         physicalVehicleId: true,
         physicalVehicle: {
@@ -1054,7 +1056,12 @@ export async function loadCallListRecords(
         freeServiceNextDueDate: getNextFreeServiceDueDate(serviceRecord, now, serviceLifecycle),
         scheduledAppointment: earliestUpcomingAppointment(row.vehicle),
         ccm: row.ccmId || 'Unassigned',
-        status: row.vehicle && (serviceStatusEnabled || row.vehicle.serviceContactStatus === 'serviced')
+        status: row.vehicle && !serviceStatusEnabled && includeProfileCallStatus && row.vehicle.profileServiceContactStatus
+          ? resolveServiceContactStatus({
+            serviceContactStatus: row.vehicle.profileServiceContactStatus,
+            serviceStatusCohort: row.vehicle.profileServiceStatusCohort,
+          }, classifyServiceDue(serviceLifecycle.referenceDate, now), now)
+          : row.vehicle && (serviceStatusEnabled || row.vehicle.serviceContactStatus === 'serviced')
           ? resolveServiceContactStatus(row.vehicle, classifyServiceDue(serviceLifecycle.referenceDate, now), now)
           : row.status,
         assigneeId: row.ownerUserId,
@@ -1404,6 +1411,7 @@ export async function loadCallListPageTwoPhase({
         page: { limit: Number.MAX_SAFE_INTEGER, offset: 0 },
         filters: { creId: '', dueCategory: '', repairType: '', search: '' },
         allocationQueueRecords,
+        includeProfileCallStatus: true,
         db,
       },
     );
@@ -1468,6 +1476,7 @@ async function loadCallListPageResponse({ user, scope, pagination, filters, narr
         page: pagination,
         filters,
         allocationQueueRecords,
+        includeProfileCallStatus: true,
         db,
       },
     );
@@ -1576,6 +1585,7 @@ export async function loadMasterDueCandidatePage({
         page: { limit: Number.MAX_SAFE_INTEGER, offset: 0 },
         filters: { creId: '', dueCategory: '', repairType: '', search: '' },
         allocationQueueRecords,
+        includeProfileCallStatus: true,
         db,
       },
     )
@@ -1682,7 +1692,7 @@ function expiredFreeServiceSaleDateCandidates(saleDateRanges) {
 // fall in an exact cohort month. Lifecycle classification remains authoritative after loading.
 export async function loadDueCohorts(where, asOf = new Date(), user = null, {
   db = prisma, trace = null, navigationOnly = false, window = null,
-  includeUpcomingAppointments = !navigationOnly, maxCandidateVins = null, maxCandidateRows = null,
+  includeUpcomingAppointments = !navigationOnly, includeProfileCallStatus = false, maxCandidateVins = null, maxCandidateRows = null,
   maxDetailRowsPerChunk = null, maxVisitsPerVehicle = null, maxVisitsPerChunk = null, maxDueRecords = null,
 } = {}) {
   for (const [name, value] of Object.entries({
@@ -1728,7 +1738,7 @@ export async function loadDueCohorts(where, asOf = new Date(), user = null, {
     const lifecycleByRecord = new WeakMap();
     const records = await traceDashboardPhase(trace, 'record_loading', () =>
       loadCallListRecords({ AND: [where, { vin: { in: chunk } }] }, asOf, user, {
-        db, includeUpcomingAppointments,
+        db, includeUpcomingAppointments, includeProfileCallStatus,
         maxSourceRows: maxDetailRowsPerChunk, maxVisitsPerVehicle, maxVisitsPerLoad: maxVisitsPerChunk,
         lifecycleByRecord,
       }));
@@ -1869,6 +1879,7 @@ async function loadDueCallListResponse(req, res) {
     const cohorts = await traceDashboardPhase(trace, 'cohort_cache', () => loadDueCohorts(where, asOf, req.user, {
       db, trace, navigationOnly: req[DUE_NAVIGATION], window: dueWindow,
       includeUpcomingAppointments: !req[DUE_NAVIGATION] && !deferAppointments,
+      includeProfileCallStatus: true,
     }));
     const due = dueWindow === '1y' ? cohorts.oneYear : cohorts.sixMonth;
     const filtered = filterServiceListRecords(due, req.query);

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ClipboardList, Search, X } from 'lucide-react';
 import api from '../../lib/api.js';
 import DeactivationRequestButton from '../DeactivationRequestButton.jsx';
@@ -6,13 +7,59 @@ import DeactivationRequestButton from '../DeactivationRequestButton.jsx';
 const tabs = ['Accepted', 'Pending', 'Rejected', 'All'];
 const initialFilters = Object.fromEntries(tabs.map((tab) => [tab, { search: '', page: 0 }]));
 const dateText = (value) => value ? new Date(value).toLocaleString() : '—';
+const reasonLabels = { CAR_SOLD: 'Car Sold', CAR_SCRAPPED: 'Car Scrapped', OTHER: 'Other' };
+
+function TicketDetailsModal({ ticket, onClose }) {
+  const dialogRef = useRef(null);
+  useEffect(() => {
+    if (!dialogRef.current.open) dialogRef.current.showModal();
+  }, []);
+
+  return createPortal(
+    <dialog ref={dialogRef} className="modal-card deactivation-request-modal deactivation-details-modal"
+      aria-labelledby="deactivation-details-title" onClose={onClose}>
+      <h2 id="deactivation-details-title">Deactivation request · {ticket.ticketCode}</h2>
+      <div className="deactivation-request-summary">
+        <section aria-label="Customer Details">
+          <h3>Customer Details</h3>
+          <dl>
+            <div><dt>Customer name</dt><dd>{ticket.customerNameSnapshot || '—'}</dd></div>
+            <div><dt>Mobile number</dt><dd>{ticket.customerMobileSnapshot || '—'}</dd></div>
+          </dl>
+        </section>
+        <section aria-label="Vehicle Details">
+          <h3>Vehicle Details</h3>
+          <dl>
+            <div><dt>Registration number</dt><dd>{ticket.registrationSnapshot || '—'}</dd></div>
+            <div><dt>VIN / Chassis number</dt><dd>{ticket.vinSnapshot || '—'}</dd></div>
+          </dl>
+        </section>
+        <section aria-label="Request Details">
+          <h3>Request Details</h3>
+          <dl>
+            <div><dt>Reason for Deactivation</dt><dd>{reasonLabels[ticket.reason] || ticket.reason || '—'}</dd></div>
+            <div><dt>Reason / Additional Details</dt><dd className="deactivation-detail-remarks">{ticket.remarks || '—'}</dd></div>
+            <div><dt>Status</dt><dd>{ticket.status}</dd></div>
+            <div><dt>Submitted by</dt><dd>{ticket.createdByNameSnapshot || '—'}</dd></div>
+            {ticket.status === 'REJECTED' && <div><dt>Rejection remarks</dt><dd className="deactivation-detail-remarks">{ticket.rejectionRemarks || '—'}</dd></div>}
+          </dl>
+        </section>
+      </div>
+      <div className="form-actions">
+        <button type="button" className="outline-btn" onClick={() => dialogRef.current.close()}>Close</button>
+      </div>
+    </dialog>,
+    document.body,
+  );
+}
 
 export default function DeactivationPage({ role, onChanged, openCustomerProfile }) {
   const [tab, setTab] = useState('Pending');
   const [filters, setFilters] = useState(initialFilters);
-  const [result, setResult] = useState({ tickets: [], total: 0 });
+  const [result, setResult] = useState({ tickets: [], total: 0, page: 0 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [detailsTicket, setDetailsTicket] = useState(null);
   const [rejectingTicket, setRejectingTicket] = useState(null);
   const [decisionError, setDecisionError] = useState('');
   const [remarks, setRemarks] = useState('');
@@ -35,7 +82,7 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
         if (response.data.total > 0 && page * 20 >= response.data.total) {
           setFilters((current) => ({ ...current, [tab]: { ...current[tab], page: Math.ceil(response.data.total / 20) - 1 } }));
         } else {
-          setResult(response.data);
+          setResult({ ...response.data, page });
         }
       } catch (requestError) {
         if (requestError.code !== 'ERR_CANCELED') setError(requestError.response?.data?.message || 'Could not load tickets.');
@@ -104,7 +151,7 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
             setError('');
             setTab(name);
             setRejectingTicket(null);
-            setResult({ tickets: [], total: 0 });
+            setResult({ tickets: [], total: 0, page: 0 });
           }}>{name}</button>)}
       </div>
       <div className="deactivation-toolbar">
@@ -125,10 +172,12 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
       {error && <p className="form-alert error" role="alert">{error}</p>}
       {loading && <p className="deactivation-loading" role="status">Loading tickets…</p>}
       {result.tickets.length > 0 && <div className="table-scroll deactivation-table"><table>
-        <thead><tr><th>Ticket</th><th>Customer</th><th>Registration</th><th>VIN</th><th>Status</th><th>Submitted</th><th>Actions</th></tr></thead>
+        <thead><tr><th className="serial-number" scope="col">S.No.</th><th>Ticket</th><th>Customer</th><th>Registration</th><th>VIN</th><th>Status</th><th>Submitted</th><th>Actions</th></tr></thead>
         <tbody>
-          {result.tickets.map((ticket) => <tr key={ticket.id}>
-            <td className="deactivation-ticket-code">{ticket.ticketCode}</td>
+          {result.tickets.map((ticket, index) => <tr key={ticket.id}>
+            <td className="serial-number">{result.page * 20 + index + 1}</td>
+            <td><button type="button" className="text-link deactivation-ticket-code"
+              aria-label={`Open ticket ${ticket.ticketCode}`} onClick={() => setDetailsTicket(ticket)}>{ticket.ticketCode}</button></td>
             <td><button type="button" className="text-link"
               aria-label={`Open customer profile for ${ticket.customerNameSnapshot}`}
               onClick={() => openCustomerProfile?.({ customerId: ticket.customerId, vehicleId: ticket.vehicleId }, ticket)}>
@@ -175,6 +224,7 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
           <button type="button" className="outline-btn" disabled={loading || !result.hasMore} onClick={() => updateFilter({ page: page + 1 })}>Next</button>
         </div>
       </div>
+      {detailsTicket && <TicketDetailsModal ticket={detailsTicket} onClose={() => setDetailsTicket(null)} />}
       {rejectingTicket && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="reject-deactivation-title">
         <div className="modal-card">
           <h3 id="reject-deactivation-title">Reject deactivation request?</h3>

@@ -7,6 +7,7 @@ export default function CustomerProfilePage(props) {
   const {
     callLogs,
     callLogsLoading,
+    callNotice,
     currentRole,
     currentUser,
     customerPanel,
@@ -65,6 +66,7 @@ export default function CustomerProfilePage(props) {
 
     return (
       <>
+        {callNotice && <p className="form-alert error" role="alert">{callNotice}</p>}
         <section className="panel customer-profile-overview">
           <div className="customer-profile-contact">
             <span className="customer-profile-avatar" aria-hidden="true">

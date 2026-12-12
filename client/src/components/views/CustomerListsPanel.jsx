@@ -122,6 +122,7 @@ export default function CustomerListsPanel(props) {
                   <table className="master-call-list-table">
                     <thead>
                       <tr>
+                        <th className="serial-number" scope="col">S.No.</th>
                         <th>Type</th>
                         <th>Due</th>
                         <th>Name</th>
@@ -138,7 +139,7 @@ export default function CustomerListsPanel(props) {
                       </tr>
                     </thead>
                     <tbody>
-                      {visibleFollowUps.map((followUp) => {
+                      {visibleFollowUps.map((followUp, index) => {
                         const record = followUp.serviceRecord
                           || (followUp.vehicleId && calls.find((entry) => entry.vehicleId === followUp.vehicleId))
                           || (!followUp.vehicleId && calls.find((entry) => entry.customerId === followUp.customer.id));
@@ -146,6 +147,7 @@ export default function CustomerListsPanel(props) {
                         const typeLabel = followUp.source === 'FREE_SERVICE' ? `Free service ${followUp.milestone?.milestone ?? ''}`.trim() : followUp.source === 'WARRANTY' ? 'Warranty' : record?.type;
                         return (
                           <tr key={followUp.id}>
+                            <td className="serial-number">{index + 1}</td>
                             <td>{typeLabel || '—'}</td>
                             <td className={isPastDueDate(dueValue) ? 'due-overdue' : undefined}>{dueValue ? new Date(dueValue).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : '—'}</td>
                             <td><button type="button" className="text-link" onClick={() => openDueCustomer({ customerId: followUp.customer.id, vehicleId: record?.vehicleId }, 'profile')}>{followUp.customer.fullName}</button></td>
@@ -172,7 +174,7 @@ export default function CustomerListsPanel(props) {
                           </tr>
                         );
                       })}
-                      {!followUpsLoading && visibleFollowUps.length === 0 && <tr><td colSpan="13" className="empty-state">{followUps.length === 0 ? `No ${followUpViews[activeView].label.toLowerCase()} follow-ups scheduled.` : 'No follow-ups match the active filters.'}</td></tr>}
+                      {!followUpsLoading && visibleFollowUps.length === 0 && <tr><td colSpan="14" className="empty-state">{followUps.length === 0 ? `No ${followUpViews[activeView].label.toLowerCase()} follow-ups scheduled.` : 'No follow-ups match the active filters.'}</td></tr>}
                     </tbody>
                   </table>
                 </div>}
@@ -211,17 +213,18 @@ export default function CustomerListsPanel(props) {
               </div>
               <div className="table-scroll">
                 <table>
-                  <thead><tr><th>Customer</th><th>Mobile</th><th>Email</th><th>Vehicles</th></tr></thead>
+                  <thead><tr><th className="serial-number" scope="col">S.No.</th><th>Customer</th><th>Mobile</th><th>Email</th><th>Vehicles</th></tr></thead>
                   <tbody>
-                    {customers.map((customer) => (
+                    {customers.map((customer, index) => (
                       <tr key={customer.id}>
+                        <td className="serial-number">{index + 1}</td>
                         <td><button type="button" className="text-link" onClick={() => openCustomerProfile(customer)}>{customer.name || customer.customerName || customer.fullName}</button></td>
                         <td>{customer.mobile || customer.mobileNumber || '—'}</td>
                         <td>{customer.email || '—'}</td>
                         <td>{customer.vehicleCount ?? customer.vehicles?.length ?? 0}</td>
                       </tr>
                     ))}
-                    {!customersLoading && customers.length === 0 && <tr><td colSpan="4" className="empty-state">No customer records found.</td></tr>}
+                    {!customersLoading && customers.length === 0 && <tr><td colSpan="5" className="empty-state">No customer records found.</td></tr>}
                   </tbody>
                 </table>
               </div>

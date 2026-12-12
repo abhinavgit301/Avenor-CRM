@@ -114,7 +114,8 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
         primaryFilters.locator('select').nth(1).boundingBox(),
         primaryFilters.getByRole('button', { name: 'Clear filters' }).boundingBox(),
       ]);
-      assert.ok(primaryControlRects.every((rect) => rect && Math.abs(rect.y - primaryControlRects[0].y) < 1));
+      assert.ok(primaryControlRects.every((rect) => rect
+        && Math.abs(rect.y + rect.height - primaryControlRects[0].y - primaryControlRects[0].height) < 1));
       assert.ok(primaryControlRects.every((rect, index) => index === 0 || rect.x > primaryControlRects[index - 1].x));
       const dateControlRects = await Promise.all([
         filters.locator('.master-list-date-filters').getByLabel('Date', { exact: true }).boundingBox(),
@@ -142,13 +143,13 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
         has: page.getByRole('button', { name, exact: true }),
       });
       const freeProjectionRow = rowForName('Free Projection');
-      const freeProjectionDueCell = freeProjectionRow.locator('td').nth(1);
+      const freeProjectionDueCell = freeProjectionRow.locator('td').nth(2);
       assert.equal((await freeProjectionDueCell.textContent()).trim(), 'Feb 2027');
       assert.equal(await freeProjectionDueCell.getAttribute('class'), null);
-      const normalDueCell = rowForName('Master').locator('td').nth(1);
+      const normalDueCell = rowForName('Master').locator('td').nth(2);
       assert.match((await normalDueCell.textContent()).trim(), /15 Nov 2024/);
       assert.match(await normalDueCell.getAttribute('class'), /due-overdue/);
-      const noProjectionDueCell = rowForName('No Projection').locator('td').nth(1);
+      const noProjectionDueCell = rowForName('No Projection').locator('td').nth(2);
       assert.equal((await noProjectionDueCell.textContent()).trim(), '—');
       const dayResponse = page.waitForResponse((response) => response.url().includes('dateDay=15') && response.url().includes('/call-list'));
       await dateSelect.selectOption('15');

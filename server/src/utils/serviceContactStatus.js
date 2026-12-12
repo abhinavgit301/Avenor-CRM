@@ -24,7 +24,7 @@ export function statusForServiceCall(outcome, followUpAt) {
   return null;
 }
 
-export async function saveServiceContactStatus(transaction, { vehicleId, ccmId, user, status, now = new Date() }) {
+export async function saveServiceContactStatus(transaction, { vehicleId, ccmId, user, status, now = new Date(), profileOrigin = false, profileOnly = false }) {
   const vehicle = await transaction.vehicle.findFirst({
     where: { id: vehicleId, ccmId },
     select: {
@@ -46,9 +46,14 @@ export async function saveServiceContactStatus(transaction, { vehicleId, ccmId, 
     workshopVisits: vehicle.physicalVehicle?.workshopVisits || [],
   }, now);
   const window = classifyServiceDue(lifecycle.referenceDate, now);
+  const cohort = serviceCohortKey(window, now);
   await transaction.vehicle.update({
     where: { id: vehicleId, ccmId },
-    data: { serviceContactStatus: status, serviceStatusCohort: serviceCohortKey(window, now) },
+    data: {
+      ...(!profileOnly ? { serviceContactStatus: status, serviceStatusCohort: cohort } : {}),
+      profileServiceContactStatus: profileOrigin ? status : null,
+      profileServiceStatusCohort: profileOrigin ? cohort : null,
+    },
   });
-  return serviceCohortKey(window, now);
+  return cohort;
 }

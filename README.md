@@ -55,9 +55,17 @@ Dedicated lists support One-Year Due, Six-Month Due, Free Service, Warranty, and
 
 Users can record calls and outcomes, track customer reach and appointment conversion, create follow-ups, and manage workshop appointments. Access to customers and service categories depends on the user's role and permissions.
 
+The local profile-call synchronization candidate keeps one Service call log and records the origin of new profile calls. Eligible calls update status displays in the Master Call List, Six-Month Due, One-Year Due, Free Service, Warranty, and their Service, Free Service, and Warranty follow-up lists, using the vehicle and workshop scope and the existing eligibility rules. Historical calls without a recorded origin are not inferred. Free Service attribution requires a single eligible milestone; when multiple milestones are eligible, use the Free Service list to select the correct one. Regular-service appointment status changes only after booking succeeds; a Free Service appointment label reflects the recorded call outcome even if booking fails. Follow-up completion and rescheduling remain separate from status display.
+
+The candidate requires the `20261208010000_profile_call_origin` migration before the new application is activated. It is not in the release migration or archive allowlists, and production migration and deployment require separate approval. Server cache invalidation is process-local, so other instances can retain cached results until expiry. See the [deployment guide](docs/GITHUB-ACTIONS-DEPLOYMENT.md#profile-call-origin-candidate) for rollout and rollback limitations.
+
 The Master Call List and the Service, Free Service, and Warranty follow-up queues support independent year, month, and date filters. Master filters use the displayed lifecycle-derived Due Date; follow-up filters use the scheduled Call On timestamp. Dates are matched and displayed in the workshop timezone. A specific year must be from 100 through 9998. An impossible combination returns no records. With all components unset, records without a due date remain visible.
 
 The `GET /call-list` and `GET /follow-ups` endpoints accept optional `dateYear`, `dateMonth`, and `dateDay` integer parameters, combined with AND. Filtered follow-up reads use bounded batches in a read-only repeatable-read transaction; broad recurring filters can take longer and may return 503 on read timeout. Filtered Master reads use the lifecycle-aware selection path. The standalone Free Service and Warranty customer lists do not use these date filters.
+
+### Vehicle deactivation requests
+
+CREs can request deactivation for an authorized vehicle with a reason and additional details; details are required for Other. Select a ticket number to view its saved request details. The requesting CRE can delete a pending request, and the responsible CCM can accept or reject it. Rejected requests can be resubmitted. Approval is feature-gated; the [deployment guide](docs/GITHUB-ACTIONS-DEPLOYMENT.md#vehicle-deactivation-release-gate) describes the migration and release restrictions.
 
 ### Imports
 
@@ -78,12 +86,14 @@ Service categories include Free Service, Paid Service, Accidental Repair, Runnin
 | Role | Typical access |
 | --- | --- |
 | Admin | User administration, customers, imports, reports, and operational data |
-| GM | Organization-wide customer, Master Call List, dashboard, report, and workshop analytics access |
+| GM | Organization-wide customer, appointment, ticket, dashboard, report, and workshop analytics access; Master Call List access is scoped as described below |
 | CCM | Team workload, CRE assignments, allocations, calls, follow-ups, and team analytics |
 | CRE | Assigned customers, calls, follow-ups, appointments, and personal performance |
 | Free-Service CRE | Free-service workflows with restricted general customer-record access |
 
 The API is the authority for access control. Frontend navigation visibility does not replace server-side authorization.
+
+**GM isolation is not guaranteed.** The Master Call List includes active CCMs assigned to the GM and active CCMs with no GM assignment. Customer profiles, appointments and deactivation tickets are not restricted to the GM's assigned teams, and some dashboard totals and appointments are organization-wide. The data model does not enforce exclusive GM ownership of a customer or physical vehicle. Do not rely on GM roles for strict separation between organizations or teams.
 
 ## Technology
 
@@ -204,9 +214,10 @@ Protected API routes are grouped under `/api/v1`, including:
 - `/auth` — login, current-user lookup, and logout.
 - `/customers` — customer list and detail access.
 - `/teams` — team and CRE information.
-- `/master-call-list` — list, filtering, and assignment workflows.
-- `/calls` and `/follow-ups` — customer contact activity.
+- `/call-list` — list, filtering, and assignment workflows.
+- `/call-logs` and `/follow-ups` — customer contact activity.
 - `/appointments` — workshop appointments.
+- `/deactivation-tickets` — vehicle deactivation requests and decisions.
 - `/allocations` — CRE workload assignments.
 - `/imports` — data imports and import history.
 - `/performance` — operational and workshop analytics.
@@ -232,6 +243,8 @@ instances to invalidate existing tokens; this requires all users to sign in agai
 
 ## Performance and data safeguards
 
+- CRE and CCM Performance includes appointment turnover: matched appointments divided by eligible appointments for completed workshop days, using same-team, same-vehicle repair-order visit dates. Pending, confirmed, no-show and cancelled bookings count; rescheduled and vehicle-less bookings do not. For duplicate same-vehicle bookings on one day, the earliest scheduled booking (then creation time and ID) receives the visit. Free-Service CREs are excluded.
+- Turnover is calculated by the existing snapshot worker, not during dashboard reads. It requires the existing performance aggregate maintenance or read flag; when both are disabled the card reports that background snapshots are not enabled. Existing saved snapshots are refreshed in the background, including after imports and rollbacks. Stale or failed refreshes are indicated; the process-local response cache can briefly delay updates across instances. No flag is enabled by this feature.
 - Customer lists use slim responses and pagination; full profiles load separately.
 - Master Call List pages use SQL selection before loading details; CCM allocation-queue enrichment reads only allocations associated with the selected page. Due-category searches narrow candidate records before applying the existing lifecycle rules.
 - Free-service follow-up filtering scopes its lookup to candidate milestones. Free-service and warranty detail lookups batch identifiers to limit query parameter counts; lifecycle filtering still examines the candidate set before paging.

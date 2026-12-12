@@ -306,10 +306,11 @@ export function warrantyLapseInstant(expiryDate, timeZone) {
 }
 
 // A case is one vehicle's warranty. It is missed when it has lapsed with no answered warranty call before the lapse.
-export function classifyWarrantyCase({ expiryDate, calls, now = new Date(), timeZone }) {
+export function classifyWarrantyCase({ expiryDate, calls, now = new Date(), timeZone, includeProfileCalls = false }) {
   const lapse = warrantyLapseInstant(expiryDate, timeZone);
   const expired = now >= lapse;
-  const contacted = (calls || []).some((call) => call.callSource === 'WARRANTY'
+  const contacted = (calls || []).some((call) => (call.callSource === 'WARRANTY'
+    || (includeProfileCalls && call.callSource === 'SERVICE' && call.callOrigin === 'PROFILE'))
     && isAnsweredOutcome(call.outcome)
     && new Date(call.createdAt) < lapse);
   return { expired, contacted, missed: expired && !contacted };

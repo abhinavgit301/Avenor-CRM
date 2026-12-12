@@ -270,6 +270,7 @@ test('profile calls link only the current Free Service milestone without changin
       vehicle: {
         findFirst: async () => ({ id: vehicle.id }),
         findUnique: async () => scenario === 'outside-window' ? { ...vehicle, saleDate: new Date(today.getFullYear(), today.getMonth(), 1) } : vehicle,
+        update: async () => ({}),
       },
       workshopVisit: { findMany: async () => [] },
       freeServiceMilestone: {
@@ -309,7 +310,9 @@ test('profile calls link only the current Free Service milestone without changin
       }
       assert.equal(res.statusCode, 201, scenario);
       assert.equal(call.callSource, 'SERVICE');
+      assert.equal(call.callOrigin, scenario === 'non-profile' ? null : 'PROFILE');
       assert.equal(call.milestoneId, scenario === 'existing' ? existing.id : scenario === 'missing' ? 'created-milestone' : null, scenario);
+      if (scenario !== 'non-profile') assert.deepEqual(res.locals.cacheInvalidation, { ccmIds: ['ccm-a'], kinds: undefined });
       assert.equal(followUpWhere.source, 'SERVICE');
       assert.equal(Object.hasOwn(followUpWhere, 'milestoneId'), false);
       assert.equal(followUpData.source, 'SERVICE');

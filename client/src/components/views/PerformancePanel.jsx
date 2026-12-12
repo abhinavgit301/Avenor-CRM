@@ -54,6 +54,13 @@ export default function PerformancePanel(props) {
     performanceCallsPage * (recentCallsPagination?.pageSize || performanceCallsPageSize),
     recentCallsTotal,
   );
+  const turnover = performanceLoading ? null : performance?.appointmentTurnover;
+  const turnoverDetail = !turnover ? 'Loading appointment turnover'
+    : turnover.status === 'unavailable' ? 'Background performance snapshots are not enabled'
+      : turnover.status === 'failed' && turnover.scheduled == null ? 'Calculation unavailable; refresh failed'
+        : turnover.status === 'not-complete' ? 'Available after the workshop day ends'
+          : turnover.scheduled == null ? 'Preparing in background; reopen Performance to update'
+            : `${turnover.matched} of ${turnover.scheduled} appointments · ${turnover.status === 'failed' ? 'last calculation; refresh failed' : turnover.isStale ? 'refreshing; reopen Performance to update' : 'completed workshop days'}`;
   return (
     <>
           <section className="performance-workspace" aria-busy={performanceLoading}>
@@ -113,6 +120,13 @@ export default function PerformancePanel(props) {
                   icon: CalendarCheck,
                   tone: 'green',
                 }] : []),
+                {
+                  label: `Appointment turnover · ${performanceDateLabel}`,
+                  value: turnover?.percent == null ? '—' : `${turnover.percent}%`,
+                  detail: turnoverDetail,
+                  icon: CalendarCheck,
+                  tone: 'green',
+                },
                 { label: 'Assigned customers', value: performance?.assignedCustomerCount ?? '—', detail: performance?.assignedBreakdown?.oneYear != null ? [
                   `${performance.assignedBreakdown.oneYear} 1-year`,
                   `${performance.assignedBreakdown.sixMonth} 6-month`,
@@ -149,8 +163,11 @@ export default function PerformancePanel(props) {
 
             <section className="panel customer-list-panel performance-activity">
               <div className="panel-header"><h3>{performanceRange === 'month' ? `Calls during ${performanceDateLabel}` : `Calls on ${performanceDateLabel}`}</h3><span>{performanceLoading ? 'Loading…' : `${recentCallsTotal} calls`}</span></div>
-              <div className="table-scroll"><table><thead><tr><th>Customer</th><th>Vehicle</th><th>Outcome</th><th>When</th></tr></thead><tbody>
-                {(performance?.recentCalls || []).map((call) => <tr key={call.id}>
+              <div className="table-scroll"><table><thead><tr><th className="serial-number" scope="col">S.No.</th><th>Customer</th><th>Vehicle</th><th>Outcome</th><th>When</th></tr></thead><tbody>
+                {(performance?.recentCalls || []).map((call, index) => <tr key={call.id}>
+                  <td className="serial-number">{performanceRange === 'month' && recentCallsPagination
+                    ? (recentCallsPagination.page - 1) * recentCallsPagination.pageSize + index + 1
+                    : index + 1}</td>
                   <td>{call.customer?.id ? (
                     <button type="button" className="text-link" onClick={() => openCustomerProfile({
                       customerId: call.customer.id,
@@ -163,7 +180,7 @@ export default function PerformancePanel(props) {
                   <td><span className="badge badge-neutral">{call.outcome.replaceAll('_', ' ')}</span></td>
                   <td>{new Date(call.createdAt).toLocaleString()}</td>
                 </tr>)}
-                {!performanceLoading && !performanceError && (performance?.recentCalls || []).length === 0 && <tr><td colSpan="4" className="empty-state">{performanceRange === 'month' ? 'No calls were logged during this month.' : 'No calls were logged on this date.'}</td></tr>}
+                {!performanceLoading && !performanceError && (performance?.recentCalls || []).length === 0 && <tr><td colSpan="5" className="empty-state">{performanceRange === 'month' ? 'No calls were logged during this month.' : 'No calls were logged on this date.'}</td></tr>}
               </tbody></table></div>
               {performanceRange === 'month' && recentCallsPagination?.totalPages > 1 && (
                 <nav className="performance-call-pagination" aria-label="Monthly call history pages">

@@ -90,15 +90,17 @@ export async function createAppointment(req, res) {
   }
 
   const linkServiceCall = Boolean(serviceCallId);
-  const trackService = isServiceContactStatusEnabled() && linkServiceCall;
+  let profileOrigin = false;
   if (linkServiceCall) {
     if (!vehicleId) return res.status(400).json({ message: 'A vehicle is required for a service appointment.' });
     const call = await prisma.callLog.findFirst({
       where: { id: serviceCallId, customerId, vehicleId, ccmId, createdById: req.user.id, callSource: 'SERVICE', outcome: 'APPOINTMENT_SET' },
-      select: { id: true },
+      select: { id: true, callOrigin: true },
     });
     if (!call) return res.status(400).json({ message: 'The service call does not match this appointment.' });
+    profileOrigin = call.callOrigin === 'PROFILE';
   }
+  const trackService = linkServiceCall && (isServiceContactStatusEnabled() || profileOrigin);
   const matchingAppointment = async () => {
     const existing = await prisma.appointment.findUnique({
       where: { serviceRequestId: serviceCallId },
@@ -141,7 +143,10 @@ export async function createAppointment(req, res) {
         data: { appointmentId: appointment.id, eventType: 'CREATED', notes: `Created by ${req.user.name}` },
       });
       if (trackService) {
-        await saveServiceContactStatus(transaction, { vehicleId, ccmId, user: req.user, status: 'appointment' });
+        await saveServiceContactStatus(transaction, {
+          vehicleId, ccmId, user: req.user, status: 'appointment', profileOrigin,
+          profileOnly: !isServiceContactStatusEnabled(),
+        });
       }
       await invalidateSnapshotSourceWrite(transaction, { ccmIds: [ccmId] });
       return appointment;

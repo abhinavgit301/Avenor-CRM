@@ -121,6 +121,21 @@ const METRICS = {
 };
 const NOW = new Date('2026-11-06T06:00:00Z');
 
+test('snapshot worker calculates and publishes turnover with other performance metrics', async () => {
+  const db = fakeDb({ users: [USER] });
+  const appointmentTurnover = { completedBefore: '2026-11-06', days: [{ date: '2026-11-05', scheduled: 2, matched: 1 }] };
+  const result = await refreshSnapshot(KEY, {
+    now: NOW,
+    db,
+    compute: async ({ includeAppointmentTurnover }) => {
+      assert.equal(includeAppointmentTurnover, true);
+      return { ...METRICS, details: { ...METRICS.details, appointmentTurnover } };
+    },
+  });
+  assert.equal(result.refreshed, true);
+  assert.deepEqual(db.table[0].details.appointmentTurnover, appointmentTurnover);
+});
+
 test('snapshot concurrency is bounded and invalid configuration fails explicitly', async (t) => {
   assert.equal(snapshotRefreshConcurrency({}), 2);
   assert.equal(snapshotRefreshConcurrency({ PERFORMANCE_SNAPSHOT_REFRESH_CONCURRENCY: ' 1 ' }), 1);
@@ -213,6 +228,20 @@ test('requested snapshots are durable and share the scheduler concurrency limit'
   assert.equal(started.at(-1), later.creId);
   releases.shift()();
   await next;
+});
+
+test('outdated turnover data queues a refresh without dirtying a newer snapshot', async () => {
+  const db = fakeDb({ rows: [{ ...KEY, status: 'ok', computedAt: NOW }] });
+  await requestSnapshotRefresh(KEY, { db, signal: () => {}, outdatedComputedAt: NOW });
+  assert.equal(db.table[0].status, 'dirty');
+  assert.equal(db.table[0].dirtyVersion, 1n);
+
+  const newer = new Date(NOW.getTime() + 1000);
+  db.table[0].status = 'ok';
+  db.table[0].computedAt = newer;
+  await requestSnapshotRefresh(KEY, { db, signal: () => {}, outdatedComputedAt: NOW });
+  assert.equal(db.table[0].status, 'ok');
+  assert.equal(db.table[0].dirtyVersion, 1n);
 });
 
 test('snapshot request logs persistence failures and does not signal success', async (t) => {

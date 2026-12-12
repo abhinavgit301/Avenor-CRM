@@ -173,7 +173,8 @@ test('Warranty status lookup batches large candidate sets and retains the team s
   assert.equal(response.body.total, 1001);
   assert.deepEqual(calls.callLog.map(({ where }) => where.vehicleId.in.length), [500, 500, 1]);
   assert.deepEqual(calls.followUp.map(({ where }) => where.vehicleId.in.length), [500, 500, 1]);
-  assert.ok(calls.callLog.every(({ where }) => where.ccmId === 'ccm-test' && where.callSource === 'WARRANTY'));
+  assert.ok(calls.callLog.every(({ where }) => where.ccmId === 'ccm-test'
+    && where.AND.some((condition) => condition.OR?.some((entry) => entry.callSource === 'SERVICE' && entry.callOrigin === 'PROFILE'))));
   assert.ok(calls.followUp.every(({ where }) => where.ccmId === 'ccm-test' && where.source === 'WARRANTY'));
 });
 
@@ -260,11 +261,12 @@ test('Free Service call status requires an answered attempt for that milestone',
   const saleDate = new Date(today.getFullYear(), today.getMonth() - 2, today.getDate());
   const row = masterRow('call-status', saleDate);
   const callLogs = [
-    { milestoneId: 'milestone-1', outcome: 'NO_RESPONSE', createdAt: new Date('2026-12-01T10:00:00Z') },
-    { milestoneId: 'milestone-1', outcome: 'WRONG_NUMBER', createdAt: new Date('2026-12-02T10:00:00Z') },
-    { milestoneId: 'milestone-2', outcome: 'CONTACTED', createdAt: new Date('2026-12-01T10:00:00Z') },
-    { milestoneId: 'milestone-2', outcome: 'NO_RESPONSE', createdAt: new Date('2026-12-02T10:00:00Z') },
-    { milestoneId: 'milestone-3', outcome: 'ALREADY_SERVICED', createdAt: new Date('2026-12-01T10:00:00Z') },
+    { vehicleId: row.vehicle.id, milestoneId: 'milestone-1', outcome: 'NO_RESPONSE', createdAt: new Date('2026-12-01T10:00:00Z') },
+    { vehicleId: row.vehicle.id, milestoneId: 'milestone-1', outcome: 'WRONG_NUMBER', createdAt: new Date('2026-12-02T10:00:00Z') },
+    { vehicleId: row.vehicle.id, milestoneId: 'milestone-2', outcome: 'CONTACTED', createdAt: new Date('2026-12-01T10:00:00Z') },
+    { vehicleId: row.vehicle.id, milestoneId: 'milestone-2', outcome: 'NO_RESPONSE', createdAt: new Date('2026-12-02T10:00:00Z') },
+    { vehicleId: row.vehicle.id, milestoneId: 'milestone-3', outcome: 'ALREADY_SERVICED', createdAt: new Date('2026-12-01T10:00:00Z') },
+    { vehicleId: 'another-vehicle', milestoneId: 'milestone-1', outcome: 'CONTACTED', createdAt: new Date('2026-12-03T10:00:00Z') },
   ];
   const calls = installPrismaMocks(t, [row], callLogs);
   const originals = {
@@ -301,7 +303,7 @@ test('Free Service call status requires an answered attempt for that milestone',
   assert.ok(milestones.every((milestone) => milestone.status === 'pending'));
   assert.ok(calls.callLog[0].where.milestoneId.in.includes('milestone-1'));
   assert.deepEqual(calls.callLog[0].where.callSource, { in: ['FREE_SERVICE', 'SERVICE'] });
-  callLogs.push({ milestoneId: 'milestone-1', outcome: 'ALREADY_SERVICED', createdAt: new Date('2026-12-03T10:00:00Z') });
+  callLogs.push({ vehicleId: row.vehicle.id, milestoneId: 'milestone-1', outcome: 'ALREADY_SERVICED', createdAt: new Date('2026-12-03T10:00:00Z') });
   const refreshed = mockResponse();
   await getFreeServiceList({
     user: { id: 'free-call-status-test', role: 'CCM', ccmId: 'ccm-test' },
@@ -315,9 +317,9 @@ test('Free Service call status requires an answered attempt for that milestone',
   }, normal);
   assert.equal(normal.body.records.find((record) => record.milestone === 1).callStatus, 'Contacted');
   callLogs.push(
-    { milestoneId: 'milestone-1', outcome: 'APPOINTMENT_SET', createdAt: new Date('2026-12-04T10:00:00Z') },
-    { milestoneId: 'milestone-1', outcome: 'NO_RESPONSE', createdAt: new Date('2026-12-05T10:00:00Z') },
-    { milestoneId: 'milestone-2', outcome: 'FOLLOW_UP_LATER', createdAt: new Date('2026-12-04T10:00:00Z') },
+    { vehicleId: row.vehicle.id, milestoneId: 'milestone-1', outcome: 'APPOINTMENT_SET', createdAt: new Date('2026-12-04T10:00:00Z') },
+    { vehicleId: row.vehicle.id, milestoneId: 'milestone-1', outcome: 'NO_RESPONSE', createdAt: new Date('2026-12-05T10:00:00Z') },
+    { vehicleId: row.vehicle.id, milestoneId: 'milestone-2', outcome: 'FOLLOW_UP_LATER', createdAt: new Date('2026-12-04T10:00:00Z') },
   );
   const arranged = mockResponse();
   await getFreeServiceList({ user: { id: 'free-call-status-test', role: 'CCM', ccmId: 'ccm-test' }, query: {} }, arranged);
@@ -325,8 +327,8 @@ test('Free Service call status requires an answered attempt for that milestone',
   assert.equal(arranged.body.records.find((record) => record.milestone === 1).lastCall.outcome, 'NO_RESPONSE');
   assert.equal(arranged.body.records.find((record) => record.milestone === 2).callStatus, 'Follow-up');
   callLogs.push(
-    { milestoneId: 'milestone-1', outcome: 'CONTACTED', createdAt: new Date('2026-12-06T10:00:00Z') },
-    { milestoneId: 'milestone-2', outcome: 'CALLBACK', createdAt: new Date('2026-12-06T10:00:00Z') },
+    { vehicleId: row.vehicle.id, milestoneId: 'milestone-1', outcome: 'CONTACTED', createdAt: new Date('2026-12-06T10:00:00Z') },
+    { vehicleId: row.vehicle.id, milestoneId: 'milestone-2', outcome: 'CALLBACK', createdAt: new Date('2026-12-06T10:00:00Z') },
   );
   const later = mockResponse();
   await getFreeServiceList({ user: { id: 'free-call-status-test', role: 'CCM', ccmId: 'ccm-test' }, query: {} }, later);

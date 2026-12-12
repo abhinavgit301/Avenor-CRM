@@ -189,6 +189,8 @@ model Vehicle {
   saleDate           DateTime?
   serviceContactStatus String?
   serviceStatusCohort String?
+  profileServiceContactStatus String?
+  profileServiceStatusCohort String?
   status             VehicleStatus @default(ACTIVE)
   customerId         String
   ccmId              String
@@ -473,6 +475,7 @@ model CallLog {
   createdByUsernameSnapshot  String?
   outcome                    CallOutcome
   callSource                 CallSource  @default(SERVICE)
+  callOrigin                 String?
   milestoneId                String?
   notes                      String?
   followUpAt                 DateTime?
