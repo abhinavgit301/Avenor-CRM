@@ -44,14 +44,13 @@ test('rejects candidate migrations outside the approved release even when none a
   );
 });
 
-test('rejects the packaged profile-call migration until execution is separately approved', () => {
-  assert.throws(
-    () => assertApprovedPendingMigrations([], new Set([profileCallOriginMigration])),
-    /unexpected new migrations in this release/,
+test('allows the profile-call migration only when it is new to the release', () => {
+  assert.doesNotThrow(
+    () => assertApprovedPendingMigrations([profileCallOriginMigration], new Set([profileCallOriginMigration])),
   );
   assert.throws(
     () => assertApprovedPendingMigrations([profileCallOriginMigration], new Set()),
-    /unapproved pending migrations/,
+    /pending migrations are not new in this release/,
   );
 });
 

@@ -6,6 +6,7 @@ const approvedNewMigrations = new Set([
   '20261207010000_already_serviced_outcome',
   '20261207020000_vehicle_deactivation',
   '20261208000000_deactivation_scrapped_reason',
+  '20261208010000_profile_call_origin',
 ]);
 
 export function assertApprovedPendingMigrations(pendingMigrations, newlyCommittedMigrations) {
