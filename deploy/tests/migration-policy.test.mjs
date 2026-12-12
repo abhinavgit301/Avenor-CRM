@@ -9,6 +9,7 @@ const navigationFollowUpMigration = '20261207000000_customer_navigation_followup
 const alreadyServicedMigration = '20261207010000_already_serviced_outcome';
 const vehicleDeactivationMigration = '20261207020000_vehicle_deactivation';
 const deactivationScrappedReasonMigration = '20261208000000_deactivation_scrapped_reason';
+const profileCallOriginMigration = '20261208010000_profile_call_origin';
 
 test('allows the approved migrations as newly pending migrations', () => {
   assert.doesNotThrow(() => assertApprovedPendingMigrations(
@@ -40,6 +41,17 @@ test('rejects candidate migrations outside the approved release even when none a
       '20261119000000_cre_vehicle_assignment_projection',
     ])),
     /unexpected new migrations in this release/,
+  );
+});
+
+test('rejects the packaged profile-call migration until execution is separately approved', () => {
+  assert.throws(
+    () => assertApprovedPendingMigrations([], new Set([profileCallOriginMigration])),
+    /unexpected new migrations in this release/,
+  );
+  assert.throws(
+    () => assertApprovedPendingMigrations([profileCallOriginMigration], new Set()),
+    /unapproved pending migrations/,
   );
 });
 

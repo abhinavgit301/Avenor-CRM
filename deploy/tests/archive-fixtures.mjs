@@ -46,6 +46,7 @@ export const requiredFiles = [
   ['server/prisma/migrations/20261207010000_already_serviced_outcome/migration.sql', 'SELECT 1;\n'],
   ['server/prisma/migrations/20261207020000_vehicle_deactivation/migration.sql', 'SELECT 1;\n'],
   ['server/prisma/migrations/20261208000000_deactivation_scrapped_reason/migration.sql', "ALTER TYPE \"DeactivationReason\" ADD VALUE 'CAR_SCRAPPED';\n"],
+  ['server/prisma/migrations/20261208010000_profile_call_origin/migration.sql', 'SELECT 1;\n'],
   ['server/src/server.js', 'console.log("test server");\n'],
   ['client/index.html', '<html><body><script type="module" src="/src/main.jsx"></script></body></html>\n'],
   ['client/package.json', '{"name":"test-client"}\n'],

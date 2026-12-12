@@ -51,6 +51,7 @@ const allowedMigrationDirectories = [
   '20261207010000_already_serviced_outcome',
   '20261207020000_vehicle_deactivation',
   '20261208000000_deactivation_scrapped_reason',
+  '20261208010000_profile_call_origin',
 ];
 const nullableHistoryMigration = '20261121000000_nullable_unlinked_assignment_history';
 const navigationMigration = '20261205000000_customer_navigation_sequences';
@@ -59,6 +60,7 @@ const navigationFollowUpMigration = '20261207000000_customer_navigation_followup
 const alreadyServicedMigration = '20261207010000_already_serviced_outcome';
 const vehicleDeactivationMigration = '20261207020000_vehicle_deactivation';
 const deactivationScrappedReasonMigration = '20261208000000_deactivation_scrapped_reason';
+const profileCallOriginMigration = '20261208010000_profile_call_origin';
 
 function fail(message) {
   throw new Error(message);
@@ -149,7 +151,7 @@ function allowedMember(name, kind) {
     if (!allowedMigrationDirectories.includes(migration)) return false;
     if (!remaining.length) return kind === 'directory';
     if (remaining.length !== 1 || kind !== 'file') return false;
-    if ([nullableHistoryMigration, navigationMigration, authSessionsMigration, navigationFollowUpMigration, alreadyServicedMigration, vehicleDeactivationMigration, deactivationScrappedReasonMigration].includes(migration)) return remaining[0] === 'migration.sql';
+    if ([nullableHistoryMigration, navigationMigration, authSessionsMigration, navigationFollowUpMigration, alreadyServicedMigration, vehicleDeactivationMigration, deactivationScrappedReasonMigration, profileCallOriginMigration].includes(migration)) return remaining[0] === 'migration.sql';
     return ['migration.sql', 'rollback.sql'].includes(remaining[0]);
   }
   if (name === '') return kind === 'directory';
@@ -325,6 +327,7 @@ export async function extractReleaseArchive(archive, stage) {
     `server/prisma/migrations/${alreadyServicedMigration}/migration.sql`,
     `server/prisma/migrations/${vehicleDeactivationMigration}/migration.sql`,
     `server/prisma/migrations/${deactivationScrappedReasonMigration}/migration.sql`,
+    `server/prisma/migrations/${profileCallOriginMigration}/migration.sql`,
     'client/index.html',
     'client/package.json',
     'client/package-lock.json',

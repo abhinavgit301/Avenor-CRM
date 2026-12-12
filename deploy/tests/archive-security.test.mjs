@@ -55,6 +55,7 @@ const requiredFiles = [
   ['server/prisma/migrations/20261207010000_already_serviced_outcome/migration.sql', 'SELECT 1;\n'],
   ['server/prisma/migrations/20261207020000_vehicle_deactivation/migration.sql', 'SELECT 1;\n'],
   ['server/prisma/migrations/20261208000000_deactivation_scrapped_reason/migration.sql', "ALTER TYPE \"DeactivationReason\" ADD VALUE 'CAR_SCRAPPED';\n"],
+  ['server/prisma/migrations/20261208010000_profile_call_origin/migration.sql', 'SELECT 1;\n'],
   ['client/index.html', '<html></html>\n'],
   ['client/package.json', '{}\n'],
   ['client/package-lock.json', '{}\n'],
@@ -62,7 +63,7 @@ const requiredFiles = [
   ['client/src/main.jsx', ''],
 ];
 
-test('CI and archive allow only the approved schema-first candidate migration', () => {
+test('CI and archive allow only the listed release migrations', () => {
   const workflow = readFileSync(new URL('../../.github/workflows/deploy.yml', import.meta.url), 'utf8');
   const deferredBlock = workflow.match(/excluded_candidate_migrations=\(\s*([\s\S]*?)\s*\)/);
   assert.ok(deferredBlock, 'release workflow must define the excluded candidate migration list');
@@ -93,6 +94,7 @@ test('CI and archive allow only the approved schema-first candidate migration', 
   assert.equal(workflowAllowed.includes('20261207010000_already_serviced_outcome'), true);
   assert.equal(workflowAllowed.includes('20261207020000_vehicle_deactivation'), true);
   assert.equal(workflowAllowed.includes('20261208000000_deactivation_scrapped_reason'), true);
+  assert.equal(workflowAllowed.includes('20261208010000_profile_call_origin'), true);
   assert.equal(workflowAllowed.some((migration) => excluded.includes(migration)), false);
   assert.deepEqual(
     readdirSync(new URL('../../server/prisma/migrations', import.meta.url), { withFileTypes: true })
@@ -125,6 +127,10 @@ test('extracts the actual CI-built release package', async () => {
     assert.equal(
       readFileSync(path.join(stage, 'server/scripts/guard-prisma-schema-mutation.js'), 'utf8'),
       readFileSync(new URL('../../server/scripts/guard-prisma-schema-mutation.js', import.meta.url), 'utf8'),
+    );
+    assert.equal(
+      readFileSync(path.join(stage, 'server/prisma/migrations/20261208010000_profile_call_origin/migration.sql'), 'utf8'),
+      readFileSync(new URL('../../server/prisma/migrations/20261208010000_profile_call_origin/migration.sql', import.meta.url), 'utf8'),
     );
   });
 });
@@ -174,6 +180,7 @@ test('extracts the complete expected release tree using fixed safe modes', async
         'server/prisma/migrations/20261207010000_already_serviced_outcome/migration.sql',
         'server/prisma/migrations/20261207020000_vehicle_deactivation/migration.sql',
         'server/prisma/migrations/20261208000000_deactivation_scrapped_reason/migration.sql',
+        'server/prisma/migrations/20261208010000_profile_call_origin/migration.sql',
         'server/prisma/migrations/migration_lock.toml',
       ].sort(),
     );
@@ -201,6 +208,7 @@ test('rejects missing required migrations and unapproved candidate files', async
       '20261207010000_already_serviced_outcome',
       '20261207020000_vehicle_deactivation',
       '20261208000000_deactivation_scrapped_reason',
+      '20261208010000_profile_call_origin',
     ]) {
       const archive = path.join(root, `${migration}.tar.gz`);
       const stage = path.join(root, migration);
@@ -210,7 +218,7 @@ test('rejects missing required migrations and unapproved candidate files', async
       await assert.rejects(extractReleaseArchive(archive, stage), /missing|required/i);
       assert.deepEqual(readdirSync(stage), []);
     }
-    for (const migration of ['20261207010000_already_serviced_outcome', '20261207020000_vehicle_deactivation', '20261208000000_deactivation_scrapped_reason']) {
+    for (const migration of ['20261207010000_already_serviced_outcome', '20261207020000_vehicle_deactivation', '20261208000000_deactivation_scrapped_reason', '20261208010000_profile_call_origin']) {
       const archive = path.join(root, `${migration}-rollback.tar.gz`);
       const stage = path.join(root, `${migration}-rollback`);
       mkdirSync(stage);
