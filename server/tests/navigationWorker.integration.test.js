@@ -487,7 +487,7 @@ test('isolated navigation worker accepts only authenticated bounded diagnostic c
     });
 
     await t.test('separate OS identity prevents the CRM from reading worker credentials', {
-      todo: 'The test processes share an OS identity; operating-system credential isolation requires host provisioning.',
+      skip: 'The test processes share an OS identity; operating-system credential isolation requires host provisioning.',
     }, () => {
       assert.fail('Separate OS identities and environment-access restrictions are not provisioned.');
     });
