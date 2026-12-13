@@ -1,6 +1,13 @@
 import { normalizeVin } from './roleAccess.js';
 
 const physicalVehicleIdentitySelect = { id: true, vin: true, deactivatedAt: true };
+const physicalVehicleLifecycleSelect = {
+  id: true,
+  vin: true,
+  deactivatedAt: true,
+  deactivatedReason: true,
+  transferStatus: true,
+};
 const physicalVehicleLockPrefix = 'physical-vehicle:';
 
 export async function lockPhysicalVehicleIdentity(transaction, vin) {
@@ -30,4 +37,11 @@ export async function findOrCreatePhysicalVehicle(transaction, vin) {
   const existing = await transaction.physicalVehicle.findUnique({ where: { vin: normalizedVin }, select: physicalVehicleIdentitySelect });
   if (existing) return existing;
   return transaction.physicalVehicle.create({ data: { vin: normalizedVin }, select: physicalVehicleIdentitySelect });
+}
+
+export async function findOrCreatePhysicalVehicleLifecycle(transaction, vin) {
+  const normalizedVin = await lockPhysicalVehicleIdentity(transaction, vin);
+  const existing = await transaction.physicalVehicle.findUnique({ where: { vin: normalizedVin }, select: physicalVehicleLifecycleSelect });
+  if (existing) return existing;
+  return transaction.physicalVehicle.create({ data: { vin: normalizedVin }, select: physicalVehicleLifecycleSelect });
 }

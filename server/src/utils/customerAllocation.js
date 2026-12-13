@@ -126,7 +126,22 @@ export async function allocateUnassignedMasterCallListEntries(
 
   const [unassignedCandidates, pendingEntries, pendingAllocations] = await Promise.all([
     transaction.masterCallList.findMany({
-      where: { ccmId, ownerUserId: null, assignmentNeedsReview: false, vehicle: { isNot: null } },
+      where: {
+        ccmId,
+        ownerUserId: null,
+        assignmentNeedsReview: false,
+        vehicle: {
+          is: {
+            status: 'ACTIVE',
+            physicalVehicle: {
+              is: {
+                deactivatedAt: null,
+                transferStatus: { not: 'PENDING' },
+              },
+            },
+          },
+        },
+      },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: { id: true, vin: true, updatedAt: true, vehicle: { select: { id: true } } },
     }),

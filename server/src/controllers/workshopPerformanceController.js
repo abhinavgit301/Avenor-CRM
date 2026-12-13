@@ -48,8 +48,11 @@ async function loadMasterCallListEntriesPaged(database, ccmIds, now) {
         createdAt: true,
         vehicle: {
           select: {
+            status: true,
             physicalVehicle: {
               select: {
+                deactivatedAt: true,
+                transferStatus: true,
                 workshopVisits: {
                   where: { visitDate: { lte: now } },
                   orderBy: { visitDate: 'desc' },
@@ -163,6 +166,11 @@ export async function queryWorkshopReportsData({
   // months) has passed. Counted across the whole Master Call List in scope, including unassigned records.
   let dueServices = 0;
   for (const entry of canonicalMasterCallListEntries) {
+    if (entry.vehicle && (
+      (entry.vehicle.status && entry.vehicle.status !== 'ACTIVE')
+      || entry.vehicle.physicalVehicle?.deactivatedAt
+      || entry.vehicle.physicalVehicle?.transferStatus === 'PENDING'
+    )) continue;
     const isScopedCre = reportCreIds.has(entry.ownerUserId);
     if (scope.type === 'cre' && !isScopedCre) continue;
     const visits = entry.vehicle?.physicalVehicle?.workshopVisits || [];

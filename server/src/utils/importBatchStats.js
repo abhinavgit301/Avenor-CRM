@@ -31,7 +31,7 @@ const createSnapshotOptionalFields = {
   Customer: ['address', 'city', 'pin'],
   MasterCallList: ['assignmentNeedsReview', 'vehicleId'],
   Vehicle: ['physicalVehicleId', 'serviceContactStatus', 'serviceStatusCohort', 'profileServiceContactStatus', 'profileServiceStatusCohort'],
-  WorkshopVisit: ['normalizedRepairOrderNo', 'physicalVehicleId'],
+  WorkshopVisit: ['normalizedRepairOrderNo', 'physicalVehicleId', 'ownershipPending'],
   MonthlyCustomerDataEntry: ['createdByIdSnapshot', 'createdByNameSnapshot', 'createdByUsernameSnapshot'],
 };
 

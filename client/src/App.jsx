@@ -2879,6 +2879,7 @@ function App() {
           customerProfileVehicleId={customerProfileVehicleId}
           expandedServiceVisit={expandedServiceVisit}
           getMasterDetailLabel={getMasterDetailLabel}
+          openCustomerProfile={openCustomerProfile}
           renderCustomerActionPanel={renderCustomerActionPanel}
           saveCustomerProfile={saveCustomerProfile}
           customerProfileSaving={customerProfileSaving}

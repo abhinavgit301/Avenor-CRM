@@ -17,6 +17,7 @@ import { getFreeServiceList, getWarrantyList } from '../controllers/serviceLists
 import { createAppointment, deleteAppointment, updateAppointment } from '../controllers/appointmentController.js';
 import { getWorkshopPerformance } from '../controllers/workshopPerformanceController.js';
 import { getWorkshopServicePerformance } from '../controllers/workshopServicePerformanceController.js';
+import { getVehicleLifecycle } from '../controllers/vehicleLifecycleController.js';
 import { exportWorkshopPerformancePdf, exportReportsPdf } from '../controllers/pdfExportController.js';
 import {
   cleanupLegacyImportHandler,
@@ -69,8 +70,16 @@ import { listAuditLogs } from '../controllers/auditLogController.js';
 import { createCustomerNavigation, invalidateCustomerNavigation, navigateCustomer } from '../controllers/customerNavigationController.js';
 import {
   createDeactivationTicket, decideDeactivationTicket, deleteDeactivationTicket, getDeactivationTicket, getDeactivationUnread,
-  listDeactivationTickets, markDeactivationRead, resubmitDeactivationTicket,
+  listDeactivationTickets, listPendingOwnershipTransfers, markDeactivationRead, resubmitDeactivationTicket,
 } from '../controllers/deactivationController.js';
+import {
+  completePendingOwnershipTransferHandler,
+  confirmRoImportOwnershipHandler,
+  directOwnershipTransferHandler,
+  lookupCustomersByMobileHandler,
+  rejectRoImportOwnershipHandler,
+  reverseDeactivationTicketHandler,
+} from '../services/ownershipTransferService.js';
 
 const router = express.Router();
 
@@ -134,16 +143,24 @@ router.get('/performance/board', authMiddleware, requireRole('CCM'), getPerforma
 router.get('/notifications/quota', authMiddleware, requireRole('CCM'), getQuotaNotifications);
 router.get('/deactivation-tickets/unread', authMiddleware, requireRole('CCM'), getDeactivationUnread);
 router.post('/deactivation-tickets/read', authMiddleware, requireRole('CCM'), markDeactivationRead);
+router.get('/deactivation-tickets/waiting-list', authMiddleware, requireRole('CRE', 'CCM', 'GM'), listPendingOwnershipTransfers);
+router.get('/deactivation-tickets/customers/by-mobile', authMiddleware, requireRole('CRE', 'CCM', 'GM'), lookupCustomersByMobileHandler);
 router.get('/deactivation-tickets', authMiddleware, requireRole('CRE', 'CCM', 'GM'), listDeactivationTickets);
 router.get('/deactivation-tickets/:id', authMiddleware, requireRole('CRE', 'CCM', 'GM'), getDeactivationTicket);
 router.post('/deactivation-tickets', authMiddleware, requireRole('CRE'), createDeactivationTicket);
 router.delete('/deactivation-tickets/:id', authMiddleware, requireRole('CRE'), deleteDeactivationTicket);
 router.post('/deactivation-tickets/:id/resubmit', authMiddleware, requireRole('CRE'), resubmitDeactivationTicket);
 router.post('/deactivation-tickets/:id/decision', authMiddleware, requireRole('CCM'), decideDeactivationTicket);
+router.post('/deactivation-tickets/:id/complete-transfer', authMiddleware, requireRole('CRE', 'CCM'), completePendingOwnershipTransferHandler);
+router.post('/deactivation-tickets/:id/confirm-ro-transfer', authMiddleware, requireRole('CCM', 'GM', 'Admin'), confirmRoImportOwnershipHandler);
+router.post('/deactivation-tickets/:id/reject-ro-transfer', authMiddleware, requireRole('CCM', 'GM', 'Admin'), rejectRoImportOwnershipHandler);
+router.post('/deactivation-tickets/:id/reverse', authMiddleware, requireRole('CCM', 'GM'), reverseDeactivationTicketHandler);
+router.post('/ownership-transfers/direct', authMiddleware, requireRole('CRE', 'CCM'), directOwnershipTransferHandler);
 router.get('/free-service', authMiddleware, requireRole('CRE', 'CCM'), getFreeServiceList);
 router.get('/warranty', authMiddleware, requireRole('CRE', 'CCM'), getWarrantyList);
 router.get('/performance/workshop', authMiddleware, requireRole('Admin', 'GM'), getWorkshopPerformance);
 router.get('/performance/workshop-services', authMiddleware, requireRole('Admin', 'GM', 'CCM'), getWorkshopServicePerformance);
+router.get('/performance/vehicle-lifecycle', authMiddleware, requireRole('Admin', 'GM', 'CCM'), getVehicleLifecycle);
 router.get('/export/workshop-performance/pdf', authMiddleware, requireRole('Admin', 'GM', 'CCM'), exportWorkshopPerformancePdf);
 router.get('/export/reports/pdf', authMiddleware, requireRole('Admin', 'GM'), exportReportsPdf);
 router.post('/call-logs', authMiddleware, requireRole('CCM', 'CRE'), createCallLog);

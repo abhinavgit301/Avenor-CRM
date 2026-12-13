@@ -1,5 +1,54 @@
 import { isValidVin, normalizeVin } from './roleAccess.js';
 
+export function normalizeMobileDigits(value = '') {
+  return String(value ?? '').replace(/\D/g, '');
+}
+
+export function validateMobileNumber(value, { required = true } = {}) {
+  const mobileNumber = String(value ?? '').trim();
+  if (!mobileNumber || ['-', '—'].includes(mobileNumber)) {
+    return required ? { error: 'A valid customer mobile number is required.' } : { value: null };
+  }
+  const digits = normalizeMobileDigits(mobileNumber);
+  if (digits.length < 7 || digits.length > 15 || mobileNumber.length > 50) {
+    return { error: 'A valid customer phone number is required.' };
+  }
+  return { value: mobileNumber, digits };
+}
+
+export function validateBuyerCustomerFields(body = {}, { mobileRequired = true } = {}) {
+  const mobileValidation = validateMobileNumber(body?.mobileNumber, { required: mobileRequired });
+  if (mobileValidation.error) return { error: mobileValidation.error };
+
+  const rawName = body?.fullName == null ? '' : String(body.fullName).trim();
+  const email = body?.email == null ? '' : String(body.email).trim().toLowerCase();
+  const address = body?.address == null ? '' : String(body.address).trim();
+  const city = body?.city == null ? '' : String(body.city).trim();
+  const pin = body?.pin == null ? '' : String(body.pin).trim();
+
+  if (rawName.length > 200) {
+    return { error: 'Customer name must be 200 characters or fewer.' };
+  }
+  if (email.length > 254 || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+    return { error: 'Email address is invalid.' };
+  }
+  if (address.length > 500 || city.length > 100 || pin.length > 20) {
+    return { error: 'Address, city, or PIN exceeds the allowed length.' };
+  }
+
+  return {
+    value: {
+      fullName: rawName || null,
+      mobileNumber: mobileValidation.value,
+      mobileDigits: mobileValidation.digits || '',
+      email: email || null,
+      address: address || null,
+      city: city || null,
+      pin: pin || null,
+    },
+  };
+}
+
 export function validateCustomerPayload(payload = {}) {
   const fullName = String(payload.fullName || '').trim();
   const mobileNumber = payload.mobileNumber ? String(payload.mobileNumber).trim() : null;

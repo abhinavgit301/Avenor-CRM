@@ -16,6 +16,7 @@ export default function CustomerProfilePage(props) {
     customerProfileVehicleId,
     expandedServiceVisit,
     getMasterDetailLabel,
+    openCustomerProfile,
     renderCustomerActionPanel,
     saveCustomerProfile,
     customerProfileSaving,
@@ -105,6 +106,19 @@ export default function CustomerProfilePage(props) {
                     vehicleId={customerProfileVehicleId}
                     customer={{ id: customerProfile.customerId, name: profileName, mobile: profileMobile }}
                     vehicles={activeVehicles}
+                    onSubmitted={(submission) => {
+                      if (submission?.directTransfer && submission?.data?.customer?.id) {
+                        openCustomerProfile?.({
+                          customerId: submission.data.customer.id,
+                          vehicleId: submission.data.vehicle?.id || customerProfileVehicleId,
+                        });
+                      } else {
+                        openCustomerProfile?.({
+                          customerId: customerProfile.customerId,
+                          vehicleId: customerProfileVehicleId,
+                        });
+                      }
+                    }}
                   />
                   <button
                     type="button"
@@ -209,12 +223,16 @@ export default function CustomerProfilePage(props) {
               const allVehicleFields = [...vehicleFields, ...importedVehicleFields];
               return (
                 <article className="customer-profile-vehicle" key={vehicle.id}>
-                  <header className="customer-profile-vehicle-header">
+                    <header className="customer-profile-vehicle-header">
                     <div>
                       <p className="eyebrow">{vehicle.model || 'Registered vehicle'}</p>
                       <strong className="customer-profile-registration">{vehicle.registrationNumber || 'Registration not recorded'}</strong>
                     </div>
-                    {vehicle.status && <span className={`badge ${vehicle.status === 'ACTIVE' ? 'badge-success' : 'badge-neutral'}`}>{vehicle.status.replaceAll('_', ' ')}</span>}
+                    <span className={`badge ${vehicle.transferStatus === 'PENDING' ? 'badge-blue' : vehicle.status === 'ACTIVE' ? 'badge-success' : 'badge-neutral'}`}>
+                      {vehicle.transferStatus === 'PENDING'
+                        ? 'OWNERSHIP PENDING'
+                        : (vehicle.status ? vehicle.status.replaceAll('_', ' ') : 'ACTIVE')}
+                    </span>
                   </header>
                   <dl className="customer-profile-vehicle-details">
                     {allVehicleFields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value == null || value === '' ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd></div>)}
@@ -266,7 +284,7 @@ export default function CustomerProfilePage(props) {
                       <Fragment key={visitId}>
                         <tr>
                           <td>{visit.visitDate ? formatDate(visit.visitDate) : '—'}</td>
-                          <td>{visit.repairOrderNo || '—'}</td>
+                          <td>{visit.repairOrderNo || '—'}{visit.ownershipPending ? ' (Ownership Pending)' : ''}</td>
                           <td>{visit.dealerCode || '—'}</td>
                           <td>{details.workType || details.serviceType || '—'}</td>
                           <td>{details.serviceAdvisor || details.advisorName || '—'}</td>

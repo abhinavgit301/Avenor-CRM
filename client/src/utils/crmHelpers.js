@@ -188,3 +188,12 @@ export function masterListQuery(filters) {
   const query = params.toString();
   return query ? `?${query}` : '';
 }
+
+export const EMPTY_BUYER_FORM = {
+  fullName: '',
+  mobileNumber: '',
+  email: '',
+  address: '',
+  city: '',
+  pin: '',
+};

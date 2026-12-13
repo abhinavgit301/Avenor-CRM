@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ClipboardList, Search, X } from 'lucide-react';
 import api from '../../lib/api.js';
+import { EMPTY_BUYER_FORM, formatDate } from '../../utils/crmHelpers.js';
 import DeactivationRequestButton from '../DeactivationRequestButton.jsx';
+import BuyerTransferFields from '../BuyerTransferFields.jsx';
 
-const tabs = ['Accepted', 'Pending', 'Rejected', 'All'];
+const tabs = ['Accepted', 'Pending', 'Rejected', 'Waiting List', 'All'];
 const initialFilters = Object.fromEntries(tabs.map((tab) => [tab, { search: '', page: 0 }]));
 const dateText = (value) => value ? new Date(value).toLocaleString() : '—';
 const reasonLabels = { CAR_SOLD: 'Car Sold', CAR_SCRAPPED: 'Car Scrapped', OTHER: 'Other' };
@@ -53,8 +55,15 @@ function TicketDetailsModal({ ticket, onClose }) {
             <div><dt>Reason for Deactivation</dt><dd>{reasonLabels[ticket.reason] || ticket.reason || '—'}</dd></div>
             <div><dt>Reason / Additional Details</dt><dd className="deactivation-detail-remarks">{ticket.remarks || '—'}</dd></div>
             <div><dt>Status</dt><dd>{ticket.status}</dd></div>
+            {ticket.transferStatus && ticket.transferStatus !== 'NOT_APPLICABLE' && (
+              <div><dt>Transfer status</dt><dd>{ticket.transferStatus}</dd></div>
+            )}
+            {(ticket.effectiveDate || ticket.reportedSaleDate) && (
+              <div><dt>Sale / effective date</dt><dd>{formatDate(ticket.effectiveDate || ticket.reportedSaleDate)}</dd></div>
+            )}
             <div><dt>Submitted by</dt><dd>{ticket.createdByNameSnapshot || '—'}</dd></div>
             {ticket.status === 'REJECTED' && <div><dt>Rejection remarks</dt><dd className="deactivation-detail-remarks">{ticket.rejectionRemarks || '—'}</dd></div>}
+            {ticket.reversedAt && <div><dt>Correction / reversal reason</dt><dd className="deactivation-detail-remarks">{ticket.correctionReason || 'Reversed'}</dd></div>}
           </dl>
         </section>
       </div>
@@ -79,8 +88,37 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
   const [saving, setSaving] = useState(false);
   const [deletingTicket, setDeletingTicket] = useState(null);
   const [deleteError, setDeleteError] = useState('');
+  const [completingTicket, setCompletingTicket] = useState(null);
+  const [buyerForm, setBuyerForm] = useState(EMPTY_BUYER_FORM);
+  const [selectedBuyer, setSelectedBuyer] = useState(null);
+  const [completeEffectiveDate, setCompleteEffectiveDate] = useState('');
+  const [completeRemarks, setCompleteRemarks] = useState('');
+  const [completeCreId, setCompleteCreId] = useState('');
+  const [teamCres, setTeamCres] = useState([]);
+  const [completeError, setCompleteError] = useState('');
+  const [reversingTicket, setReversingTicket] = useState(null);
+  const [correctionReason, setCorrectionReason] = useState('');
+  const [reverseError, setReverseError] = useState('');
+  const [waitingSource, setWaitingSource] = useState('CRE_SUBMITTED');
+  const [roStatusFilter, setRoStatusFilter] = useState('PENDING');
+  const [rejectingRoTicket, setRejectingRoTicket] = useState(null);
+  const [roRejectRemarks, setRoRejectRemarks] = useState('');
+  const [roActionError, setRoActionError] = useState('');
   const [version, setVersion] = useState(0);
   const { search, page } = filters[tab];
+
+  useEffect(() => {
+    if (role !== 'CCM') return undefined;
+    let ignore = false;
+    api.get('/teams')
+      .then((response) => {
+        if (ignore) return;
+        const teams = response.data?.teams || [];
+        setTeamCres(teams[0]?.cres || []);
+      })
+      .catch(() => { if (!ignore) setTeamCres([]); });
+    return () => { ignore = true; };
+  }, [role]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -88,10 +126,22 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
       setLoading(true);
       setError('');
       try {
-        const response = await api.get('/deactivation-tickets', {
-          params: { status: tab === 'All' ? '' : tab.toUpperCase(), search, limit: 20, offset: page * 20 },
-          signal: controller.signal,
-        });
+        const isWaitingList = tab === 'Waiting List';
+        const response = await api.get(
+          isWaitingList ? '/deactivation-tickets/waiting-list' : '/deactivation-tickets',
+          {
+            params: isWaitingList
+              ? {
+                search,
+                limit: 20,
+                offset: page * 20,
+                source: waitingSource,
+                ...(waitingSource === 'RO_IMPORT' ? { transferStatus: roStatusFilter } : {}),
+              }
+              : { status: tab === 'All' ? '' : tab.toUpperCase(), search, limit: 20, offset: page * 20 },
+            signal: controller.signal,
+          },
+        );
         if (response.data.total > 0 && page * 20 >= response.data.total) {
           setFilters((current) => ({ ...current, [tab]: { ...current[tab], page: Math.ceil(response.data.total / 20) - 1 } }));
         } else {
@@ -104,7 +154,45 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
       }
     }, 250);
     return () => { window.clearTimeout(timeout); controller.abort(); };
-  }, [tab, search, page, version]);
+  }, [tab, search, page, version, waitingSource, roStatusFilter]);
+
+  async function confirmRoCandidate(ticket) {
+    setSaving(true);
+    setError('');
+    try {
+      await api.post(
+        `/deactivation-tickets/${encodeURIComponent(ticket.id)}/confirm-ro-transfer`,
+        {},
+        { headers: { 'Idempotency-Key': `ro-confirm-${ticket.id}` } },
+      );
+      setVersion((value) => value + 1);
+      onChanged?.();
+    } catch (requestError) {
+      setError(requestError.response?.data?.message || 'Could not confirm RO-import ownership.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function submitRoReject(event) {
+    event.preventDefault();
+    if (!rejectingRoTicket) return;
+    setSaving(true);
+    setRoActionError('');
+    try {
+      await api.post(`/deactivation-tickets/${encodeURIComponent(rejectingRoTicket.id)}/reject-ro-transfer`, {
+        rejectionRemarks: roRejectRemarks,
+      });
+      setRejectingRoTicket(null);
+      setRoRejectRemarks('');
+      setVersion((value) => value + 1);
+      onChanged?.();
+    } catch (requestError) {
+      setRoActionError(requestError.response?.data?.message || 'Could not reject RO-import ownership.');
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function decide(ticket, decision) {
     setSaving(true);
@@ -136,6 +224,64 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
       onChanged?.();
     } catch (requestError) {
       setDeleteError(requestError.response?.data?.message || 'Could not delete the ticket.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function openCompleteModal(ticket) {
+    setCompletingTicket(ticket);
+    setBuyerForm(EMPTY_BUYER_FORM);
+    setSelectedBuyer(null);
+    setCompleteEffectiveDate(ticket.effectiveDate ? String(ticket.effectiveDate).slice(0, 10) : '');
+    setCompleteRemarks('');
+    setCompleteCreId('');
+    setCompleteError('');
+  }
+
+  async function submitCompleteTransfer(event) {
+    event.preventDefault();
+    if (!completingTicket) return;
+    const mobileDigits = String(buyerForm.mobileNumber || '').replace(/\D/g, '');
+    if (!selectedBuyer && (mobileDigits.length < 7 || mobileDigits.length > 15)) {
+      setCompleteError('A valid buyer mobile number (7 to 15 digits) is required.');
+      return;
+    }
+    setSaving(true);
+    setCompleteError('');
+    try {
+      await api.post(`/deactivation-tickets/${encodeURIComponent(completingTicket.id)}/complete-transfer`, {
+        ...(selectedBuyer ? { newCustomerId: selectedBuyer.id } : {}),
+        newOwner: buyerForm,
+        ...(completeEffectiveDate ? { effectiveDate: completeEffectiveDate } : {}),
+        ...(completeRemarks ? { remarks: completeRemarks } : {}),
+        ...(completeCreId && role === 'CCM' ? { creId: completeCreId } : {}),
+      });
+      setCompletingTicket(null);
+      setVersion((value) => value + 1);
+      onChanged?.();
+    } catch (requestError) {
+      setCompleteError(requestError.response?.data?.message || 'Could not complete ownership transfer.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function submitReverse(event) {
+    event.preventDefault();
+    if (!reversingTicket) return;
+    setSaving(true);
+    setReverseError('');
+    try {
+      await api.post(`/deactivation-tickets/${encodeURIComponent(reversingTicket.id)}/reverse`, {
+        correctionReason,
+      });
+      setReversingTicket(null);
+      setCorrectionReason('');
+      setVersion((value) => value + 1);
+      onChanged?.();
+    } catch (requestError) {
+      setReverseError(requestError.response?.data?.message || 'Could not reverse deactivation.');
     } finally {
       setSaving(false);
     }
@@ -182,9 +328,148 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
           {result.total} {result.total === 1 ? 'request' : 'requests'}
         </p>}
       </div>
+      {tab === 'Waiting List' && (
+        <div className="customer-profile-tabs deactivation-tabs" role="tablist" aria-label="Ownership pending queues" style={{ marginTop: 8 }}>
+          <button type="button" role="tab" aria-selected={waitingSource === 'CRE_SUBMITTED'}
+            className={`customer-profile-tab ${waitingSource === 'CRE_SUBMITTED' ? 'active' : ''}`}
+            onClick={() => { setWaitingSource('CRE_SUBMITTED'); updateFilter({ page: 0 }); }}>
+            CRE-Submitted Updates
+          </button>
+          <button type="button" role="tab" aria-selected={waitingSource === 'RO_IMPORT'}
+            className={`customer-profile-tab ${waitingSource === 'RO_IMPORT' ? 'active' : ''}`}
+            onClick={() => { setWaitingSource('RO_IMPORT'); updateFilter({ page: 0 }); }}>
+            RO-Import Updates
+          </button>
+          {waitingSource === 'RO_IMPORT' && (
+            <select aria-label="RO import status filter" value={roStatusFilter}
+              onChange={(event) => { setRoStatusFilter(event.target.value); updateFilter({ page: 0 }); }}>
+              <option value="PENDING">Pending</option>
+              <option value="CONFIRMED">Confirmed</option>
+              <option value="REJECTED">Rejected</option>
+              <option value="ALL">All</option>
+            </select>
+          )}
+        </div>
+      )}
       {error && <p className="form-alert error" role="alert">{error}</p>}
       {loading && <p className="deactivation-loading" role="status">Loading tickets…</p>}
-      {result.tickets.length > 0 && <div className="table-scroll deactivation-table"><table>
+      {result.tickets.length > 0 && tab === 'Waiting List' && waitingSource === 'CRE_SUBMITTED' && <div className="table-scroll deactivation-table"><table>
+        <thead>
+          <tr>
+            <th className="serial-number" scope="col">S.No.</th>
+            <th>Ticket number</th>
+            <th>Registration number</th>
+            <th>VIN</th>
+            <th>Previous customer</th>
+            <th>Previous CCM</th>
+            <th>Submitted by CRE</th>
+            <th>Accepted date</th>
+            <th>Sale date</th>
+            <th>Transfer status</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {result.tickets.map((ticket, index) => <tr key={ticket.id}>
+            <td className="serial-number">{result.page * 20 + index + 1}</td>
+            <td><button type="button" className="text-link deactivation-ticket-code"
+              aria-label={`Open ticket ${ticket.ticketCode}`} onClick={() => setDetailsTicket(ticket)}>{ticket.ticketCode}</button></td>
+            <td>{ticket.registrationSnapshot || '—'}</td>
+            <td>{ticket.vinSnapshot || '—'}</td>
+            <td><button type="button" className="text-link"
+              aria-label={`Open customer profile for ${ticket.customerNameSnapshot}`}
+              onClick={() => openCustomerProfile?.({ customerId: ticket.customerId, vehicleId: ticket.vehicleId }, ticket)}>
+              {ticket.customerNameSnapshot}
+            </button></td>
+            <td>{ticket.submittedCcmName || ticket.submittedCcmId || '—'}</td>
+            <td>{ticket.createdByNameSnapshot || '—'}</td>
+            <td>{ticket.decisionAt ? formatDate(ticket.decisionAt) : '—'}</td>
+            <td>{ticket.effectiveDate || ticket.reportedSaleDate ? formatDate(ticket.effectiveDate || ticket.reportedSaleDate) : '—'}</td>
+            <td><span className="badge badge-blue">{ticket.transferStatus || 'PENDING'}</span></td>
+            <td className="deactivation-actions">
+              {['CRE', 'CCM'].includes(role) && ticket.transferStatus === 'PENDING' && (
+                <button type="button" className="primary-btn compact-btn" disabled={saving}
+                  aria-label={`Complete transfer ${ticket.ticketCode}`} onClick={() => openCompleteModal(ticket)}>Complete transfer</button>
+              )}
+              {['CCM', 'GM'].includes(role) && !ticket.reversedAt && (
+                <button type="button" className="outline-btn compact-btn" disabled={saving}
+                  aria-label={`Reverse ${ticket.ticketCode}`} onClick={() => {
+                    setCorrectionReason('');
+                    setReverseError('');
+                    setReversingTicket(ticket);
+                  }}>Reverse</button>
+              )}
+            </td>
+          </tr>)}
+        </tbody>
+      </table></div>}
+      {result.tickets.length > 0 && tab === 'Waiting List' && waitingSource === 'RO_IMPORT' && <div className="table-scroll deactivation-table"><table>
+        <thead>
+          <tr>
+            <th className="serial-number" scope="col">S.No.</th>
+            <th>Pending ref</th>
+            <th>Registration number</th>
+            <th>VIN</th>
+            <th>Existing customer</th>
+            <th>Existing mobile</th>
+            <th>Imported customer</th>
+            <th>Imported mobile</th>
+            <th>Imported email</th>
+            <th>Imported address</th>
+            <th>City</th>
+            <th>PIN</th>
+            <th>RO number</th>
+            <th>Import batch</th>
+            <th>Import date</th>
+            <th>Status</th>
+            <th>Resolution date</th>
+            <th>Resolved by</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {result.tickets.map((ticket, index) => {
+            const resolvedAt = ticket.confirmedAt || ticket.rejectedAt;
+            const resolvedBy = ticket.confirmedByNameSnapshot || ticket.rejectedByNameSnapshot;
+            return (
+              <tr key={ticket.id}>
+                <td className="serial-number">{result.page * 20 + index + 1}</td>
+                <td>{ticket.ticketCode}</td>
+                <td>{ticket.registrationSnapshot || '—'}</td>
+                <td>{ticket.vinSnapshot || '—'}</td>
+                <td><button type="button" className="text-link"
+                  onClick={() => openCustomerProfile?.({ customerId: ticket.customerId, vehicleId: ticket.vehicleId }, ticket)}>
+                  {ticket.customerNameSnapshot}
+                </button></td>
+                <td>{ticket.customerMobileSnapshot || '—'}</td>
+                <td>{ticket.importedCustomerName || '—'}</td>
+                <td>{ticket.importedCustomerMobile || '—'}</td>
+                <td>{ticket.importedCustomerEmail || '—'}</td>
+                <td>{ticket.importedCustomerAddress || '—'}</td>
+                <td>{ticket.importedCustomerCity || '—'}</td>
+                <td>{ticket.importedCustomerPin || '—'}</td>
+                <td>{ticket.repairOrderNo || '—'}</td>
+                <td>{ticket.importBatchId || '—'}</td>
+                <td>{ticket.createdAt ? formatDate(ticket.createdAt) : '—'}</td>
+                <td><span className="badge badge-blue">{ticket.transferStatus || 'PENDING'}</span></td>
+                <td>{resolvedAt ? formatDate(resolvedAt) : '—'}</td>
+                <td>{resolvedBy || '—'}</td>
+                <td className="deactivation-actions">
+                  {['CCM', 'GM', 'ADMIN'].includes(role) && ticket.transferStatus === 'PENDING' && (
+                    <>
+                      <button type="button" className="primary-btn compact-btn" disabled={saving}
+                        onClick={() => confirmRoCandidate(ticket)}>Confirm ownership</button>
+                      <button type="button" className="outline-btn compact-btn" disabled={saving}
+                        onClick={() => { setRoRejectRemarks(''); setRoActionError(''); setRejectingRoTicket(ticket); }}>Reject</button>
+                    </>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table></div>}
+      {result.tickets.length > 0 && tab !== 'Waiting List' && <div className="table-scroll deactivation-table"><table>
         <thead><tr><th className="serial-number" scope="col">S.No.</th><th>Ticket</th><th>Customer</th><th>Registration</th><th>VIN</th><th>Status</th><th>Submitted</th><th>Actions</th></tr></thead>
         <tbody>
           {result.tickets.map((ticket, index) => <tr key={ticket.id}>
@@ -215,6 +500,14 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
               {role === 'CRE' && ticket.status === 'PENDING' && <button type="button" className="danger-btn compact-btn"
                 aria-label={`Delete request ${ticket.ticketCode}`} disabled={saving}
                 onClick={() => { setDeleteError(''); setDeletingTicket(ticket); }}>Delete request</button>}
+              {['CCM', 'GM'].includes(role) && ticket.status === 'ACCEPTED' && !ticket.reversedAt && ticket.transferStatus !== 'CONFIRMED' && (
+                <button type="button" className="outline-btn compact-btn" disabled={saving}
+                  aria-label={`Reverse ${ticket.ticketCode}`} onClick={() => {
+                    setCorrectionReason('');
+                    setReverseError('');
+                    setReversingTicket(ticket);
+                  }}>Reverse</button>
+              )}
             </td>
           </tr>)}
         </tbody>
@@ -264,6 +557,83 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
               {saving ? 'Deleting…' : 'Delete'}
             </button>
           </div>
+        </div>
+      </div>}
+      {completingTicket && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="complete-transfer-title">
+        <div className="modal-card deactivation-request-modal">
+          <h3 id="complete-transfer-title">Complete ownership transfer · {completingTicket.ticketCode}</h3>
+          <p>Assign the vehicle ({completingTicket.registrationSnapshot || completingTicket.vinSnapshot}) to the confirmed buyer while preserving full physical vehicle history.</p>
+          {completeError && <p className="form-alert error" role="alert">{completeError}</p>}
+          <form className="customer-form" onSubmit={submitCompleteTransfer}>
+            <BuyerTransferFields
+              buyerForm={buyerForm}
+              setBuyerForm={setBuyerForm}
+              selectedCustomer={selectedBuyer}
+              onSelectCustomer={setSelectedBuyer}
+              excludeCustomerId={completingTicket.customerId}
+            />
+            <div className="form-grid">
+              <label>
+                Sale / Transfer Date (optional)
+                <input type="date" value={completeEffectiveDate} onChange={(event) => setCompleteEffectiveDate(event.target.value)} />
+              </label>
+              {role === 'CCM' && (
+                <label>
+                  CRE Assignment (optional)
+                  <select value={completeCreId} onChange={(event) => setCompleteCreId(event.target.value)}>
+                    <option value="">Preserve unassigned / current CRE</option>
+                    {teamCres.map((cre) => <option key={cre.id} value={cre.id}>{cre.name}</option>)}
+                  </select>
+                </label>
+              )}
+            </div>
+            <label>
+              Notes / Remarks (optional)
+              <textarea maxLength="2000" rows="2" value={completeRemarks} onChange={(event) => setCompleteRemarks(event.target.value)} />
+            </label>
+            <div className="form-actions">
+              <button type="button" className="outline-btn" disabled={saving} onClick={() => setCompletingTicket(null)}>Cancel</button>
+              <button type="submit" className="primary-btn" disabled={saving}>{saving ? 'Completing…' : 'Confirm transfer'}</button>
+            </div>
+          </form>
+        </div>
+      </div>}
+      {reversingTicket && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="reverse-deactivation-title">
+        <div className="modal-card">
+          <h3 id="reverse-deactivation-title">Reverse deactivation · {reversingTicket.ticketCode}</h3>
+          <p>Restoring this vehicle preserves the original ticket and logs an audited correction.</p>
+          {reverseError && <p className="form-alert error" role="alert">{reverseError}</p>}
+          <form onSubmit={submitReverse}>
+            <label>
+              Correction reason (required)
+              <textarea required maxLength="2000" rows="3" value={correctionReason} onChange={(event) => setCorrectionReason(event.target.value)} />
+            </label>
+            <div className="form-actions">
+              <button type="button" className="outline-btn" disabled={saving} onClick={() => setReversingTicket(null)}>Cancel</button>
+              <button type="submit" className="danger-btn" disabled={saving || !correctionReason.trim()}>
+                {saving ? 'Reversing…' : 'Confirm reversal'}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>}
+      {rejectingRoTicket && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="reject-ro-title">
+        <div className="modal-card">
+          <h3 id="reject-ro-title">Reject RO-import ownership · {rejectingRoTicket.ticketCode}</h3>
+          <p>The existing owner and allocations will remain unchanged and this decision will be audited.</p>
+          {roActionError && <p className="form-alert error" role="alert">{roActionError}</p>}
+          <form onSubmit={submitRoReject}>
+            <label>
+              Rejection reason (required)
+              <textarea required maxLength="2000" rows="3" value={roRejectRemarks} onChange={(event) => setRoRejectRemarks(event.target.value)} />
+            </label>
+            <div className="form-actions">
+              <button type="button" className="outline-btn" disabled={saving} onClick={() => setRejectingRoTicket(null)}>Cancel</button>
+              <button type="submit" className="danger-btn" disabled={saving || !roRejectRemarks.trim()}>
+                {saving ? 'Rejecting…' : 'Confirm rejection'}
+              </button>
+            </div>
+          </form>
         </div>
       </div>}
     </section>

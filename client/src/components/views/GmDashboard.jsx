@@ -37,7 +37,9 @@ export default function GmDashboard(props) {
                   <article className="stat-card">
                     <p>Active Vehicles Fleet</p>
                     <strong>{dashboardData?.activeVehicles ?? 0}</strong>
-                    <span>Workshop database</span>
+                    <span>
+                      Confirmed active · {dashboardData?.physicalFleetCount ?? dashboardData?.activeVehicles ?? 0} physical fleet
+                    </span>
                   </article>
 
                   <article className="stat-card">

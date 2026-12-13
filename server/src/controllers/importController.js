@@ -8,8 +8,9 @@ import { normalizeSaleDate } from '../utils/serviceCalendar.js';
 import { prisma } from '../config/prisma.js';
 import { allocateUnassignedMasterCallListEntries, lockCcmAllocationTeam } from '../utils/customerAllocation.js';
 import { findCanonicalMasterCallListEntry, lockMasterCallListsByVin } from '../utils/masterCallList.js';
-import { findOrCreatePhysicalVehicle } from '../utils/physicalVehicle.js';
+import { findOrCreatePhysicalVehicleLifecycle } from '../utils/physicalVehicle.js';
 import { lockPhysicalVehicles, reconcilePhysicalVehicleMilestones } from '../utils/physicalVehicleMilestones.js';
+import { clearWorkshopPerformanceCache } from './workshopPerformanceController.js';
 import { importSnapshot, recordImportChange } from '../utils/importChangeLog.js';
 import { ImportRollbackConflict, rollbackImportBatch } from '../services/importRollbackService.js';
 import { ImportRecoveryConflict, recoverAbandonedImport } from '../services/importRecoveryService.js';
@@ -157,6 +158,84 @@ function importDetailValues(row) {
 
 export function assignImportTargetCcm(row, targetCcmId) {
   return { ...row, ccmId: targetCcmId };
+}
+
+function usableImportValue(value) {
+  const text = String(value ?? '').trim();
+  return text && !['-', '—'].includes(text) ? text : null;
+}
+
+function normalizePersonName(value) {
+  const text = usableImportValue(value);
+  return text ? text.toLowerCase().replace(/\s+/g, ' ').trim() : '';
+}
+
+function normalizePhoneTail(value) {
+  const digits = String(value ?? '').replace(/\D/g, '');
+  if (digits.length < 7) return '';
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
+export function isDifferentImportedCustomer(row = {}, existingCustomer = null) {
+  if (!existingCustomer) return false;
+  const importedMobile = normalizePhoneTail(usableImportValue(row.mobileNumber));
+  const existingMobile = normalizePhoneTail(existingCustomer.mobileNumber);
+  const importedName = normalizePersonName(row.customerName);
+  const existingName = normalizePersonName(existingCustomer.fullName);
+  if (!importedMobile || !existingMobile) return false;
+  if (importedMobile === existingMobile) return false;
+  if (!importedName || !existingName) return false;
+  return importedName !== existingName;
+}
+
+export function extractImportedCustomerFields(row = {}, existingCustomer = null) {
+  const fullName = usableImportValue(row.customerName);
+  const rawMobile = usableImportValue(row.mobileNumber);
+  const mobileDigits = rawMobile ? rawMobile.replace(/\D/g, '') : '';
+  const validMobile = rawMobile && rawMobile.length <= 50 && mobileDigits.length >= 7 && mobileDigits.length <= 15
+    ? rawMobile
+    : null;
+  const rawEmail = usableImportValue(row.email)?.toLowerCase() || null;
+  const email = rawEmail && rawEmail.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)
+    ? rawEmail
+    : null;
+  const address = usableImportValue(row.address)?.slice(0, 500) || null;
+  const city = usableImportValue(row.city)?.slice(0, 100) || null;
+  const pin = usableImportValue(row.pin)?.slice(0, 20) || null;
+
+  if (!existingCustomer) {
+    return {
+      fullName: fullName ? fullName.slice(0, 200) : '-',
+      mobileNumber: rawMobile ? rawMobile.slice(0, 50) : '-',
+      email,
+      address,
+      city,
+      pin,
+    };
+  }
+
+  const existingMobileBlank = ['-', '—', ''].includes(String(existingCustomer.mobileNumber || '').trim());
+  const nextMobile = validMobile || (existingMobileBlank && rawMobile ? rawMobile.slice(0, 50) : null);
+  const candidates = {
+    ...(fullName ? { fullName: fullName.slice(0, 200) } : {}),
+    ...(nextMobile ? { mobileNumber: nextMobile } : {}),
+    ...(email ? { email } : {}),
+    ...(address ? { address } : {}),
+    ...(city ? { city } : {}),
+    ...(pin ? { pin } : {}),
+  };
+
+  const before = {};
+  const data = {};
+  for (const [field, nextValue] of Object.entries(candidates)) {
+    if ((existingCustomer[field] ?? null) !== nextValue) {
+      before[field] = existingCustomer[field] ?? null;
+      data[field] = nextValue;
+    }
+  }
+  if (!Object.keys(data).length) return null;
+  before.updatedAt = existingCustomer.updatedAt;
+  return { before, data };
 }
 
 function toRowError(row, rowNumber, code, message) {
@@ -531,8 +610,10 @@ export async function importRepairOrders(req, res) {
         await prisma.$transaction(async (transaction) => {
           await assertImportBatchProcessing(transaction, batch.id);
           await lockCcmAllocationTeam(transaction, ccmId);
-          const physicalVehicle = await findOrCreatePhysicalVehicle(transaction, vin);
+          const physicalVehicle = await findOrCreatePhysicalVehicleLifecycle(transaction, vin);
           await lockPhysicalVehicles(transaction, [physicalVehicle.id]);
+          const isDeactivatedPhysical = Boolean(physicalVehicle.deactivatedAt);
+          const isOwnershipPending = !isDeactivatedPhysical && physicalVehicle.transferStatus === 'PENDING';
           const registrationOwner = registrationNumber
             ? await transaction.vehicle.findFirst({
               where: {
@@ -558,31 +639,39 @@ export async function importRepairOrders(req, res) {
           }
           await lockMasterCallListsByVin(transaction, ccmId, vin);
 
+          let roOwnershipMismatch = false;
           if (!customer) {
+            const initialCustomer = extractImportedCustomerFields(row, null);
             customer = await createTrackedRecord(transaction, rowProgressId, {
               entityType: 'Customer',
               ccmId,
             }, () => transaction.customer.create({
               data: {
                 customerCode: `CUS-${randomUUID().replaceAll('-', '').slice(0, 12).toUpperCase()}`,
-                fullName: customerName,
-                mobileNumber,
-                email: String(row.email || '').trim().toLowerCase() || null,
+                ...initialCustomer,
                 ccmId,
               },
             }), rowChanges);
-          } else if (!['-', '—'].includes(mobileNumber)
-            && ['-', ''].includes(String(customer.mobileNumber || '').trim())) {
-            customer = await updateTrackedRecord(transaction, rowProgressId, {
-              entityType: 'Customer',
-              entityId: customer.id,
-              ccmId,
-              before: { mobileNumber: customer.mobileNumber, updatedAt: customer.updatedAt },
-              after: { mobileNumber },
-            }, () => transaction.customer.update({
-              where: { id: customer.id },
-              data: { mobileNumber },
-            }), rowChanges);
+          } else if (!isDeactivatedPhysical && !isOwnershipPending) {
+            if (isDifferentImportedCustomer(row, customer)) {
+              // Different person on active confirmed VIN: preserve existing owner/customer and queue RO_IMPORT candidate.
+              roOwnershipMismatch = true;
+            } else {
+              // Same-owner RO import updates available customer details while preserving omitted fields.
+              const customerDiff = extractImportedCustomerFields(row, customer);
+              if (customerDiff) {
+                customer = await updateTrackedRecord(transaction, rowProgressId, {
+                  entityType: 'Customer',
+                  entityId: customer.id,
+                  ccmId,
+                  before: customerDiff.before,
+                  after: customerDiff.data,
+                }, () => transaction.customer.update({
+                  where: { id: customer.id },
+                  data: customerDiff.data,
+                }), rowChanges);
+              }
+            }
           }
 
           if (!vehicle) {
@@ -593,7 +682,8 @@ export async function importRepairOrders(req, res) {
               data: {
                 vin,
                 physicalVehicleId: physicalVehicle.id,
-                status: physicalVehicle.deactivatedAt ? 'INACTIVE' : 'ACTIVE',
+                // Prevent automatic reactivation for scrapped/deactivated or ownership-pending physical vehicles.
+                status: isDeactivatedPhysical || isOwnershipPending ? 'INACTIVE' : 'ACTIVE',
                 registrationNumber,
                 make: String(row.make || '').trim() || '-',
                 model: String(row.model || '').trim() || '-',
@@ -615,7 +705,7 @@ export async function importRepairOrders(req, res) {
             }, () => transaction.vehicle.update({ where: { id: vehicle.id }, data: { saleDate: nextSaleDate } }), rowChanges);
           }
 
-          await createTrackedRecord(transaction, rowProgressId, {
+          const createdVisit = await createTrackedRecord(transaction, rowProgressId, {
             entityType: 'WorkshopVisit',
             ccmId,
           }, () => transaction.workshopVisit.create({
@@ -633,9 +723,56 @@ export async function importRepairOrders(req, res) {
               closingDate,
               gpDate,
               importedDetails,
+              ownershipPending: isOwnershipPending,
             },
           }), rowChanges);
           await reconcilePhysicalVehicleMilestones(transaction, [physicalVehicle.id]);
+
+          if (roOwnershipMismatch) {
+            const importedCandidate = extractImportedCustomerFields(row, null);
+            const existingPendingCandidate = await transaction.vehicleDeactivationTicket.findFirst({
+              where: {
+                physicalVehicleId: physicalVehicle.id,
+                source: 'RO_IMPORT',
+                transferStatus: 'PENDING',
+              },
+              select: { id: true, importedCustomerMobile: true },
+            });
+            const sameCandidateMobile = existingPendingCandidate
+              && normalizePhoneTail(existingPendingCandidate.importedCustomerMobile)
+                === normalizePhoneTail(importedCandidate.mobileNumber);
+            if (!existingPendingCandidate || !sameCandidateMobile) {
+              await transaction.vehicleDeactivationTicket.create({
+                data: {
+                  vehicleId: vehicle.id,
+                  physicalVehicleId: physicalVehicle.id,
+                  customerId: customer.id,
+                  registrationSnapshot: vehicle.registrationNumber,
+                  vinSnapshot: vin,
+                  customerNameSnapshot: customer.fullName,
+                  customerMobileSnapshot: customer.mobileNumber,
+                  createdById: req.user.id,
+                  createdByNameSnapshot: req.user.name || 'RO Import',
+                  createdByUsernameSnapshot: req.user.username || null,
+                  submittedCcmId: ccmId,
+                  reason: 'CAR_SOLD',
+                  source: 'RO_IMPORT',
+                  status: 'PENDING',
+                  transferStatus: 'PENDING',
+                  effectiveDate: visitDate || new Date(),
+                  importBatchId: batch.id,
+                  workshopVisitId: createdVisit.id,
+                  repairOrderNo: roNumber,
+                  importedCustomerName: importedCandidate.fullName === '-' ? null : importedCandidate.fullName,
+                  importedCustomerMobile: importedCandidate.mobileNumber === '-' ? null : importedCandidate.mobileNumber,
+                  importedCustomerEmail: importedCandidate.email,
+                  importedCustomerAddress: importedCandidate.address,
+                  importedCustomerCity: importedCandidate.city,
+                  importedCustomerPin: importedCandidate.pin,
+                },
+              });
+            }
+          }
 
           if (registrationNumber
             && (vehicle.registrationNumber || '').trim().toUpperCase() !== registrationNumber) {
@@ -652,50 +789,53 @@ export async function importRepairOrders(req, res) {
             }), rowChanges);
           }
 
-          const callListEntry = await findCanonicalMasterCallListEntry(transaction, vin, ccmId, { lock: false });
-          if (callListEntry) {
-            const before = {
-              customerName: callListEntry.customerName,
-              mobileNumber: callListEntry.mobileNumber,
-              registrationNumber: callListEntry.registrationNumber,
-              vehicleId: callListEntry.vehicleId,
-            };
-            const after = {
-              customerName: String(row.customerName || '').trim() ? customerName : callListEntry.customerName,
-              mobileNumber: String(row.mobileNumber || '').trim() ? mobileNumber : callListEntry.mobileNumber,
-              registrationNumber: vehicle.registrationNumber || callListEntry.registrationNumber,
-              vehicleId: vehicle.id,
-            };
-            const callListEntryChanged = JSON.stringify(importSnapshot(before)) !== JSON.stringify(importSnapshot(after));
-            if (callListEntryChanged) {
-              if (before.vehicleId !== after.vehicleId && callListEntry.ownerUserId) {
-                noteCreOwnershipChange(transaction, { ccmId, creIds: [callListEntry.ownerUserId] });
+          // Do not create or reactivate Master Call List eligibility for scrapped, ownership-pending, or RO-mismatch vehicles.
+          if (!isDeactivatedPhysical && !isOwnershipPending && !roOwnershipMismatch) {
+            const callListEntry = await findCanonicalMasterCallListEntry(transaction, vin, ccmId, { lock: false });
+            if (callListEntry) {
+              const before = {
+                customerName: callListEntry.customerName,
+                mobileNumber: callListEntry.mobileNumber,
+                registrationNumber: callListEntry.registrationNumber,
+                vehicleId: callListEntry.vehicleId,
+              };
+              const after = {
+                customerName: String(row.customerName || '').trim() ? customerName : callListEntry.customerName,
+                mobileNumber: String(row.mobileNumber || '').trim() ? mobileNumber : callListEntry.mobileNumber,
+                registrationNumber: vehicle.registrationNumber || callListEntry.registrationNumber,
+                vehicleId: vehicle.id,
+              };
+              const callListEntryChanged = JSON.stringify(importSnapshot(before)) !== JSON.stringify(importSnapshot(after));
+              if (callListEntryChanged) {
+                if (before.vehicleId !== after.vehicleId && callListEntry.ownerUserId) {
+                  noteCreOwnershipChange(transaction, { ccmId, creIds: [callListEntry.ownerUserId] });
+                }
+                await updateTrackedRecord(transaction, rowProgressId, {
+                  entityType: 'MasterCallList',
+                  entityId: callListEntry.id,
+                  ccmId,
+                  before: { ...before, updatedAt: callListEntry.updatedAt },
+                  after,
+                }, () => transaction.masterCallList.update({
+                  where: { id: callListEntry.id },
+                  data: after,
+                }), rowChanges);
               }
-              await updateTrackedRecord(transaction, rowProgressId, {
+            } else {
+              await createTrackedRecord(transaction, rowProgressId, {
                 entityType: 'MasterCallList',
-                entityId: callListEntry.id,
                 ccmId,
-                before: { ...before, updatedAt: callListEntry.updatedAt },
-                after,
-              }, () => transaction.masterCallList.update({
-                where: { id: callListEntry.id },
-                data: after,
+              }, () => transaction.masterCallList.create({
+                data: {
+                  customerName,
+                  mobileNumber,
+                  vin,
+                  vehicleId: vehicle.id,
+                  registrationNumber: vehicle.registrationNumber,
+                  ccmId,
+                },
               }), rowChanges);
             }
-          } else {
-            await createTrackedRecord(transaction, rowProgressId, {
-              entityType: 'MasterCallList',
-              ccmId,
-            }, () => transaction.masterCallList.create({
-              data: {
-                customerName,
-                mobileNumber,
-                vin,
-                vehicleId: vehicle.id,
-                registrationNumber: vehicle.registrationNumber,
-                ccmId,
-              },
-            }), rowChanges);
           }
           await completeImportRow(
             transaction,
@@ -812,6 +952,7 @@ export async function importRepairOrders(req, res) {
       });
       return completedBatch;
     }, { timeout: IMPORT_FINALIZATION_TRANSACTION_TIMEOUT_MS });
+    clearWorkshopPerformanceCache();
     return res.status(201).json({ batch: sanitizeImportBatch(updatedBatch), errors });
   } catch (error) {
     await prisma.$transaction(async (transaction) => {

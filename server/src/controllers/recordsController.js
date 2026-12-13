@@ -36,7 +36,15 @@ import { latestWorkshopVisitOrderBy } from '../utils/workshopVisitOrdering.js';
 import { addOriginatingDealerCodes, getOriginatingDealerCodeMap } from '../utils/serviceHistoryDealerCodes.js';
 import { lockNavigationRows } from '../utils/navigationRowLocks.js';
 import { conflictSqlstate } from '../utils/transactionConflictRetry.js';
-import { findOrCreatePhysicalVehicle } from '../utils/physicalVehicle.js';
+import { findOrCreatePhysicalVehicleLifecycle } from '../utils/physicalVehicle.js';
+import {
+  countActiveCcmFleet,
+  countActiveCreFleet,
+  countActiveFleetByCcmIds,
+  countActivePhysicalVehiclesInList,
+  countActiveWorkshopFleet,
+  countWorkshopPhysicalFleet,
+} from '../utils/fleetCounts.js';
 import { lockPhysicalVehicles, reconcilePhysicalVehicleMilestones } from '../utils/physicalVehicleMilestones.js';
 import { cacheScopeCcm, invalidateCallListCache, scopeCacheInvalidation, withCachedResponse } from '../utils/callListCache.js';
 import { activeMasterRows, activePhysicalVehicleWhere } from '../utils/deactivationEligibility.js';
@@ -394,9 +402,19 @@ async function loadDashboardSummary(req, res) {
     ...scope.followUp,
     status: 'pending',
   }, user));
+  const fleetCountPromise = role === 'CRE'
+    ? countActiveCreFleet(prisma, user.id, user.ccmId)
+    : role === 'CCM'
+      ? countActiveCcmFleet(prisma, user.ccmId)
+      : countActiveWorkshopFleet(prisma);
+  const physicalFleetCountPromise = ['GM', 'ADMIN'].includes(role)
+    ? countWorkshopPhysicalFleet(prisma)
+    : Promise.resolve(null);
+
   const [
     totalCustomers,
     activeVehicles,
+    physicalFleetCount,
     todaysCalls,
     appointmentCount,
     pendingFollowUps,
@@ -407,7 +425,8 @@ async function loadDashboardSummary(req, res) {
     assignedAllocations,
   ] = await traceDashboardPhase(trace, 'general_counts', () => Promise.all([
     prisma.customer.count({ where: scope.customer }),
-    prisma.vehicle.count({ where: { ...scope.vehicle, status: 'ACTIVE' } }),
+    fleetCountPromise,
+    physicalFleetCountPromise,
     prisma.callLog.count({
       where: {
         ...scope.call,
@@ -438,6 +457,7 @@ async function loadDashboardSummary(req, res) {
     role,
     totalCustomers,
     activeVehicles,
+    ...(physicalFleetCount !== null ? { physicalFleetCount } : {}),
     todaysCalls,
     appointmentCount,
     conversionRate: totalCalls === 0 ? 0 : Number(((appointmentCalls / totalCalls) * 100).toFixed(1)),
@@ -586,7 +606,7 @@ async function loadDashboardSummary(req, res) {
 
   if (role === 'CCM') {
     const ccmId = user.ccmId || 'no-access';
-    const [cres, freeServiceCres, teamAppointments, pendingAllocationsCount, totalTeamVehicles, teamFollowUpsCount] = await Promise.all([
+    const [cres, freeServiceCres, teamAppointments, pendingAllocationsCount, teamFollowUpsCount] = await Promise.all([
       prisma.user.findMany({
         where: { role: 'CRE', status: 'active', ccmId },
         select: { id: true, name: true },
@@ -607,11 +627,20 @@ async function loadDashboardSummary(req, res) {
         orderBy: { scheduledAt: 'asc' },
       }),
       prisma.masterCallList.count({
-        where: { ccmId, ownerUserId: null },
+        where: {
+          ccmId,
+          ownerUserId: null,
+          vehicle: {
+            is: {
+              status: 'ACTIVE',
+              physicalVehicle: { is: { deactivatedAt: null, transferStatus: { not: 'PENDING' } } },
+            },
+          },
+        },
       }),
-      prisma.vehicle.count({ where: { ccmId } }),
       prisma.followUp.count({ where: pendingFollowUpWhere }),
     ]);
+    const totalTeamVehicles = activeVehicles;
 
     const creIds = cres.map((c) => c.id);
     const prevDayRange = workshopDayRange(now, -1);
@@ -673,7 +702,16 @@ async function loadDashboardSummary(req, res) {
       orderBy: { name: 'asc' },
     });
 
-    const [todayCallsTotal, todayPickedUpTotal, appointmentStatusGroups, teamBreakdowns, todayAppointments] = await Promise.all([
+    const ccmIds = [...new Set(ccms.map((ccm) => ccm.ccmId).filter(Boolean))];
+    const [
+      todayCallsTotal,
+      todayPickedUpTotal,
+      appointmentStatusGroups,
+      activeCresAllTeams,
+      activeFleetByTeam,
+      apptsByTeam,
+      todayAppointments,
+    ] = await Promise.all([
       prisma.callLog.count({ where: { createdAt: { gte: dayRange.start, lt: dayRange.end }, callSource: { not: 'WARRANTY' } } }),
       prisma.callLog.count({
         where: {
@@ -687,28 +725,20 @@ async function loadDashboardSummary(req, res) {
         where: { scheduledAt: { gte: dayRange.start, lt: dayRange.end } },
         _count: { _all: true },
       }),
-      Promise.all(ccms.map(async (ccm) => {
-        const teamCcmId = ccm.ccmId || '';
-        const cres = await prisma.user.findMany({ where: { role: 'CRE', status: 'active', ccmId: teamCcmId }, select: { id: true } });
-        const creIds = cres.map((c) => c.id);
-        const [counts, appts, vehicles] = await Promise.all([
-          getCreCallCounts({ creIds, start: dayRange.start, end: dayRange.end }),
-          prisma.appointment.count({ where: { ccmId: teamCcmId, scheduledAt: { gte: dayRange.start, lt: dayRange.end } } }),
-          prisma.vehicle.count({ where: { ccmId: teamCcmId } }),
-        ]);
-        const callsMade = [...counts.values()].reduce((sum, c) => sum + c.callsMade, 0);
-        const callsPickedUp = [...counts.values()].reduce((sum, c) => sum + c.callsPickedUp, 0);
-        return {
-          id: ccm.id,
-          ccmId: teamCcmId,
-          name: ccm.name,
-          creCount: cres.length,
-          vehiclesCount: vehicles,
-          callsMade,
-          callsPickedUp,
-          appointmentsToday: appts,
-        };
-      })),
+      ccmIds.length
+        ? prisma.user.findMany({
+          where: { role: 'CRE', status: 'active', ccmId: { in: ccmIds } },
+          select: { id: true, ccmId: true },
+        })
+        : Promise.resolve([]),
+      countActiveFleetByCcmIds(prisma, ccmIds),
+      ccmIds.length
+        ? prisma.appointment.groupBy({
+          by: ['ccmId'],
+          where: { ccmId: { in: ccmIds }, scheduledAt: { gte: dayRange.start, lt: dayRange.end } },
+          _count: { _all: true },
+        })
+        : Promise.resolve([]),
       prisma.appointment.findMany({
         where: { scheduledAt: { gte: dayRange.start, lt: dayRange.end } },
         include: {
@@ -721,9 +751,41 @@ async function loadDashboardSummary(req, res) {
       }),
     ]);
 
+    const creIdsByTeam = new Map(ccmIds.map((id) => [id, []]));
+    for (const cre of activeCresAllTeams) creIdsByTeam.get(cre.ccmId)?.push(cre.id);
+    const countsByCreId = await getCreCallCounts({
+      creIds: activeCresAllTeams.map((cre) => cre.id),
+      start: dayRange.start,
+      end: dayRange.end,
+    });
+    const apptsByTeamMap = new Map(apptsByTeam.map((row) => [row.ccmId, Number(row._count?._all || 0)]));
+    const teamBreakdowns = ccms.map((ccm) => {
+      const teamCcmId = ccm.ccmId || '';
+      const teamCreIds = creIdsByTeam.get(teamCcmId) || [];
+      let callsMade = 0;
+      let callsPickedUp = 0;
+      for (const creId of teamCreIds) {
+        const entry = countsByCreId.get(creId);
+        if (!entry) continue;
+        callsMade += entry.callsMade;
+        callsPickedUp += entry.callsPickedUp;
+      }
+      return {
+        id: ccm.id,
+        ccmId: teamCcmId,
+        name: ccm.name,
+        creCount: teamCreIds.length,
+        vehiclesCount: activeFleetByTeam.get(teamCcmId) || 0,
+        callsMade,
+        callsPickedUp,
+        appointmentsToday: apptsByTeamMap.get(teamCcmId) || 0,
+      };
+    });
+
     summary.gm = {
       todayCallsTotal,
       todayPickedUpTotal,
+      physicalFleetCount,
       appointmentStatusCounts: Object.fromEntries(appointmentStatusGroups.map((g) => [g.status, g._count._all])),
       teamBreakdowns,
       todayAppointments: todayAppointments.map((a) => ({
@@ -881,6 +943,7 @@ export async function loadCallListRecords(
     vehicle: {
       select: {
         id: true,
+        status: true,
         customerId: true,
         model: true,
         saleDate: true,
@@ -892,6 +955,7 @@ export async function loadCallListRecords(
         physicalVehicle: {
           select: {
             deactivatedAt: true,
+            transferStatus: true,
             workshopVisits: {
               where: visitWhere,
               orderBy: latestWorkshopVisitOrderBy,
@@ -2145,8 +2209,14 @@ export async function createManualCallListEntry(req, res) {
   try {
     const record = await prisma.$transaction(async (transaction) => {
       await lockCcmAllocationTeam(transaction, ccmId);
-      const physicalVehicle = await findOrCreatePhysicalVehicle(transaction, vin);
+      const physicalVehicle = await findOrCreatePhysicalVehicleLifecycle(transaction, vin);
       await lockPhysicalVehicles(transaction, [physicalVehicle.id]);
+      if (physicalVehicle.deactivatedAt) {
+        throw Object.assign(new Error('This vehicle has been permanently deactivated and cannot be added manually.'), { code: 'IDENTITY_CONFLICT' });
+      }
+      if (physicalVehicle.transferStatus === 'PENDING') {
+        throw Object.assign(new Error('This vehicle has a pending ownership transfer. Complete the transfer in Deactivation > Waiting List first.'), { code: 'IDENTITY_CONFLICT' });
+      }
       await lockMasterCallListsByVin(transaction, ccmId, vin);
       let vehicle = await transaction.vehicle.findFirst({ where: { vin, ccmId }, include: { customer: true } });
       let customer = vehicle?.customer;
@@ -2439,10 +2509,11 @@ async function serializeCustomerBatch(rows, { detail, database = prisma, dealerU
         address: customer.address || importedCustomerDetail(visits, ['address', 'addressLine', 'customerAddress']),
         city: customer.city || importedCustomerDetail(visits, ['city', 'customerCity']),
         pin: customer.pin || importedCustomerDetail(visits, ['pin', 'pinCode', 'customerPin']),
-        vehicleCount: customer.vehicles?.length || 0,
+        vehicleCount: countActivePhysicalVehiclesInList(customer.vehicles),
         vehicles: (customer.vehicles || []).map(({ physicalVehicle, ...vehicle }) => ({
           ...vehicle,
           status: physicalVehicle?.deactivatedAt ? 'INACTIVE' : vehicle.status,
+          transferStatus: physicalVehicle?.transferStatus || 'NOT_APPLICABLE',
           vehicleAgeMonths: getAgeInMonths(vehicle.saleDate, now),
           ...(detail ? {
             workshopVisits: (physicalVehicle?.workshopVisits || [])
@@ -2692,7 +2763,16 @@ async function loadCustomerPickerPage(user, where, pagination) {
         ccmId: true,
         vehicles: {
           where: customerVehicleScope(user),
-          select: { id: true, vin: true, model: true, registrationNumber: true, ccmId: true },
+          select: {
+            id: true,
+            vin: true,
+            model: true,
+            registrationNumber: true,
+            ccmId: true,
+            status: true,
+            physicalVehicleId: true,
+            physicalVehicle: { select: { deactivatedAt: true, transferStatus: true } },
+          },
         },
       },
     }),
@@ -2704,8 +2784,8 @@ async function loadCustomerPickerPage(user, where, pagination) {
       name: customer.fullName,
       customerName: customer.fullName,
       mobile: usableMobileNumber(mobileNumber),
-      vehicleCount: vehicles.length,
-      vehicles,
+      vehicleCount: countActivePhysicalVehiclesInList(vehicles),
+      vehicles: vehicles.map(({ physicalVehicle: _pv, ...vehicle }) => vehicle),
     })),
     total,
   };

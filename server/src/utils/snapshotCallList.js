@@ -46,7 +46,7 @@ async function loadCanonicalRecords(where, db, snapshotTrace, asOf) {
       take: PAGE_SIZE,
       select: {
         id: true, createdAt: true, ccmId: true, vin: true, ownerUserId: true,
-        vehicle: { select: { customerId: true, saleDate: true, physicalVehicleId: true, physicalVehicle: { select: { deactivatedAt: true } } } },
+        vehicle: { select: { status: true, customerId: true, saleDate: true, physicalVehicleId: true, physicalVehicle: { select: { deactivatedAt: true, transferStatus: true } } } },
       },
     });
     pages += 1;

@@ -56,14 +56,22 @@ function sameValue(left, right) {
 }
 
 function recordMatchesExpected(entityType, record, expected) {
-  const legacyNormalizedRepairOrder = entityType === 'WorkshopVisit'
-    && !Object.hasOwn(expected || {}, 'normalizedRepairOrderNo')
-    && Object.hasOwn(record || {}, 'normalizedRepairOrderNo');
-  if (!legacyNormalizedRepairOrder) return sameValue(record, expected);
-  if (record.normalizedRepairOrderNo !== normalizeRepairOrderNo(expected.repairOrderNo)) return false;
-  const comparableRecord = Object.fromEntries(Object.entries(record)
-    .filter(([field]) => field !== 'normalizedRepairOrderNo'));
-  return sameValue(comparableRecord, expected);
+  let filteredRecord = record;
+  if (entityType === 'WorkshopVisit' && filteredRecord && expected) {
+    const legacyNormalizedRepairOrder = !Object.hasOwn(expected, 'normalizedRepairOrderNo')
+      && Object.hasOwn(filteredRecord, 'normalizedRepairOrderNo');
+    const legacyOwnershipPending = !Object.hasOwn(expected, 'ownershipPending')
+      && filteredRecord.ownershipPending === false;
+    if (legacyNormalizedRepairOrder
+      && filteredRecord.normalizedRepairOrderNo !== normalizeRepairOrderNo(expected.repairOrderNo)) return false;
+    if (legacyNormalizedRepairOrder || legacyOwnershipPending) {
+      filteredRecord = Object.fromEntries(Object.entries(filteredRecord).filter(([field]) => !(
+        (legacyNormalizedRepairOrder && field === 'normalizedRepairOrderNo')
+        || (legacyOwnershipPending && field === 'ownershipPending')
+      )));
+    }
+  }
+  return sameValue(filteredRecord, expected);
 }
 
 function sortedChanges(changes) {

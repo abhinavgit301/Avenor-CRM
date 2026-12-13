@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { prisma } from '../config/prisma.js';
+import { countActiveCcmFleet } from '../utils/fleetCounts.js';
 import {
   classifyMonthlyRows,
   canAccessCcmMonthlyData,
@@ -265,7 +266,7 @@ export async function getCcmProfile(req, res) {
 
   const [customerCount, vehicleCount, monthlyDatasets] = await Promise.all([
     prisma.customer.count({ where: { ccmId: ccm.ccmId } }),
-    prisma.vehicle.count({ where: { ccmId: ccm.ccmId } }),
+    countActiveCcmFleet(prisma, ccm.ccmId),
     prisma.monthlyCustomerDataset.findMany({
       where: { ccmId: ccm.ccmId },
       select: { year: true, month: true, _count: { select: { entries: true } } },

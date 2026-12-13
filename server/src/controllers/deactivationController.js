@@ -6,6 +6,10 @@ import { lockPhysicalVehicles } from '../utils/physicalVehicleMilestones.js';
 import { parsePagination } from '../utils/pagination.js';
 import { invalidateSnapshotSourceWrite } from '../utils/performanceSnapshotState.js';
 import { signalSnapshotRefresh } from '../utils/performanceRefreshSignal.js';
+import { flushCreCallAggregates, noteCreCallEntityScopeChange } from '../utils/creCallAggregates.js';
+import { scopeCacheInvalidation } from '../utils/callListCache.js';
+import { clearWorkshopPerformanceCache } from './workshopPerformanceController.js';
+import { clearActiveAssignmentsForVehicles } from '../services/ownershipTransferService.js';
 
 const roleOf = (user) => String(user?.role || '').toUpperCase();
 
@@ -35,6 +39,9 @@ export function validateDeactivationRequest(body) {
   if (!vehicleId || vehicleId.length > 200) return { error: 'Select a vehicle.' };
   if (customerId !== null && (!customerId || customerId.length > 200)) return { error: 'Select a valid customer.' };
   if (!['CAR_SOLD', 'CAR_SCRAPPED', 'OTHER'].includes(reason)) return { error: 'Select a valid deactivation reason.' };
+  if (reason === 'CAR_SOLD' && body?.ownerKnown === true) {
+    return { error: 'Known-owner vehicle sales must use direct ownership transfer instead of a deactivation ticket.' };
+  }
   if (remarks.length > 2000) return { error: 'Remarks must be 2000 characters or fewer.' };
   if (reason === 'OTHER' && !remarks) return { error: 'Remarks are required for Other.' };
   if (reportedSaleDate === false) return { error: 'Sale date must be a valid YYYY-MM-DD date.' };
@@ -56,6 +63,90 @@ async function audit(transaction, user, ticket, action, details = {}) {
   });
 }
 
+export async function listPendingOwnershipTransfers(req, res) {
+  if (!['CRE', 'CCM', 'GM'].includes(roleOf(req.user))) {
+    return res.status(403).json({ message: 'You do not have permission to access pending ownership transfers.' });
+  }
+  const pagination = parsePagination(req.query, 20);
+  if (pagination.error) return res.status(400).json({ message: pagination.error });
+  const search = String(req.query.search || '').trim();
+  if (search.length > 200) return res.status(400).json({ message: 'Search must be 200 characters or fewer.' });
+
+  const sourceParam = String(req.query.source || 'CRE_SUBMITTED').trim().toUpperCase();
+  if (!['CRE_SUBMITTED', 'RO_IMPORT'].includes(sourceParam)) {
+    return res.status(400).json({ message: 'Invalid ownership pending source filter.' });
+  }
+  const transferStatusParam = String(req.query.transferStatus || 'PENDING').trim().toUpperCase();
+  if (!['PENDING', 'CONFIRMED', 'REJECTED', 'ALL'].includes(transferStatusParam)) {
+    return res.status(400).json({ message: 'Invalid transferStatus filter.' });
+  }
+
+  const baseQueueFilter = sourceParam === 'RO_IMPORT'
+    ? {
+      source: 'RO_IMPORT',
+      ...(transferStatusParam === 'ALL' ? {} : { transferStatus: transferStatusParam }),
+    }
+    : {
+      source: 'CRE_SUBMITTED',
+      status: 'ACCEPTED',
+      reason: 'CAR_SOLD',
+      transferStatus: transferStatusParam === 'ALL' ? 'PENDING' : transferStatusParam,
+      reversedAt: null,
+    };
+
+  const where = {
+    AND: [
+      ticketScope(req.user),
+      baseQueueFilter,
+      ...(search ? [{ OR: [
+        { ticketCode: { contains: search, mode: 'insensitive' } },
+        { registrationSnapshot: { contains: search, mode: 'insensitive' } },
+        { vinSnapshot: { contains: search, mode: 'insensitive' } },
+        { customerNameSnapshot: { contains: search, mode: 'insensitive' } },
+        { importedCustomerName: { contains: search, mode: 'insensitive' } },
+        { importedCustomerMobile: { contains: search, mode: 'insensitive' } },
+        { repairOrderNo: { contains: search, mode: 'insensitive' } },
+      ] }] : []),
+    ],
+  };
+
+  const [tickets, total] = await prisma.$transaction([
+    prisma.vehicleDeactivationTicket.findMany({
+      where,
+      orderBy: sourceParam === 'RO_IMPORT'
+        ? [{ createdAt: 'desc' }, { id: 'desc' }]
+        : [{ decisionAt: 'desc' }, { id: 'desc' }],
+      skip: pagination.offset,
+      take: pagination.limit,
+    }),
+    prisma.vehicleDeactivationTicket.count({ where }),
+  ], { isolationLevel: 'RepeatableRead' });
+
+  const ccmIds = [...new Set(tickets.map(({ submittedCcmId }) => submittedCcmId).filter(Boolean))];
+  const ccmUsers = ccmIds.length
+    ? await prisma.user.findMany({
+      where: { role: 'CCM', ccmId: { in: ccmIds } },
+      select: { ccmId: true, name: true, dealerCode: true },
+    })
+    : [];
+  const ccmByTeamId = new Map(ccmUsers.map((ccm) => [ccm.ccmId, ccm]));
+
+  return res.json({
+    tickets: tickets.map((ticket) => {
+      const ccm = ccmByTeamId.get(ticket.submittedCcmId);
+      return {
+        ...ticket,
+        submittedCcmName: ccm?.name || ticket.submittedCcmId,
+        submittedCcmDealerCode: ccm?.dealerCode || null,
+      };
+    }),
+    total,
+    limit: pagination.limit,
+    offset: pagination.offset,
+    hasMore: pagination.offset + tickets.length < total,
+  });
+}
+
 export async function listDeactivationTickets(req, res) {
   if (!['CRE', 'CCM', 'GM'].includes(roleOf(req.user))) {
     return res.status(403).json({ message: 'You do not have permission to access deactivation tickets.' });
@@ -71,6 +162,7 @@ export async function listDeactivationTickets(req, res) {
   const where = {
     AND: [
       ticketScope(req.user),
+      { source: 'CRE_SUBMITTED' },
       ...(status ? [{ status }] : []),
       ...(search ? [{ OR: [
         { ticketCode: { contains: search, mode: 'insensitive' } },
@@ -160,7 +252,12 @@ async function createTicket(req, res, previousTicketId = null) {
           createdByNameSnapshot: req.user.name,
           createdByUsernameSnapshot: req.user.username || null,
           submittedCcmId: vehicle.ccmId,
-          reason, remarks, reportedSaleDate, previousTicketId,
+          reason,
+          remarks,
+          reportedSaleDate,
+          effectiveDate: reportedSaleDate || null,
+          transferStatus: reason === 'CAR_SOLD' ? 'PENDING' : 'NOT_APPLICABLE',
+          previousTicketId,
         },
       });
       await audit(transaction, req.user, ticket, previousTicketId ? 'DEACTIVATION_RESUBMITTED' : 'DEACTIVATION_SUBMITTED', { previousTicketId });
@@ -247,33 +344,94 @@ export async function decideDeactivationTicket(req, res) {
       return { conflict: 'Vehicle is already inactive.' };
     }
     const decisionAt = new Date();
+    const isSoldPending = decision === 'ACCEPTED' && ticket.reason === 'CAR_SOLD';
+    const nextTransferStatus = decision === 'ACCEPTED'
+      ? (isSoldPending ? 'PENDING' : 'NOT_APPLICABLE')
+      : ticket.transferStatus;
+    const effectiveDate = decision === 'ACCEPTED'
+      ? (ticket.effectiveDate || ticket.reportedSaleDate || decisionAt)
+      : ticket.effectiveDate;
+
     const updated = await transaction.vehicleDeactivationTicket.updateMany({
       where: { id: ticket.id, status: 'PENDING', vehicle: { is: { ccmId: req.user.ccmId } } },
       data: {
-        status: decision, decisionAt, decisionById: req.user.id,
+        status: decision,
+        decisionAt,
+        decisionById: req.user.id,
         decisionByNameSnapshot: req.user.name,
         decisionByUsernameSnapshot: req.user.username || null,
         rejectionRemarks: decision === 'REJECTED' ? rejectionRemarks : null,
+        ...(decision === 'ACCEPTED' ? { transferStatus: nextTransferStatus, effectiveDate } : {}),
       },
     });
     if (updated.count !== 1) return { conflict: 'Ticket ownership or status changed. Reload and retry.' };
+    let affectedCcmIds = [req.user.ccmId];
     if (decision === 'ACCEPTED') {
-      await transaction.physicalVehicle.update({ where: { id: ticket.physicalVehicleId }, data: { deactivatedAt: decisionAt } });
+      const affectedVehicles = await transaction.vehicle.findMany({
+        where: { physicalVehicleId: ticket.physicalVehicleId, status: 'ACTIVE' },
+        select: { id: true, vin: true, ccmId: true, customerId: true },
+      });
+      affectedCcmIds = [...new Set([req.user.ccmId, ...affectedVehicles.map((item) => item.ccmId).filter(Boolean)])];
+
+      if (isSoldPending) {
+        // Sold with unknown buyer: keep PhysicalVehicle alive (`deactivatedAt = null`),
+        // mark transferStatus = PENDING, mark relationship INACTIVE, and clear active allocations/follow-ups.
+        await transaction.physicalVehicle.update({
+          where: { id: ticket.physicalVehicleId },
+          data: { transferStatus: 'PENDING' },
+        });
+      } else {
+        // Permanent deactivation (CAR_SCRAPPED / OTHER).
+        await transaction.physicalVehicle.update({
+          where: { id: ticket.physicalVehicleId },
+          data: {
+            deactivatedAt: decisionAt,
+            deactivatedReason: ticket.reason,
+            transferStatus: 'NOT_APPLICABLE',
+          },
+        });
+      }
+
       await transaction.vehicle.updateMany({
         where: { physicalVehicleId: ticket.physicalVehicleId, status: 'ACTIVE' },
-        data: { status: 'INACTIVE' },
+        data: {
+          status: 'INACTIVE',
+          serviceContactStatus: null,
+          serviceStatusCohort: null,
+          profileServiceContactStatus: null,
+          profileServiceStatusCohort: null,
+        },
       });
+      await clearActiveAssignmentsForVehicles(transaction, {
+        vehicles: affectedVehicles,
+        actorUserId: req.user.id,
+        reason: isSoldPending ? 'Vehicle sold (ownership pending)' : `Vehicle deactivated (${ticket.reason})`,
+      });
+      await noteCreCallEntityScopeChange(transaction, {
+        vehicleIds: affectedVehicles.map((item) => item.id),
+      });
+      await flushCreCallAggregates(transaction);
       await invalidateSnapshotSourceWrite(transaction);
     }
     await audit(transaction, req.user, ticket, `DEACTIVATION_${decision}`, {
-      ccmId: req.user.ccmId, rejectionRemarks: decision === 'REJECTED' ? rejectionRemarks : null,
+      ccmId: req.user.ccmId,
+      reason: ticket.reason,
+      transferStatus: nextTransferStatus,
+      rejectionRemarks: decision === 'REJECTED' ? rejectionRemarks : null,
     });
-    return { ticket: { id: ticket.id, ticketCode: ticket.ticketCode, status: decision } };
+    return {
+      ticket: { id: ticket.id, ticketCode: ticket.ticketCode, status: decision, transferStatus: nextTransferStatus },
+      affectedCcmIds,
+    };
   });
   if (result.missing) return res.status(404).json({ message: 'Ticket not found.' });
   if (result.conflict) return res.status(409).json({ message: result.conflict });
-  if (decision === 'ACCEPTED') signalSnapshotRefresh();
-  return res.json(result);
+  if (decision === 'ACCEPTED') {
+    signalSnapshotRefresh();
+    scopeCacheInvalidation(res, { ccmIds: result.affectedCcmIds });
+    clearWorkshopPerformanceCache();
+  }
+  return res.json({ ticket: result.ticket });
 }
 
 export async function getDeactivationUnread(req, res) {
@@ -282,7 +440,7 @@ export async function getDeactivationUnread(req, res) {
     SELECT EXISTS (
       SELECT 1 FROM "vehicle_deactivation_tickets" t
       JOIN "vehicles" v ON v."id" = t."vehicleId"
-      WHERE t."status" = 'PENDING' AND v."ccmId" = ${req.user.ccmId}
+      WHERE t."status" = 'PENDING' AND t."source" = 'CRE_SUBMITTED' AND v."ccmId" = ${req.user.ccmId}
         AND NOT EXISTS (
           SELECT 1 FROM "deactivation_ticket_reads" r
           WHERE r."ticketId" = t."id" AND r."ccmUserId" = ${req.user.id}
@@ -301,7 +459,7 @@ export async function markDeactivationRead(req, res) {
       SELECT t."id", t."assignmentVersion"
       FROM "vehicle_deactivation_tickets" t
       JOIN "vehicles" v ON v."id" = t."vehicleId"
-      WHERE v."ccmId" = ${req.user.ccmId} AND t."status" = 'PENDING'
+      WHERE v."ccmId" = ${req.user.ccmId} AND t."status" = 'PENDING' AND t."source" = 'CRE_SUBMITTED'
       FOR KEY SHARE OF t
     )
     INSERT INTO "deactivation_ticket_reads" ("ticketId", "ccmUserId", "ccmId", "assignmentVersion")

@@ -75,6 +75,9 @@ function snapshotMatches(record, expected, requireFullRecord, entityType) {
       !Object.hasOwn(expected || {}, field) && record?.[field] === null
     ))
     : [];
+  const legacyWorkshopVisitOwnershipField = entityType === 'WorkshopVisit'
+    && !Object.hasOwn(expected || {}, 'ownershipPending')
+    && record?.ownershipPending === false;
   if (legacyNormalizedRepairOrder
     && record.normalizedRepairOrderNo !== normalizeRepairOrderNo(expected.repairOrderNo)) return false;
   if (requireFullRecord) {
@@ -82,7 +85,8 @@ function snapshotMatches(record, expected, requireFullRecord, entityType) {
     const actualFields = Object.keys(record || {})
       .filter((field) => !((legacyNormalizedRepairOrder && field === 'normalizedRepairOrderNo')
         || (legacyAssignmentReviewFlag && field === 'assignmentNeedsReview')
-        || legacyVehicleProfileFields.includes(field)))
+        || legacyVehicleProfileFields.includes(field)
+        || (legacyWorkshopVisitOwnershipField && field === 'ownershipPending')))
       .sort();
     if (expectedFields.length !== actualFields.length
       || expectedFields.some((field, index) => field !== actualFields[index])) return false;

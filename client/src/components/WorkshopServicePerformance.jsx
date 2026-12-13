@@ -12,6 +12,7 @@ import {
   YAxis,
 } from 'recharts';
 import api from '../lib/api.js';
+import VehicleLifecycleSection from './VehicleLifecycleSection.jsx';
 
 const CATEGORIES = ['Free Service', 'Paid Service', 'Accidental Repair', 'Running Repair', 'Others'];
 const COLORS = ['#145a62', '#398b80', '#d28a39', '#7b6ba8', '#8a969b'];
@@ -400,6 +401,7 @@ export default function WorkshopServicePerformance({ role, ccmId: forcedCcmId, o
           )}
         </>
       )}
+      <VehicleLifecycleSection role={role} ccmId={forcedCcmId} teams={teams} />
     </section>
   );
 }

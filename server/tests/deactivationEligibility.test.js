@@ -91,8 +91,9 @@ test('ticket APIs deny administrator access and preserve role-scoped paginated s
   assert.equal(result.body.limit, 20);
   assert.equal(result.body.hasMore, true);
   assert.deepEqual(options.where.AND[0], { createdById: 'cre' });
-  assert.deepEqual(options.where.AND[1], { status: 'PENDING' });
-  assert.equal(options.where.AND[2].OR[0].ticketCode.contains, 'DT-1');
+  assert.deepEqual(options.where.AND[1], { source: 'CRE_SUBMITTED' });
+  assert.deepEqual(options.where.AND[2], { status: 'PENDING' });
+  assert.equal(options.where.AND[3].OR[0].ticketCode.contains, 'DT-1');
   assert.deepEqual(options.orderBy, [{ createdAt: 'desc' }, { id: 'desc' }]);
 });
 

@@ -11,9 +11,13 @@ export async function activeMasterRows(rows, db, asOf = null) {
     })
     : [];
   const inactiveVins = new Set(inactive.map(({ vin }) => normalizeVin(vin)));
-  return rows.filter((row) => (!row.vehicle?.physicalVehicle?.deactivatedAt
-      || (asOf && new Date(row.vehicle.physicalVehicle.deactivatedAt) > asOf))
-    && (row.vehicle || !inactiveVins.has(normalizeVin(row.vin))));
+  return rows.filter((row) => {
+    if (!asOf && row.vehicle?.status && row.vehicle.status !== 'ACTIVE') return false;
+    if (!asOf && row.vehicle?.physicalVehicle?.transferStatus === 'PENDING') return false;
+    const deactivated = row.vehicle?.physicalVehicle?.deactivatedAt;
+    const notDeactivated = !deactivated || (asOf && new Date(deactivated) > asOf);
+    return notDeactivated && (row.vehicle || !inactiveVins.has(normalizeVin(row.vin)));
+  });
 }
 
 export const activePhysicalVehicleWhere = { physicalVehicle: { is: { deactivatedAt: null } } };
@@ -22,7 +26,7 @@ export async function lockCallableVehicle(transaction, vehicle) {
   if (!vehicle?.id || !vehicle.ccmId || !vehicle.physicalVehicleId) return false;
   await lockCcmAllocationTeam(transaction, vehicle.ccmId);
   await lockPhysicalVehicles(transaction, [vehicle.physicalVehicleId]);
-  return Boolean(await transaction.vehicle.findFirst({
+  const found = await transaction.vehicle.findFirst({
     where: {
       id: vehicle.id,
       ccmId: vehicle.ccmId,
@@ -30,6 +34,7 @@ export async function lockCallableVehicle(transaction, vehicle) {
       status: 'ACTIVE',
       ...activePhysicalVehicleWhere,
     },
-    select: { id: true },
-  }));
+    select: { id: true, physicalVehicle: { select: { transferStatus: true } } },
+  });
+  return Boolean(found && found.physicalVehicle?.transferStatus !== 'PENDING');
 }

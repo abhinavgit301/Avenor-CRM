@@ -206,10 +206,12 @@ test('deactivation navigation, unread state, tabs and role controls', { skip: !b
     await requestDialog.waitFor();
     assert.equal(await requestDialog.getByText(/sale date/i).count(), 0);
     await requestDialog.getByLabel('Reason for Deactivation').selectOption('CAR_SOLD');
+    await requestDialog.getByLabel('New owner is unknown.').check();
     await requestDialog.getByLabel('Reason / Additional Details (optional)').fill('Customer sold the car');
     await requestDialog.getByRole('button', { name: 'Save' }).click();
     await requestDialog.waitFor({ state: 'hidden' });
     assert.equal(submissions.at(-1).reason, 'CAR_SOLD');
+    assert.equal(submissions.at(-1).ownerKnown, false);
     assert.equal(submissions.at(-1).remarks, 'Customer sold the car');
     assert.equal(Object.hasOwn(submissions.at(-1), 'reportedSaleDate'), false);
     await page.goto(`${origin}/deactivation`);

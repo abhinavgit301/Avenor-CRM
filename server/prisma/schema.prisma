@@ -59,6 +59,18 @@ enum CallSource {
   WARRANTY
 }
 
+enum TransferStatus {
+  PENDING
+  CONFIRMED
+  REJECTED
+  NOT_APPLICABLE
+}
+
+enum OwnershipPendingSource {
+  CRE_SUBMITTED
+  RO_IMPORT
+}
+
 model User {
   id                 String   @id @default(cuid())
   username           String?  @unique
@@ -157,22 +169,27 @@ model Customer {
   appointments       Appointment[]
   monthlyDataEntries MonthlyCustomerDataEntry[]
   deactivationTickets VehicleDeactivationTicket[]
+  deactivationTransfersTo VehicleDeactivationTicket[] @relation("DeactivationNewCustomer")
 
   @@map("customers")
 }
 
 model PhysicalVehicle {
-  id        String   @id @default(cuid())
-  vin       String   @unique
-  deactivatedAt DateTime?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id                String              @id @default(cuid())
+  vin               String              @unique
+  deactivatedAt     DateTime?
+  deactivatedReason DeactivationReason?
+  transferStatus    TransferStatus      @default(NOT_APPLICABLE)
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
 
-  vehicles       Vehicle[]
-  workshopVisits WorkshopVisit[]
-  milestones     FreeServiceMilestone[]
+  vehicles            Vehicle[]
+  workshopVisits      WorkshopVisit[]
+  milestones          FreeServiceMilestone[]
   deactivationTickets VehicleDeactivationTicket[]
+  ownershipHistory    VehicleOwnershipHistory[]
 
+  @@index([deactivatedAt, transferStatus], map: "physical_vehicles_deactivated_transfer_idx")
   @@map("physical_vehicles")
 }
 
@@ -216,49 +233,84 @@ model Vehicle {
   @@unique([id, physicalVehicleId])
   @@index([saleDate])
   @@index([physicalVehicleId])
+  @@index([ccmId, status, physicalVehicleId], map: "vehicles_ccm_status_physical_idx")
+  @@index([status, physicalVehicleId], map: "vehicles_status_physical_idx")
+  @@index([customerId, status], map: "vehicles_customer_status_idx")
   @@map("vehicles")
 }
 
 model VehicleDeactivationTicket {
-  id                    String                   @id @default(cuid())
-  ticketNumber          Int                      @unique @default(autoincrement())
-  ticketCode            String                   @unique @default(dbgenerated())
-  vehicleId             String
-  physicalVehicleId     String
-  customerId            String
-  registrationSnapshot  String?
-  vinSnapshot           String
-  customerNameSnapshot  String
-  customerMobileSnapshot String?
-  createdById           String
-  createdByNameSnapshot String
-  createdByUsernameSnapshot String?
-  submittedCcmId        String
-  reason                DeactivationReason
-  reportedSaleDate      DateTime?
-  remarks               String?
-  status                DeactivationTicketStatus @default(PENDING)
-  assignmentVersion     Int                      @default(0)
-  previousTicketId      String?
-  decisionById          String?
-  decisionByNameSnapshot String?
+  id                         String                   @id @default(cuid())
+  ticketNumber               Int                      @unique @default(autoincrement())
+  ticketCode                 String                   @unique @default(dbgenerated())
+  vehicleId                  String
+  physicalVehicleId          String
+  customerId                 String
+  registrationSnapshot       String?
+  vinSnapshot                String
+  customerNameSnapshot       String
+  customerMobileSnapshot     String?
+  createdById                String
+  createdByNameSnapshot      String
+  createdByUsernameSnapshot  String?
+  submittedCcmId             String
+  reason                     DeactivationReason
+  reportedSaleDate           DateTime?
+  effectiveDate              DateTime?
+  remarks                    String?
+  status                     DeactivationTicketStatus @default(PENDING)
+  source                     OwnershipPendingSource   @default(CRE_SUBMITTED)
+  transferStatus             TransferStatus           @default(NOT_APPLICABLE)
+  importBatchId              String?
+  workshopVisitId            String?
+  repairOrderNo              String?
+  importedCustomerName       String?
+  importedCustomerMobile     String?
+  importedCustomerEmail      String?
+  importedCustomerAddress    String?
+  importedCustomerCity       String?
+  importedCustomerPin        String?
+  newCustomerId              String?
+  confirmedAt                DateTime?
+  confirmedById              String?
+  confirmedByNameSnapshot    String?
+  confirmedByUsernameSnapshot String?
+  rejectedAt                 DateTime?
+  rejectedById               String?
+  rejectedByNameSnapshot     String?
+  rejectedByUsernameSnapshot String?
+  reversedAt                 DateTime?
+  reversedById               String?
+  reversedByNameSnapshot     String?
+  reversedByUsernameSnapshot String?
+  correctionReason           String?
+  assignmentVersion          Int                      @default(0)
+  previousTicketId           String?
+  decisionById               String?
+  decisionByNameSnapshot     String?
   decisionByUsernameSnapshot String?
-  decisionAt            DateTime?
-  rejectionRemarks      String?
-  createdAt             DateTime                 @default(now())
-  updatedAt             DateTime                 @updatedAt
+  decisionAt                 DateTime?
+  rejectionRemarks           String?
+  createdAt                  DateTime                 @default(now())
+  updatedAt                  DateTime                 @updatedAt
 
-  vehicle         Vehicle @relation(fields: [vehicleId, physicalVehicleId], references: [id, physicalVehicleId], onDelete: Restrict)
-  physicalVehicle PhysicalVehicle @relation(fields: [physicalVehicleId], references: [id], onDelete: Restrict)
-  customer        Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  previousTicket  VehicleDeactivationTicket? @relation("DeactivationResubmission", fields: [previousTicketId], references: [id], onDelete: Restrict)
-  resubmissions   VehicleDeactivationTicket[] @relation("DeactivationResubmission")
-  reads           DeactivationTicketRead[]
+  vehicle          Vehicle                     @relation(fields: [vehicleId, physicalVehicleId], references: [id, physicalVehicleId], onDelete: Restrict)
+  physicalVehicle  PhysicalVehicle             @relation(fields: [physicalVehicleId], references: [id], onDelete: Restrict)
+  customer         Customer                    @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  newCustomer      Customer?                   @relation("DeactivationNewCustomer", fields: [newCustomerId], references: [id], onDelete: Restrict)
+  previousTicket   VehicleDeactivationTicket?  @relation("DeactivationResubmission", fields: [previousTicketId], references: [id], onDelete: Restrict)
+  resubmissions    VehicleDeactivationTicket[] @relation("DeactivationResubmission")
+  reads            DeactivationTicketRead[]
+  ownershipHistory VehicleOwnershipHistory[]
 
   @@index([createdById, status, createdAt, id], map: "vehicle_deactivation_tickets_creator_status_time_idx")
   @@index([vehicleId, status, createdAt, id], map: "vehicle_deactivation_tickets_vehicle_status_time_idx")
   @@index([status, createdAt, id], map: "vehicle_deactivation_tickets_status_time_idx")
   @@index([previousTicketId], map: "vehicle_deactivation_tickets_previous_idx")
+  @@index([reason, status, transferStatus, createdAt, id], map: "vehicle_deactivation_tickets_lifecycle_idx")
+  @@index([status, decisionAt, id], map: "vehicle_deactivation_tickets_decision_idx")
+  @@index([submittedCcmId, status, transferStatus], map: "vehicle_deactivation_tickets_ccm_lifecycle_idx")
+  @@index([source, transferStatus, submittedCcmId, createdAt], map: "vehicle_deactivation_tickets_source_transfer_idx")
   @@map("vehicle_deactivation_tickets")
 }
 
@@ -341,6 +393,7 @@ model WorkshopVisit {
   closingDate             DateTime?
   gpDate                  DateTime?
   importedDetails         Json?
+  ownershipPending        Boolean   @default(false)
   createdAt               DateTime  @default(now())
   updatedAt               DateTime  @updatedAt
 
@@ -758,16 +811,25 @@ model VINConflictReview {
 }
 
 model VehicleOwnershipHistory {
-  id              String   @id @default(cuid())
-  vehicleId       String
-  previousOwnerId String?
-  newOwnerId      String?
-  changedById     String?
-  reason          String?
-  changedAt       DateTime @default(now())
+  id                   String   @id @default(cuid())
+  vehicleId            String
+  physicalVehicleId    String?
+  previousOwnerId      String?
+  newOwnerId           String?
+  changedById          String?
+  reason               String?
+  transferType         String?
+  effectiveDate        DateTime?
+  deactivationTicketId String?
+  idempotencyKey       String?  @unique
+  changedAt            DateTime @default(now())
 
-  vehicle Vehicle @relation(fields: [vehicleId], references: [id])
+  vehicle            Vehicle                    @relation(fields: [vehicleId], references: [id])
+  physicalVehicle    PhysicalVehicle?           @relation(fields: [physicalVehicleId], references: [id], onDelete: Restrict)
+  deactivationTicket VehicleDeactivationTicket? @relation(fields: [deactivationTicketId], references: [id], onDelete: SetNull)
 
+  @@index([vehicleId, changedAt], map: "vehicle_ownership_history_vehicle_changed_idx")
+  @@index([physicalVehicleId, changedAt], map: "vehicle_ownership_history_physical_changed_idx")
   @@map("vehicle_ownership_history")
 }
 

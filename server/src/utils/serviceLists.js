@@ -291,9 +291,10 @@ export async function findMissedWarrantyCases({
   const vehicles = await db.vehicle.findMany({
     where: {
       ...vehicleScope,
+      status: 'ACTIVE',
       physicalVehicle: { is: eligibilityAsOf
         ? { OR: [{ deactivatedAt: null }, { deactivatedAt: { gt: eligibilityAsOf } }] }
-        : { deactivatedAt: null } },
+        : { deactivatedAt: null, transferStatus: { not: 'PENDING' } } },
       saleDate: { gte: saleFrom, lt: saleTo },
       masterCallListEntries: { some: scope },
     },
