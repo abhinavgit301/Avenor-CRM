@@ -21,6 +21,19 @@ function mockResponse() {
   };
 }
 
+function createOwnershipTransactionMock(overrides = {}) {
+  return {
+    $queryRaw: async () => [],
+    $queryRawUnsafe: async () => [],
+    $executeRaw: async () => 0,
+    callLog: { groupBy: async () => [], findMany: async () => [] },
+    creCallDaily: { deleteMany: async () => ({ count: 0 }), createMany: async () => ({ count: 0 }) },
+    performanceSnapshotRevision: { upsert: async () => {}, update: async () => {} },
+    crePerformanceSnapshot: { updateMany: async () => ({ count: 0 }), deleteMany: async () => ({ count: 0 }) },
+    ...overrides,
+  };
+}
+
 test('known-owner direct transfer updates vehicle owner without creating a ticket and preserves allocations and lifecycle', async (t) => {
   const originals = {
     historyFindUnique: prisma.vehicleOwnershipHistory.findUnique,
@@ -99,9 +112,10 @@ test('known-owner direct transfer updates vehicle owner without creating a ticke
     auditLog: {
       create: async (args) => { auditCreates.push(args); return args.data; },
     },
-    callLog: { groupBy: async () => [] },
+    callLog: { groupBy: async () => [], findMany: async () => [] },
+    creCallDaily: { deleteMany: async () => ({ count: 0 }), createMany: async () => ({ count: 0 }) },
     performanceSnapshotRevision: { upsert: async () => {}, update: async () => {} },
-    crePerformanceSnapshot: { updateMany: async () => ({ count: 0 }) },
+    crePerformanceSnapshot: { updateMany: async () => ({ count: 0 }), deleteMany: async () => ({ count: 0 }) },
   });
 
   const res = mockResponse();
@@ -204,10 +218,10 @@ test('known-owner direct transfer supports selecting an existing customer withou
     masterCallList: { findMany: async () => [], create: async () => ({}) },
     followUp: { updateMany: async () => ({ count: 0 }) },
     auditLog: { create: async () => ({}) },
-    callLog: { groupBy: async () => [] },
-    creCallAggregate: { deleteMany: async () => ({ count: 0 }), createMany: async () => ({ count: 0 }) },
+    callLog: { groupBy: async () => [], findMany: async () => [] },
+    creCallDaily: { deleteMany: async () => ({ count: 0 }), createMany: async () => ({ count: 0 }) },
     performanceSnapshotRevision: { upsert: async () => {}, update: async () => {} },
-    crePerformanceSnapshot: { updateMany: async () => ({ count: 0 }) },
+    crePerformanceSnapshot: { updateMany: async () => ({ count: 0 }), deleteMany: async () => ({ count: 0 }) },
   });
 
   const first = mockResponse();
@@ -255,6 +269,7 @@ test('unknown-owner CAR_SOLD deactivation keeps PhysicalVehicle active, removes 
   const masterChanges = [];
   const creHistoryEvents = [];
   const physicalUpdates = [];
+  const creCallDailyDeletes = [];
 
   prisma.vehicleDeactivationTicket.findFirst = async () => ({
     id: 'ticket-sold',
@@ -263,10 +278,7 @@ test('unknown-owner CAR_SOLD deactivation keeps PhysicalVehicle active, removes 
     vinSnapshot: 'VIN12345678901234',
     submittedCcmId: 'ccm-a',
   });
-  prisma.$transaction = async (callback) => callback({
-    $queryRaw: async () => [],
-    $queryRawUnsafe: async () => [],
-    $executeRaw: async () => 0,
+  prisma.$transaction = async (callback) => callback(createOwnershipTransactionMock({
     vehicleDeactivationTicket: {
       findFirst: async () => ({
         id: 'ticket-sold',
@@ -303,12 +315,12 @@ test('unknown-owner CAR_SOLD deactivation keeps PhysicalVehicle active, removes 
       create: async ({ data }) => { creHistoryEvents.push(data); return data; },
     },
     followUp: { updateMany: async () => ({ count: 1 }) },
-    callLog: { groupBy: async () => [] },
-    creCallAggregate: { deleteMany: async () => ({ count: 0 }), createMany: async () => ({ count: 0 }) },
     auditLog: { create: async () => ({}) },
-    performanceSnapshotRevision: { upsert: async () => {}, update: async () => {} },
-    crePerformanceSnapshot: { updateMany: async () => ({ count: 0 }) },
-  });
+    creCallDaily: {
+      deleteMany: async (args) => { creCallDailyDeletes.push(args); return { count: 1 }; },
+      createMany: async () => ({ count: 0 }),
+    },
+  }));
 
   const decideRes = mockResponse();
   await decideDeactivationTicket({
@@ -325,6 +337,9 @@ test('unknown-owner CAR_SOLD deactivation keeps PhysicalVehicle active, removes 
   assert.equal(allocationChanges[0].creId, null);
   assert.equal(masterChanges[0].ownerUserId, null);
   assert.equal(creHistoryEvents[0].eventType, 'DEACTIVATED');
+  if (process.env.PERFORMANCE_AGGREGATES_MAINTAIN === 'true') {
+    assert.deepEqual(creCallDailyDeletes, [{ where: { userId: 'cre-1' } }]);
+  }
 
   // Waiting list query respects CRE/CCM/GM isolation
   let waitingWhere;
@@ -368,16 +383,16 @@ test('unknown-owner CAR_SOLD deactivation keeps PhysicalVehicle active, removes 
     user: { findFirst: async () => ({ ccmId: 'ccm-a' }) },
     allocation: { findFirst: async () => null },
     customer: { create: async ({ data }) => ({ id: 'cust-new', ...data }) },
-    vehicle: { update: async ({ data }) => ({ id: 'veh-1', ...data }) },
+    vehicle: { update: async ({ data }) => ({ id: 'veh-1', ...data }), findMany: async () => [] },
     physicalVehicle: { update: async ({ data }) => ({ id: 'pv-1', ...data }) },
     workshopVisit: { updateMany: async ({ where }) => { clearedVisitsWhere = where; return { count: 1 }; } },
     masterCallList: { findMany: async () => [], create: async ({ data }) => ({ id: 'mcl-1', ...data }) },
     vehicleOwnershipHistory: { findUnique: async () => null, create: async ({ data }) => ({ id: 'oh-2', ...data }) },
     auditLog: { create: async () => ({}) },
-    callLog: { groupBy: async () => [] },
-    creCallAggregate: { deleteMany: async () => ({ count: 0 }), createMany: async () => ({ count: 0 }) },
+    callLog: { groupBy: async () => [], findMany: async () => [] },
+    creCallDaily: { deleteMany: async () => ({ count: 0 }), createMany: async () => ({ count: 0 }) },
     performanceSnapshotRevision: { upsert: async () => {}, update: async () => {} },
-    crePerformanceSnapshot: { updateMany: async () => ({ count: 0 }) },
+    crePerformanceSnapshot: { updateMany: async () => ({ count: 0 }), deleteMany: async () => ({ count: 0 }) },
   });
 
   const completeRes = mockResponse();

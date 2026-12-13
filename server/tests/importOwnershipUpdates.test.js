@@ -190,9 +190,10 @@ test('confirmRoImportOwnershipHandler confirms candidate once, preserves allocat
     },
     followUp: { updateMany: async () => ({ count: 0 }) },
     auditLog: { create: async () => ({}) },
-    callLog: { groupBy: async () => [] },
+    callLog: { groupBy: async () => [], findMany: async () => [] },
+    creCallDaily: { deleteMany: async () => ({ count: 0 }), createMany: async () => ({ count: 0 }) },
     performanceSnapshotRevision: { upsert: async () => {}, update: async () => {} },
-    crePerformanceSnapshot: { updateMany: async () => ({ count: 0 }) },
+    crePerformanceSnapshot: { updateMany: async () => ({ count: 0 }), deleteMany: async () => ({ count: 0 }) },
   });
 
   const res = mockRes();
