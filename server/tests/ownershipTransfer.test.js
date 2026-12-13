@@ -205,6 +205,7 @@ test('known-owner direct transfer supports selecting an existing customer withou
     followUp: { updateMany: async () => ({ count: 0 }) },
     auditLog: { create: async () => ({}) },
     callLog: { groupBy: async () => [] },
+    creCallAggregate: { deleteMany: async () => ({ count: 0 }), createMany: async () => ({ count: 0 }) },
     performanceSnapshotRevision: { upsert: async () => {}, update: async () => {} },
     crePerformanceSnapshot: { updateMany: async () => ({ count: 0 }) },
   });
@@ -373,6 +374,7 @@ test('unknown-owner CAR_SOLD deactivation keeps PhysicalVehicle active, removes 
     vehicleOwnershipHistory: { findUnique: async () => null, create: async ({ data }) => ({ id: 'oh-2', ...data }) },
     auditLog: { create: async () => ({}) },
     callLog: { groupBy: async () => [] },
+    creCallAggregate: { deleteMany: async () => ({ count: 0 }), createMany: async () => ({ count: 0 }) },
     performanceSnapshotRevision: { upsert: async () => {}, update: async () => {} },
     crePerformanceSnapshot: { updateMany: async () => ({ count: 0 }) },
   });
