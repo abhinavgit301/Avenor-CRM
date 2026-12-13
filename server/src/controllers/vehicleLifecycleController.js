@@ -1,14 +1,60 @@
 import { prisma } from '../config/prisma.js';
 import { parsePagination } from '../utils/pagination.js';
-import { getWorkshopTimezone, zonedStartOfDay } from '../utils/workshopTime.js';
+import { getWorkshopTimezone, zonedDateKey, zonedStartOfDay } from '../utils/workshopTime.js';
 import { countActiveCcmFleet, countActiveWorkshopFleet, countWorkshopPhysicalFleet } from '../utils/fleetCounts.js';
 
 const roleOf = (user) => String(user?.role || '').toUpperCase();
 const DISPOSITIONS = new Set(['ALL', 'CAR_SCRAPPED', 'CAR_SOLD', 'OTHER']);
 const TRANSFER_STATUSES = new Set(['ALL', 'PENDING', 'CONFIRMED', 'NOT_APPLICABLE']);
 const TICKET_STATUSES = new Set(['ACCEPTED', 'PENDING', 'REJECTED', 'ALL']);
+const MONTH_SHORT_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-function resolvePeriodBounds({ yearRaw, monthRaw }) {
+function buildPermanentDeactivationSeries(events, period, timeZone) {
+  const buckets = new Map();
+  if (period.year && period.month) {
+    const daysInMonth = new Date(Date.UTC(period.year, period.month, 0)).getUTCDate();
+    const prefix = `${period.year}-${String(period.month).padStart(2, '0')}`;
+    for (let day = 1; day <= daysInMonth; day += 1) {
+      const key = `${prefix}-${String(day).padStart(2, '0')}`;
+      buckets.set(key, { key, label: String(day), scrapped: 0, other: 0, total: 0 });
+    }
+  } else if (period.year) {
+    for (let month = 1; month <= 12; month += 1) {
+      const key = `${period.year}-${String(month).padStart(2, '0')}`;
+      buckets.set(key, { key, label: MONTH_SHORT_LABELS[month - 1], scrapped: 0, other: 0, total: 0 });
+    }
+  }
+
+  for (const event of events) {
+    if (!event?.decisionAt) continue;
+    if (event.reason !== 'CAR_SCRAPPED' && event.reason !== 'OTHER') continue;
+    const dateKey = zonedDateKey(new Date(event.decisionAt), timeZone);
+    const key = period.year && period.month ? dateKey : dateKey.slice(0, 7);
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      if (period.year) continue;
+      const [yearPart, monthPart] = key.split('-');
+      const monthIndex = Number(monthPart) - 1;
+      bucket = {
+        key,
+        label: `${MONTH_SHORT_LABELS[monthIndex] || monthPart} ${yearPart}`,
+        scrapped: 0,
+        other: 0,
+        total: 0,
+      };
+      buckets.set(key, bucket);
+    }
+    if (event.reason === 'CAR_SCRAPPED') bucket.scrapped += 1;
+    else bucket.other += 1;
+    bucket.total += 1;
+  }
+
+  return period.year
+    ? [...buckets.values()]
+    : [...buckets.values()].sort((a, b) => a.key.localeCompare(b.key));
+}
+
+export function resolvePeriodBounds({ yearRaw, monthRaw }) {
   const hasYear = yearRaw !== undefined && yearRaw !== null && String(yearRaw).trim() !== '';
   const hasMonth = monthRaw !== undefined && monthRaw !== null && String(monthRaw).trim() !== '';
   if (!hasYear && !hasMonth) return { start: null, end: null, year: null, month: null };
@@ -33,6 +79,123 @@ function resolvePeriodBounds({ yearRaw, monthRaw }) {
   const start = zonedStartOfDay(year, 1, 1, timeZone);
   const end = zonedStartOfDay(year + 1, 1, 1, timeZone);
   return { start, end, year, month: null };
+}
+
+export async function computeVehicleLifecycleMetrics({
+  prismaClient = prisma,
+  ccmId = null,
+  creId = null,
+  period,
+}) {
+  const dateRange = period.start && period.end ? { gte: period.start, lt: period.end } : null;
+
+  // Summary metrics always reflect actual ACCEPTED un-reversed outcomes and confirmed transfers only;
+  // pending and rejected tickets never affect actual fleet-change calculations.
+  const actualTicketBaseWhere = {
+    status: 'ACCEPTED',
+    reversedAt: null,
+    ...(ccmId ? { submittedCcmId: ccmId } : {}),
+    ...(creId ? { createdById: creId } : {}),
+  };
+  const acceptedPeriodWhere = {
+    ...actualTicketBaseWhere,
+    ...(dateRange ? { decisionAt: dateRange } : {}),
+  };
+
+  const directTransferWhere = {
+    transferType: 'KNOWN_DIRECT',
+    ...(dateRange ? { effectiveDate: dateRange } : {}),
+    ...(creId ? { changedById: creId } : {}),
+    ...(ccmId ? { vehicle: { is: { ccmId } } } : {}),
+  };
+
+  const pendingConfirmedWhere = {
+    ...actualTicketBaseWhere,
+    reason: 'CAR_SOLD',
+    transferStatus: 'CONFIRMED',
+    ...(dateRange ? { confirmedAt: dateRange } : {}),
+  };
+
+  const newPhysicalPromise = ccmId
+    ? prismaClient.vehicle.findMany({
+      where: {
+        ccmId,
+        ...(dateRange ? { createdAt: dateRange } : {}),
+      },
+      distinct: ['physicalVehicleId'],
+      select: { physicalVehicleId: true },
+    }).then((rows) => rows.length)
+    : prismaClient.physicalVehicle.count({
+      where: dateRange ? { createdAt: dateRange } : {},
+    });
+
+  const [
+    acceptedByReason,
+    permanentDeactivationEvents,
+    pendingTransfersCount,
+    pendingTransfersConfirmedCount,
+    directTransfersCount,
+    newPhysicalVehiclesAdded,
+    physicalFleetCount,
+    activeFleetCount,
+  ] = await Promise.all([
+    prismaClient.vehicleDeactivationTicket.groupBy({
+      by: ['reason'],
+      where: acceptedPeriodWhere,
+      _count: { _all: true },
+    }),
+    prismaClient.vehicleDeactivationTicket.findMany({
+      where: {
+        ...acceptedPeriodWhere,
+        reason: { in: ['CAR_SCRAPPED', 'OTHER'] },
+        ...(dateRange ? {} : { decisionAt: { not: null } }),
+      },
+      select: { reason: true, decisionAt: true },
+    }),
+    prismaClient.vehicleDeactivationTicket.count({
+      where: {
+        ...actualTicketBaseWhere,
+        reason: 'CAR_SOLD',
+        transferStatus: 'PENDING',
+        ...(dateRange ? { decisionAt: dateRange } : {}),
+      },
+    }),
+    prismaClient.vehicleDeactivationTicket.count({ where: pendingConfirmedWhere }),
+    prismaClient.vehicleOwnershipHistory.count({ where: directTransferWhere }),
+    newPhysicalPromise,
+    ccmId ? countActiveCcmFleet(prismaClient, ccmId) : countWorkshopPhysicalFleet(prismaClient),
+    ccmId ? countActiveCcmFleet(prismaClient, ccmId) : countActiveWorkshopFleet(prismaClient),
+  ]);
+
+  const reasonCounts = new Map(acceptedByReason.map((entry) => [entry.reason, Number(entry._count?._all || 0)]));
+  const scrappedVehicles = reasonCounts.get('CAR_SCRAPPED') || 0;
+  const acceptedSoldTickets = reasonCounts.get('CAR_SOLD') || 0;
+  const otherInactiveVehicles = reasonCounts.get('OTHER') || 0;
+  const totalPermanentFleetRemovals = scrappedVehicles + otherInactiveVehicles;
+  const ownershipTransfersConfirmed = directTransfersCount + pendingTransfersConfirmedCount;
+  const soldVehicles = acceptedSoldTickets + directTransfersCount;
+  const netPhysicalFleetChange = newPhysicalVehiclesAdded - totalPermanentFleetRemovals;
+  const permanentDeactivationSeries = buildPermanentDeactivationSeries(
+    permanentDeactivationEvents,
+    period,
+    getWorkshopTimezone(),
+  );
+
+  return {
+    summary: {
+      scrappedVehicles,
+      soldVehicles,
+      otherInactiveVehicles,
+      totalPermanentFleetRemovals,
+      newPhysicalVehiclesAdded,
+      netPhysicalFleetChange,
+      ownershipTransfersConfirmed,
+      ownershipTransfersPending: pendingTransfersCount,
+      physicalFleetCount,
+      activeFleetCount,
+    },
+    permanentDeactivationSeries,
+  };
 }
 
 export async function getVehicleLifecycle(req, res) {
@@ -86,46 +249,6 @@ export async function getVehicleLifecycle(req, res) {
 
   const dateRange = period.start && period.end ? { gte: period.start, lt: period.end } : null;
 
-  // Summary metrics always reflect actual ACCEPTED un-reversed outcomes and confirmed transfers only;
-  // pending and rejected tickets never affect actual fleet-change calculations.
-  const actualTicketBaseWhere = {
-    status: 'ACCEPTED',
-    reversedAt: null,
-    ...(ccmId ? { submittedCcmId: ccmId } : {}),
-    ...(creId ? { createdById: creId } : {}),
-  };
-  const acceptedPeriodWhere = {
-    ...actualTicketBaseWhere,
-    ...(dateRange ? { decisionAt: dateRange } : {}),
-  };
-
-  const directTransferWhere = {
-    transferType: 'KNOWN_DIRECT',
-    ...(dateRange ? { effectiveDate: dateRange } : {}),
-    ...(creId ? { changedById: creId } : {}),
-    ...(ccmId ? { vehicle: { is: { ccmId } } } : {}),
-  };
-
-  const pendingConfirmedWhere = {
-    ...actualTicketBaseWhere,
-    reason: 'CAR_SOLD',
-    transferStatus: 'CONFIRMED',
-    ...(dateRange ? { confirmedAt: dateRange } : {}),
-  };
-
-  const newPhysicalPromise = ccmId
-    ? prisma.vehicle.findMany({
-      where: {
-        ccmId,
-        ...(dateRange ? { createdAt: dateRange } : {}),
-      },
-      distinct: ['physicalVehicleId'],
-      select: { physicalVehicleId: true },
-    }).then((rows) => rows.length)
-    : prisma.physicalVehicle.count({
-      where: dateRange ? { createdAt: dateRange } : {},
-    });
-
   // Table filter query (can view accepted default, or pending/rejected rows without touching summary cards).
   const tableStatusFilter = ticketStatus === 'ALL' ? {} : { status: ticketStatus };
   const tableDateField = ticketStatus === 'ACCEPTED' ? 'decisionAt' : 'createdAt';
@@ -139,34 +262,11 @@ export async function getVehicleLifecycle(req, res) {
   };
 
   const [
-    acceptedByReason,
-    pendingTransfersCount,
-    pendingTransfersConfirmedCount,
-    directTransfersCount,
-    newPhysicalVehiclesAdded,
-    physicalFleetCount,
-    activeFleetCount,
+    { summary, permanentDeactivationSeries },
     rows,
     total,
   ] = await Promise.all([
-    prisma.vehicleDeactivationTicket.groupBy({
-      by: ['reason'],
-      where: acceptedPeriodWhere,
-      _count: { _all: true },
-    }),
-    prisma.vehicleDeactivationTicket.count({
-      where: {
-        ...actualTicketBaseWhere,
-        reason: 'CAR_SOLD',
-        transferStatus: 'PENDING',
-        ...(dateRange ? { decisionAt: dateRange } : {}),
-      },
-    }),
-    prisma.vehicleDeactivationTicket.count({ where: pendingConfirmedWhere }),
-    prisma.vehicleOwnershipHistory.count({ where: directTransferWhere }),
-    newPhysicalPromise,
-    ccmId ? countActiveCcmFleet(prisma, ccmId) : countWorkshopPhysicalFleet(prisma),
-    ccmId ? countActiveCcmFleet(prisma, ccmId) : countActiveWorkshopFleet(prisma),
+    computeVehicleLifecycleMetrics({ prismaClient: prisma, ccmId, creId, period }),
     prisma.vehicleDeactivationTicket.findMany({
       where: tableWhere,
       orderBy: [{ decisionAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }, { id: 'desc' }],
@@ -208,15 +308,6 @@ export async function getVehicleLifecycle(req, res) {
     prisma.vehicleDeactivationTicket.count({ where: tableWhere }),
   ]);
 
-  const reasonCounts = new Map(acceptedByReason.map((entry) => [entry.reason, Number(entry._count?._all || 0)]));
-  const scrappedVehicles = reasonCounts.get('CAR_SCRAPPED') || 0;
-  const acceptedSoldTickets = reasonCounts.get('CAR_SOLD') || 0;
-  const otherInactiveVehicles = reasonCounts.get('OTHER') || 0;
-  const totalPermanentFleetRemovals = scrappedVehicles + otherInactiveVehicles;
-  const ownershipTransfersConfirmed = directTransfersCount + pendingTransfersConfirmedCount;
-  const soldVehicles = acceptedSoldTickets + directTransfersCount;
-  const netPhysicalFleetChange = newPhysicalVehiclesAdded - totalPermanentFleetRemovals;
-
   const ccmIds = [...new Set(rows.map((row) => row.submittedCcmId).filter(Boolean))];
   const ccmUsers = ccmIds.length
     ? await prisma.user.findMany({
@@ -229,18 +320,8 @@ export async function getVehicleLifecycle(req, res) {
   return res.json({
     period: { year: period.year, month: period.month },
     filters: { ccmId, creId, disposition, transferStatus, ticketStatus },
-    summary: {
-      scrappedVehicles,
-      soldVehicles,
-      otherInactiveVehicles,
-      totalPermanentFleetRemovals,
-      newPhysicalVehiclesAdded,
-      netPhysicalFleetChange,
-      ownershipTransfersConfirmed,
-      ownershipTransfersPending: pendingTransfersCount,
-      physicalFleetCount,
-      activeFleetCount,
-    },
+    summary,
+    permanentDeactivationSeries,
     records: rows.map((row) => {
       const ccm = ccmByTeamId.get(row.submittedCcmId);
       const currentStatus = row.physicalVehicle?.deactivatedAt

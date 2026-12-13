@@ -92,7 +92,14 @@ test('vehicle lifecycle endpoint enforces role scoping and excludes pending/reje
   prisma.physicalVehicle.count = async () => 10; // 10 new physical vehicles
   prisma.vehicle.findMany = async () => [{ physicalVehicleId: 'pv-1' }];
   prisma.$queryRaw = async () => [{ count: 50 }];
-  prisma.vehicleDeactivationTicket.findMany = async ({ where }) => {
+  prisma.vehicleDeactivationTicket.findMany = async ({ where, select }) => {
+    if (select && !select.ticketNumber) {
+      return [
+        { reason: 'CAR_SCRAPPED', decisionAt: new Date('2026-06-05T10:00:00Z') },
+        { reason: 'CAR_SCRAPPED', decisionAt: new Date('2026-06-05T12:00:00Z') },
+        { reason: 'OTHER', decisionAt: new Date('2026-06-10T09:00:00Z') },
+      ];
+    }
     tableWhere = where;
     return [{
       id: 't1',
@@ -143,6 +150,11 @@ test('vehicle lifecycle endpoint enforces role scoping and excludes pending/reje
   assert.equal(gmRes.body.summary.ownershipTransfersPending, 2);
   assert.equal(gmRes.body.summary.soldVehicles, 7); // 3 sold tickets + 4 direct transfers
   assert.equal(tableWhere.status, 'PENDING');
+  assert.equal(gmRes.body.permanentDeactivationSeries.length, 30);
+  const june5 = gmRes.body.permanentDeactivationSeries.find((entry) => entry.key === '2026-06-05');
+  assert.deepEqual(june5, { key: '2026-06-05', label: '5', scrapped: 2, other: 0, total: 2 });
+  const june10 = gmRes.body.permanentDeactivationSeries.find((entry) => entry.key === '2026-06-10');
+  assert.deepEqual(june10, { key: '2026-06-10', label: '10', scrapped: 0, other: 1, total: 1 });
 
   // CCM isolation ignores spoofed ccmId query parameter
   const ccmRes = mockResponse();

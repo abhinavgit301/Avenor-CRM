@@ -139,11 +139,11 @@ const guideSections = [
       ],
       [
         {
-          title: 'Performance review',
-          copy: 'Use the Performance view to inspect an individual CRE’s activity for the selected period.',
+          title: 'Performance and deactivation review',
+          copy: 'Use Performance, Workshop Performance, and Deactivation to monitor team output and fleet changes.',
           points: [
-            'Use day or month range controls to change the activity window.',
-            'Monthly call rows are paged; the month-wide summary is not limited to the visible page.',
+            'Review CRE-Submitted Updates and RO-Import Updates in Deactivation -> Waiting List.',
+            'Use Workshop Performance -> Vehicle Lifecycle to track permanent removals and ownership transfers.',
           ],
         },
         {
@@ -192,11 +192,11 @@ const guideSections = [
           ],
         },
         {
-          title: 'Customer profiles',
-          copy: 'Open a profile when you need more customer or vehicle context before acting.',
+          title: 'Deactivation and car sold',
+          copy: 'Report sold, scrapped, or other inactive vehicles from the customer profile.',
           points: [
-            'Check the displayed customer and vehicle match the intended record.',
-            'Use the available profile navigation to move between records when enabled.',
+            'For Car Sold with a known buyer (mobile mandatory), ownership transfers immediately while preserving CCM/CRE allocations.',
+            'For Car Sold with an unknown buyer, submit a deactivation ticket; once accepted it enters Waiting List -> CRE-Submitted Updates.',
           ],
         },
       ],
@@ -543,11 +543,11 @@ const guideSections = [
           ],
         },
         {
-          title: 'Day view',
-          copy: 'The daily activity view retains its existing recent-call limit.',
+          title: 'Workshop Performance & Lifecycle',
+          copy: 'Workshop Performance includes Load Analysis, Load Trend, MTD Load, and Vehicle Lifecycle tabs.',
           points: [
-            'Use the month view when you need to browse the full monthly call history.',
-            'A page of rows is not the total number of calls for the month.',
+            'Vehicle Lifecycle shows permanent removals (Scrapped + Other), Net physical fleet change, and a Permanent deactivated vehicles chart.',
+            'Export PDF includes all four summary sections and excludes individual vehicle/request rows.',
           ],
         },
       ],
@@ -568,11 +568,11 @@ const guideSections = [
           ],
         },
         {
-          title: 'Import history',
-          copy: 'Use the history view to inspect the batch state and available row details.',
+          title: 'RO imports & ownership queue',
+          copy: 'When an RO import finds a different customer for an active VIN, the import continues without overwriting the owner.',
           points: [
-            'Some older records may not have complete verified row-level details.',
-            'Read warnings before using rollback or cleanup actions.',
+            'Review candidate ownership updates in Deactivation -> Waiting List -> RO-Import Updates.',
+            'Confirm to transfer ownership (preserving VIN and allocations) or Reject to keep the current owner.',
           ],
         },
       ],
@@ -671,12 +671,12 @@ const guideSections = [
       ],
       [
         {
-          title: 'Separate records',
-          copy: 'A call, appointment, follow-up, and service completion represent different events.',
+          title: 'Ownership & deactivation states',
+          copy: 'Vehicle lifecycle separates ownership transfers from permanent fleet removals.',
           points: [
-            'A call can create a follow-up without changing a service milestone.',
-            'An appointment records a planned visit, not completed workshop work.',
-            'Use the matching service workflow to record service completion.',
+            'Car Sold (known buyer) transfers ownership directly; unknown buyer enters Waiting List -> CRE-Submitted Updates.',
+            'RO-Import Updates holds import-detected buyer mismatches until confirmed or rejected.',
+            'Car Scrapped and Other are permanent fleet removals shown in the Vehicle Lifecycle chart.',
           ],
         },
         {

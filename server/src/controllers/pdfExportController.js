@@ -1,6 +1,7 @@
 import PDFDocument from 'pdfkit';
 import { queryWorkshopServiceData, SERVICE_CATEGORIES } from './workshopServicePerformanceController.js';
 import { queryWorkshopReportsData } from './workshopPerformanceController.js';
+import { computeVehicleLifecycleMetrics, resolvePeriodBounds } from './vehicleLifecycleController.js';
 
 const PRIMARY_COLOR = '#145a62';
 const SECONDARY_COLOR = '#94a3b8';
@@ -111,7 +112,7 @@ function applyPageNumbers(doc, reportName) {
 }
 
 // -----------------------------------------------------------------------------------
-// 1. WORKSHOP SERVICE PERFORMANCE PDF (3 CHARTS: Load Analysis, Load Trend, MTD Load)
+// 1. WORKSHOP SERVICE PERFORMANCE PDF (4 SECTIONS: Load Analysis, Load Trend, MTD Load, Vehicle Lifecycle)
 // -----------------------------------------------------------------------------------
 export async function exportWorkshopPerformancePdf(req, res) {
   const role = String(req.user?.role || '').toUpperCase();
@@ -166,7 +167,21 @@ export async function exportWorkshopPerformancePdf(req, res) {
     { startMonth: periodKey(mtdComparisonYear, safeMtdMonth), endMonth: periodKey(mtdComparisonYear, safeMtdMonth) },
   ];
   const uniqueRanges = [...new Map(rangeSpecs.map((range) => [`${range.startMonth}|${range.endMonth}`, range])).values()];
-  const responses = await Promise.all(uniqueRanges.map((range) => queryWorkshopServiceData({ ...range, serviceType, ccmId })));
+  const lifecycleYearRaw = req.query.lifecycleYear !== undefined ? String(req.query.lifecycleYear) : String(currentYear);
+  const lifecycleMonthRaw = req.query.lifecycleMonth !== undefined
+    ? String(req.query.lifecycleMonth)
+    : (lifecycleYearRaw ? String(currentMonthNum) : '');
+  const lifecycleCcmId = role === 'CCM'
+    ? ccmId
+    : (String(req.query.lifecycleCcmId || '').trim() || ccmId || null);
+  const lifecyclePeriod = resolvePeriodBounds({ yearRaw: lifecycleYearRaw, monthRaw: lifecycleMonthRaw });
+  const effectiveLifecyclePeriod = lifecyclePeriod.error
+    ? resolvePeriodBounds({ yearRaw: String(currentYear), monthRaw: String(currentMonthNum) })
+    : lifecyclePeriod;
+  const [responses, lifecycleData] = await Promise.all([
+    Promise.all(uniqueRanges.map((range) => queryWorkshopServiceData({ ...range, serviceType, ccmId }))),
+    computeVehicleLifecycleMetrics({ ccmId: lifecycleCcmId, period: effectiveLifecyclePeriod }),
+  ]);
   if (responses.some((response) => !response)) {
     return res.status(500).json({ message: 'Failed to retrieve workshop service data.' });
   }
@@ -542,6 +557,127 @@ export async function exportWorkshopPerformancePdf(req, res) {
     headers: mtdTableHeaders,
     rows: mtdTableRows,
   });
+
+  // =========================================================================
+  // PAGE 4: SECTION 4 - VEHICLE LIFECYCLE (SUMMARY & PERMANENT DEACTIVATIONS)
+  // =========================================================================
+  doc.addPage();
+  const lifecycleTeamLabel = lifecycleCcmId ? `CCM Team: ${lifecycleCcmId}` : 'All Teams Combined';
+  const lifecyclePeriodLabel = effectiveLifecyclePeriod.year
+    ? (effectiveLifecyclePeriod.month
+      ? new Date(Date.UTC(effectiveLifecyclePeriod.year, effectiveLifecyclePeriod.month - 1, 1)).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+      : `Full Year ${effectiveLifecyclePeriod.year}`)
+    : 'All Years';
+  drawReportHeader(doc, {
+    title: 'Workshop Service Analytics Report',
+    subtitle: 'Section 4: Vehicle Lifecycle — Summary & Permanent Deactivations (Individual vehicles excluded)',
+    meta: `${lifecycleTeamLabel} | Period: ${lifecyclePeriodLabel}`,
+  });
+
+  const lcSummary = lifecycleData.summary || {};
+  const lcSeries = lifecycleData.permanentDeactivationSeries || [];
+
+  doc.fontSize(11).fillColor(TEXT_DARK).font('Helvetica-Bold')
+    .text('Vehicle Lifecycle Summary', 40, 132);
+
+  drawSimpleTable(doc, {
+    startX: 40,
+    startY: 152,
+    colWidths: [185, 72, 185, 73],
+    headers: [
+      { text: 'Fleet Removal & Transfer Metric', align: 'left' },
+      { text: 'Count', align: 'right' },
+      { text: 'Fleet Balance & Ownership Metric', align: 'left' },
+      { text: 'Count', align: 'right' },
+    ],
+    rows: [
+      [
+        { text: 'Scrapped vehicles', bold: true },
+        { text: formatNumber(lcSummary.scrappedVehicles), bold: true },
+        { text: 'New vehicles added', bold: true },
+        { text: formatNumber(lcSummary.newPhysicalVehiclesAdded), bold: true },
+      ],
+      [
+        { text: 'Other inactive vehicles' },
+        { text: formatNumber(lcSummary.otherInactiveVehicles) },
+        { text: 'Net physical fleet change', bold: true },
+        {
+          text: `${(lcSummary.netPhysicalFleetChange || 0) > 0 ? '+' : ''}${formatNumber(lcSummary.netPhysicalFleetChange)}`,
+          bold: true,
+          color: (lcSummary.netPhysicalFleetChange || 0) >= 0 ? '#16a34a' : ACCENT_COLOR,
+        },
+      ],
+      [
+        { text: 'Total permanent fleet removals', bold: true },
+        { text: formatNumber(lcSummary.totalPermanentFleetRemovals), bold: true },
+        { text: 'Ownership transfers confirmed' },
+        { text: formatNumber(lcSummary.ownershipTransfersConfirmed) },
+      ],
+      [
+        { text: 'Sold vehicles (direct + tickets)' },
+        { text: formatNumber(lcSummary.soldVehicles) },
+        { text: 'Ownership transfers pending' },
+        { text: formatNumber(lcSummary.ownershipTransfersPending) },
+      ],
+    ],
+  });
+
+  doc.fontSize(11).fillColor(TEXT_DARK).font('Helvetica-Bold')
+    .text('Chart 4: Permanent Deactivated Vehicles (Scrapped & Other Inactive)', 40, 325);
+
+  // Legend
+  doc.rect(365, 327, 10, 10).fill('#b44335');
+  doc.fontSize(8).fillColor(TEXT_DARK).font('Helvetica').text('Scrapped', 380, 328);
+  doc.rect(440, 327, 10, 10).fill('#d28a39');
+  doc.fontSize(8).fillColor(TEXT_DARK).text('Other inactive', 455, 328);
+
+  const lcChartX = 40;
+  const lcChartY = 352;
+  const lcChartW = 515;
+  const lcChartH = 165;
+  const maxLc = Math.max(1, ...lcSeries.map((entry) => entry.total || 0));
+
+  for (let s = 0; s <= 4; s += 1) {
+    const yL = lcChartY + (lcChartH / 4) * s;
+    doc.moveTo(lcChartX, yL).lineTo(lcChartX + lcChartW, yL).strokeColor('#f1f5f9').lineWidth(0.8).stroke();
+    const v = Math.round(maxLc * (1 - s / 4));
+    doc.fontSize(7).fillColor(TEXT_MUTED).text(String(v), lcChartX - 25, yL - 4, { width: 20, align: 'right' });
+  }
+
+  if (lcSeries.length > 0 && lcSeries.some((entry) => entry.total > 0)) {
+    const slotW = lcChartW / lcSeries.length;
+    const barW = Math.min(24, Math.max(4, slotW * 0.65));
+    const labelStep = lcSeries.length > 16 ? Math.ceil(lcSeries.length / 16) : 1;
+
+    lcSeries.forEach((entry, index) => {
+      const barX = lcChartX + index * slotW + (slotW - barW) / 2;
+      const scrappedH = (entry.scrapped / maxLc) * lcChartH;
+      const otherH = (entry.other / maxLc) * lcChartH;
+      if (scrappedH > 0) {
+        doc.rect(barX, lcChartY + lcChartH - scrappedH, barW, scrappedH).fill('#b44335');
+      }
+      if (otherH > 0) {
+        doc.rect(barX, lcChartY + lcChartH - scrappedH - otherH, barW, otherH).fill('#d28a39');
+      }
+      if (entry.total > 0 && lcSeries.length <= 31) {
+        doc.fontSize(6.5).fillColor(TEXT_DARK).font('Helvetica-Bold')
+          .text(String(entry.total), barX - 4, lcChartY + lcChartH - scrappedH - otherH - 10, { width: barW + 8, align: 'center' });
+      }
+      if (index % labelStep === 0 || index === lcSeries.length - 1) {
+        doc.fontSize(6.5).fillColor(TEXT_MUTED).font('Helvetica')
+          .text(entry.label, barX - 6, lcChartY + lcChartH + 6, { width: barW + 12, align: 'center' });
+      }
+    });
+  } else {
+    doc.fontSize(9).fillColor(TEXT_MUTED).font('Helvetica')
+      .text('No permanent deactivations (Scrapped or Other) recorded in this period.', lcChartX, lcChartY + 70, {
+        width: lcChartW,
+        align: 'center',
+      });
+  }
+
+  doc.fontSize(8).fillColor(TEXT_MUTED).font('Helvetica')
+    .text('Note: Individual vehicle records and lifecycle request ledger rows are intentionally excluded from this summary PDF.', 40, 545, { width: 515 });
 
   applyPageNumbers(doc, 'Workshop Performance');
   doc.end();

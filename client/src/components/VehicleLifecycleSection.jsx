@@ -1,17 +1,25 @@
 import { useEffect, useState } from 'react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import api from '../lib/api.js';
 import { formatDate } from '../utils/crmHelpers.js';
 import { monthOptions } from '../utils/months.js';
 
 const FIRST_LIFECYCLE_YEAR = 2015;
 
-export default function VehicleLifecycleSection({ role, ccmId: forcedCcmId, teams = [] }) {
+export default function VehicleLifecycleSection({ role, ccmId: forcedCcmId, teams = [], onExportFiltersChange }) {
   const now = new Date();
   const [year, setYear] = useState(String(now.getFullYear()));
   const [month, setMonth] = useState(String(now.getMonth() + 1));
   const [selectedCcmId, setSelectedCcmId] = useState('');
-  const [selectedCreId, setSelectedCreId] = useState('');
-  const [cres, setCres] = useState([]);
   const [disposition, setDisposition] = useState('ALL');
   const [transferStatus, setTransferStatus] = useState('ALL');
   const [ticketStatus, setTicketStatus] = useState('ACCEPTED');
@@ -29,21 +37,12 @@ export default function VehicleLifecycleSection({ role, ccmId: forcedCcmId, team
   const years = Array.from({ length: now.getFullYear() - FIRST_LIFECYCLE_YEAR + 1 }, (_, index) => now.getFullYear() - index);
 
   useEffect(() => {
-    let ignore = false;
-    api.get('/teams')
-      .then((response) => {
-        if (ignore) return;
-        const teamList = response.data?.teams || [];
-        const matched = effectiveCcmId
-          ? teamList.find((team) => team.ccmId === effectiveCcmId)?.cres || []
-          : teamList.flatMap((team) => team.cres || []);
-        setCres(matched);
-      })
-      .catch(() => {
-        if (!ignore) setCres([]);
-      });
-    return () => { ignore = true; };
-  }, [effectiveCcmId]);
+    onExportFiltersChange?.({
+      lifecycleYear: year,
+      lifecycleMonth: year ? month : '',
+      ...(role === 'CCM' ? {} : { lifecycleCcmId: selectedCcmId }),
+    });
+  }, [onExportFiltersChange, year, month, role, selectedCcmId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -56,7 +55,6 @@ export default function VehicleLifecycleSection({ role, ccmId: forcedCcmId, team
             ...(year ? { year } : {}),
             ...(year && month ? { month } : {}),
             ...(effectiveCcmId ? { ccmId: effectiveCcmId } : {}),
-            ...(selectedCreId ? { creId: selectedCreId } : {}),
             disposition,
             transferStatus,
             ticketStatus,
@@ -76,7 +74,7 @@ export default function VehicleLifecycleSection({ role, ccmId: forcedCcmId, team
     }
     fetchLifecycle();
     return () => controller.abort();
-  }, [year, month, effectiveCcmId, selectedCreId, disposition, transferStatus, ticketStatus, page, refreshTick]);
+  }, [year, month, effectiveCcmId, disposition, transferStatus, ticketStatus, page, refreshTick]);
 
   async function submitReversal(event) {
     event.preventDefault();
@@ -98,6 +96,12 @@ export default function VehicleLifecycleSection({ role, ccmId: forcedCcmId, team
   }
 
   const summary = data?.summary || {};
+  const permanentDeactivationSeries = data?.permanentDeactivationSeries || [];
+  const hasPermanentDeactivationBars = permanentDeactivationSeries.some((entry) => entry.total > 0);
+  const selectedMonthLabel = month ? monthOptions[Number(month) - 1] : '';
+  const seriesGranularityLabel = year
+    ? (selectedMonthLabel ? `Daily breakdown · ${selectedMonthLabel} ${year}` : `Monthly breakdown · ${year}`)
+    : 'Monthly breakdown · All years';
   const records = data?.records || [];
   const pagination = data?.pagination || { total: 0, hasMore: false };
   const pages = Math.ceil((pagination.total || 0) / 20);
@@ -136,7 +140,7 @@ export default function VehicleLifecycleSection({ role, ccmId: forcedCcmId, team
         {role !== 'CCM' && (
           <label>
             Team / CCM
-            <select value={selectedCcmId} onChange={(event) => { setSelectedCcmId(event.target.value); setSelectedCreId(''); setPage(0); }}>
+            <select value={selectedCcmId} onChange={(event) => { setSelectedCcmId(event.target.value); setPage(0); }}>
               <option value="">All teams</option>
               {teams.map((team) => (
                 <option key={team.ccmId} value={team.ccmId}>{team.name}{team.dealerCode ? ` · ${team.dealerCode}` : ''}</option>
@@ -144,13 +148,6 @@ export default function VehicleLifecycleSection({ role, ccmId: forcedCcmId, team
             </select>
           </label>
         )}
-        <label>
-          CRE
-          <select value={selectedCreId} onChange={(event) => { setSelectedCreId(event.target.value); setPage(0); }}>
-            <option value="">All CREs</option>
-            {cres.map((cre) => <option key={cre.id} value={cre.id}>{cre.name}</option>)}
-          </select>
-        </label>
         <label>
           Disposition
           <select value={disposition} onChange={(event) => { setDisposition(event.target.value); setPage(0); }}>
@@ -190,6 +187,35 @@ export default function VehicleLifecycleSection({ role, ccmId: forcedCcmId, team
         <article className="stat-card"><p>Net physical fleet change</p><strong>{summary.netPhysicalFleetChange ?? 0}</strong><span>+{summary.newPhysicalVehiclesAdded ?? 0} added / -{summary.totalPermanentFleetRemovals ?? 0} removed</span></article>
         <article className="stat-card"><p>Ownership transfers confirmed</p><strong>{summary.ownershipTransfersConfirmed ?? 0}</strong><span>Direct + completed waiting list</span></article>
         <article className="stat-card"><p>Ownership transfers pending</p><strong>{summary.ownershipTransfersPending ?? 0}</strong><span>Awaiting buyer details</span></article>
+      </section>
+
+      <section className="panel" aria-label="Permanent deactivated vehicles chart">
+        <div className="panel-header">
+          <div>
+            <h3>Permanent deactivated vehicles</h3>
+            <span>{seriesGranularityLabel}</span>
+          </div>
+          <span>{summary.totalPermanentFleetRemovals ?? 0} total</span>
+        </div>
+        {hasPermanentDeactivationBars ? (
+          <div className="service-chart">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={permanentDeactivationSeries} margin={{ top: 12, right: 18, left: 0, bottom: 12 }}>
+                <CartesianGrid strokeDasharray="3 3" />
+                <XAxis dataKey="label" />
+                <YAxis allowDecimals={false} />
+                <Tooltip />
+                <Legend />
+                <Bar dataKey="scrapped" name="Scrapped" stackId="permanent" fill="#b44335" />
+                <Bar dataKey="other" name="Other inactive" stackId="permanent" fill="#d28a39" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        ) : (
+          <p className="form-alert info" role="status">
+            No permanent deactivations (Scrapped or Other) recorded in this period.
+          </p>
+        )}
       </section>
 
       <div className="panel-header">

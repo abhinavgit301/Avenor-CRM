@@ -90,6 +90,7 @@ function FilterPanel({ children }) {
 
 export default function WorkshopServicePerformance({ role, ccmId: forcedCcmId, onExportFiltersChange }) {
   const [activeTab, setActiveTab] = useState(TABS[0]);
+  const [lifecycleExportFilters, setLifecycleExportFilters] = useState({});
   const now = useMemo(() => new Date(), []);
   const currentMonth = monthKey(now.getFullYear(), now.getMonth() + 1);
   const years = Array.from({ length: now.getFullYear() - FIRST_DATA_YEAR + 1 }, (_, index) => now.getFullYear() - index);
@@ -131,8 +132,9 @@ export default function WorkshopServicePerformance({ role, ccmId: forcedCcmId, o
       mtdPeriod,
       mtdComparisonYear,
       serviceType: activeTab === 'Load Trend' ? trendType : mtdType,
+      ...lifecycleExportFilters,
     });
-  }, [onExportFiltersChange, activeTab, analysisPeriod, analysisYear, baseYear, analysisMonth, baseMonth, mtdPeriod, mtdComparisonYear, mtdType, trendType]);
+  }, [onExportFiltersChange, activeTab, analysisPeriod, analysisYear, baseYear, analysisMonth, baseMonth, mtdPeriod, mtdComparisonYear, mtdType, trendType, lifecycleExportFilters]);
 
   // Each compared side is its own request: the API caps a range at 122 months, including the comparison month.
   const requestRanges = useMemo(() => {
@@ -406,7 +408,7 @@ export default function WorkshopServicePerformance({ role, ccmId: forcedCcmId, o
         </>
       )}
       {activeTab === 'Vehicle Lifecycle' && (
-        <VehicleLifecycleSection role={role} ccmId={forcedCcmId} teams={teams} />
+        <VehicleLifecycleSection role={role} ccmId={forcedCcmId} teams={teams} onExportFiltersChange={setLifecycleExportFilters} />
       )}
     </section>
   );
