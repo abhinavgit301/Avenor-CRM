@@ -76,6 +76,8 @@ test('CI and archive allow only the listed release migrations', () => {
       '20261120000002_remove_unused_physical_vehicle_last_service_date',
       '20261122000000_due_shadow_snapshot',
       '20261202000000_navigation_change_journal',
+      '20261213000000_ownership_transfer_and_fleet_lifecycle',
+      '20261213010000_ro_import_ownership_pending_queue',
     ],
   );
   const allowedBlock = workflow.match(/allowed_migrations=\(\s*([\s\S]*?)\s*\)/);
