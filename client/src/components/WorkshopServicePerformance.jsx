@@ -16,7 +16,7 @@ import VehicleLifecycleSection from './VehicleLifecycleSection.jsx';
 
 const CATEGORIES = ['Free Service', 'Paid Service', 'Accidental Repair', 'Running Repair', 'Others'];
 const COLORS = ['#145a62', '#398b80', '#d28a39', '#7b6ba8', '#8a969b'];
-const TABS = ['Load Analysis', 'Load Trend', 'MTD Load'];
+const TABS = ['Load Analysis', 'Load Trend', 'MTD Load', 'Vehicle Lifecycle'];
 const FIRST_DATA_YEAR = 2015;
 const MONTH_NUMBERS = Array.from({ length: 12 }, (_, index) => index + 1);
 
@@ -147,6 +147,9 @@ export default function WorkshopServicePerformance({ role, ccmId: forcedCcmId, o
     if (activeTab === 'Load Trend') {
       return [{ startMonth: shiftMonth(trendStart, -1), endMonth: trendEnd, serviceType: trendType }];
     }
+    if (activeTab === 'Vehicle Lifecycle') {
+      return [];
+    }
     const [, selectedMonth] = mtdPeriod.split('-').map(Number);
     const comparisonMonth = monthKey(mtdComparisonYear, selectedMonth);
     const selected = { startMonth: mtdPeriod, endMonth: mtdPeriod, serviceType: mtdType };
@@ -164,6 +167,7 @@ export default function WorkshopServicePerformance({ role, ccmId: forcedCcmId, o
   const loading = data === null && !error;
 
   useEffect(() => {
+    if (!requestParams.length) return undefined;
     let isCurrent = true;
     Promise.all(requestParams.map((params) => api.get('/performance/workshop-services', { params })))
       .then((responses) => {
@@ -401,7 +405,9 @@ export default function WorkshopServicePerformance({ role, ccmId: forcedCcmId, o
           )}
         </>
       )}
-      <VehicleLifecycleSection role={role} ccmId={forcedCcmId} teams={teams} />
+      {activeTab === 'Vehicle Lifecycle' && (
+        <VehicleLifecycleSection role={role} ccmId={forcedCcmId} teams={teams} />
+      )}
     </section>
   );
 }

@@ -329,25 +329,30 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
         </p>}
       </div>
       {tab === 'Waiting List' && (
-        <div className="customer-profile-tabs deactivation-tabs" role="tablist" aria-label="Ownership pending queues" style={{ marginTop: 8 }}>
-          <button type="button" role="tab" aria-selected={waitingSource === 'CRE_SUBMITTED'}
-            className={`customer-profile-tab ${waitingSource === 'CRE_SUBMITTED' ? 'active' : ''}`}
-            onClick={() => { setWaitingSource('CRE_SUBMITTED'); updateFilter({ page: 0 }); }}>
-            CRE-Submitted Updates
-          </button>
-          <button type="button" role="tab" aria-selected={waitingSource === 'RO_IMPORT'}
-            className={`customer-profile-tab ${waitingSource === 'RO_IMPORT' ? 'active' : ''}`}
-            onClick={() => { setWaitingSource('RO_IMPORT'); updateFilter({ page: 0 }); }}>
-            RO-Import Updates
-          </button>
+        <div className="deactivation-waiting-bar">
+          <div className="deactivation-subtabs" role="tablist" aria-label="Ownership pending queues">
+            <button type="button" role="tab" aria-selected={waitingSource === 'CRE_SUBMITTED'}
+              className={`deactivation-subtab ${waitingSource === 'CRE_SUBMITTED' ? 'active' : ''}`}
+              onClick={() => { setWaitingSource('CRE_SUBMITTED'); updateFilter({ page: 0 }); }}>
+              CRE-Submitted Updates
+            </button>
+            <button type="button" role="tab" aria-selected={waitingSource === 'RO_IMPORT'}
+              className={`deactivation-subtab ${waitingSource === 'RO_IMPORT' ? 'active' : ''}`}
+              onClick={() => { setWaitingSource('RO_IMPORT'); updateFilter({ page: 0 }); }}>
+              RO-Import Updates
+            </button>
+          </div>
           {waitingSource === 'RO_IMPORT' && (
-            <select aria-label="RO import status filter" value={roStatusFilter}
-              onChange={(event) => { setRoStatusFilter(event.target.value); updateFilter({ page: 0 }); }}>
-              <option value="PENDING">Pending</option>
-              <option value="CONFIRMED">Confirmed</option>
-              <option value="REJECTED">Rejected</option>
-              <option value="ALL">All</option>
-            </select>
+            <div className="deactivation-status-filter">
+              <label htmlFor="ro-import-status-filter">Status</label>
+              <select id="ro-import-status-filter" aria-label="RO import status filter" value={roStatusFilter}
+                onChange={(event) => { setRoStatusFilter(event.target.value); updateFilter({ page: 0 }); }}>
+                <option value="PENDING">Pending</option>
+                <option value="CONFIRMED">Confirmed</option>
+                <option value="REJECTED">Rejected</option>
+                <option value="ALL">All</option>
+              </select>
+            </div>
           )}
         </div>
       )}
@@ -514,9 +519,30 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
       </table></div>}
       {!loading && !error && !result.tickets.length && <div className="deactivation-empty">
         <span className="deactivation-empty-icon"><ClipboardList size={23} aria-hidden="true" /></span>
-        <h4>{search ? 'No matching requests' : `No ${tab === 'All' ? '' : `${tab.toLowerCase()} `}requests yet`}</h4>
-        <p>{search ? 'Try a different ticket ID, registration or customer name.' : 'Requests will appear here when they are available.'}</p>
+        <h4>
+          {search
+            ? 'No matching requests'
+            : tab === 'Waiting List'
+              ? (waitingSource === 'RO_IMPORT'
+                ? `No ${roStatusFilter === 'ALL' ? '' : `${roStatusFilter.toLowerCase()} `}RO-import updates`
+                : 'No CRE-submitted ownership updates')
+              : `No ${tab === 'All' ? '' : `${tab.toLowerCase()} `}requests yet`}
+        </h4>
+        <p>
+          {search
+            ? 'Try a different ticket ID, registration or customer name.'
+            : tab === 'Waiting List'
+              ? (waitingSource === 'RO_IMPORT'
+                ? 'When a repair-order import detects a different customer for an existing VIN, it will appear here for review.'
+                : 'Unknown-buyer CAR_SOLD vehicles awaiting new owner details will appear here.')
+              : 'Requests will appear here when they are available.'}
+        </p>
         {search && <button type="button" className="text-link" onClick={() => updateFilter({ search: '', page: 0 })}>Clear search</button>}
+        {!search && tab === 'Waiting List' && waitingSource === 'RO_IMPORT' && roStatusFilter !== 'ALL' && (
+          <button type="button" className="text-link" onClick={() => { setRoStatusFilter('ALL'); updateFilter({ page: 0 }); }}>
+            Show all statuses
+          </button>
+        )}
       </div>}
       <div className="deactivation-pagination">
         <span className="deactivation-pagination-summary">
