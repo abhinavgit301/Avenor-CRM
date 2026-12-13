@@ -304,6 +304,7 @@ test('unknown-owner CAR_SOLD deactivation keeps PhysicalVehicle active, removes 
     },
     followUp: { updateMany: async () => ({ count: 1 }) },
     callLog: { groupBy: async () => [] },
+    creCallAggregate: { deleteMany: async () => ({ count: 0 }), createMany: async () => ({ count: 0 }) },
     auditLog: { create: async () => ({}) },
     performanceSnapshotRevision: { upsert: async () => {}, update: async () => {} },
     crePerformanceSnapshot: { updateMany: async () => ({ count: 0 }) },
