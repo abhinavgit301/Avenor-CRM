@@ -36,6 +36,7 @@ function withFixture(callback, archiveEntries = requiredFiles) {
   const stageLog = path.join(root, 'stages.log');
   const marker = path.join(root, 'injected-failure-once');
   const interruptMarker = path.join(root, 'interrupted-once');
+  const pendingMarker = path.join(root, 'pending-migrations');
   const mockBin = path.join(root, 'bin');
   const control = path.join(root, 'control');
   const scriptCopy = path.join(root, 'deploy-release.sh');
@@ -183,6 +184,7 @@ esac
     callback({
       appRoot,
       releases,
+      pendingMarker,
       finalize() {
         rmSync(path.join(releases, '.deployment-state'), { force: true });
       },
@@ -206,7 +208,7 @@ esac
             LHCRM_CONTROL_LOG: stageLog,
             LHCRM_FAILURE_MARKER: marker,
             LHCRM_INTERRUPT_MARKER: interruptMarker,
-            LHCRM_PENDING_MARKER: path.join(root, 'pending-migrations'),
+            LHCRM_PENDING_MARKER: pendingMarker,
             ...overrides,
           },
           timeout: 30_000,
@@ -365,13 +367,13 @@ test('rejects a malformed archive before writing outside staging', { skip: isWin
 
 
 test('already-active healthy release executes pending migrations when apply_migrations=true without reinstalling dependencies', { skip: isWindows }, () => {
-  withFixture(({ run, finalize, appRoot, releases }) => {
+  withFixture(({ run, finalize, pendingMarker, appRoot, releases }) => {
     const initial = run(false);
     assert.equal(initial.status, 0);
     assert.equal(initial.active, initial.candidate);
     finalize();
 
-    writeFileSync(path.join(path.dirname(releases), 'pending-migrations'), 'pending');
+    writeFileSync(pendingMarker, 'pending');
     const second = run(true, { LHCRM_CLEAR_PENDING_ON_DEPLOY: 'true' });
     assert.equal(second.status, 0, `${second.stdout}\n${second.stderr}`);
     assert.match(second.controlLog, /migrate-status/);
@@ -395,11 +397,10 @@ test('already-active healthy release skips migrations when apply_migrations=fals
 });
 
 test('already-active healthy release with apply_migrations=true fails when migrate-deploy or post-migration verification fails', { skip: isWindows }, () => {
-  withFixture(({ run, finalize, releases }) => {
+  withFixture(({ run, finalize, pendingMarker, releases }) => {
     assert.equal(run(false).status, 0);
     finalize();
 
-    const pendingMarker = path.join(path.dirname(releases), 'pending-migrations');
     writeFileSync(pendingMarker, 'pending');
     const failedDeploy = run(true, { LHCRM_FAIL_MIGRATION: 'true' });
     assert.notEqual(failedDeploy.status, 0);
