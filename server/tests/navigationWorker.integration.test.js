@@ -16,6 +16,7 @@ import jwt from 'jsonwebtoken';
 import bcrypt from 'bcrypt';
 import { requestNavigationWorker } from '../experimental/navigation-worker/client.js';
 import { canonicalWorkerRequest } from '../experimental/navigation-worker/protocol.js';
+import { InvalidIdentityToken, verifyIdentityToken } from '../experimental/navigation-identity/tokens.js';
 
 const databaseUrl = process.env.NAVIGATION_WORKER_TEST_DATABASE_URL;
 const execFileAsync = promisify(execFile);
@@ -418,12 +419,34 @@ test('isolated navigation worker accepts only authenticated bounded diagnostic c
       }
     });
 
-    await t.test('CRM HS256 identity is independently verifiable with only a public key', {
-      todo: 'The current issuer signs with an HMAC secret; no verification-only CRM key or trusted delegation issuer exists.',
-    }, () => {
-      const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-      const token = jwt.sign({ sub: 'real-user' }, 'disposable-test-jwt-secret-at-least-32-characters', { expiresIn: '5m' });
-      assert.doesNotThrow(() => jwt.verify(token, publicKey, { algorithms: ['HS256'] }));
+    await t.test('CRM RS256 identity is independently verifiable with only a public key', () => {
+      const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+      const { privateKey: otherPrivateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+      const keyId = 'test-key-1';
+      const issuer = 'crm-identity';
+      const audience = 'navigation-worker';
+      const now = Math.floor(Date.now() / 1000);
+      const validToken = jwt.sign(
+        { iss: issuer, aud: audience, sub: 'real-user', iat: now, exp: now + 30, jti: randomUUID() },
+        privateKey,
+        { algorithm: 'RS256', keyid: keyId },
+      );
+
+      const verified = verifyIdentityToken(validToken, { publicKey, keyId, issuer, audience });
+      assert.equal(verified.subject, 'real-user');
+
+      const badTokens = [
+        jwt.sign({ iss: issuer, aud: audience, sub: 'real-user', iat: now, exp: now + 30, jti: randomUUID() }, otherPrivateKey, { algorithm: 'RS256', keyid: keyId }),
+        jwt.sign({ iss: issuer, aud: audience, sub: 'real-user', iat: now - 120, exp: now - 60, jti: randomUUID() }, privateKey, { algorithm: 'RS256', keyid: keyId }),
+        jwt.sign({ iss: 'wrong-issuer', aud: audience, sub: 'real-user', iat: now, exp: now + 30, jti: randomUUID() }, privateKey, { algorithm: 'RS256', keyid: keyId }),
+        jwt.sign({ iss: issuer, aud: 'wrong-audience', sub: 'real-user', iat: now, exp: now + 30, jti: randomUUID() }, privateKey, { algorithm: 'RS256', keyid: keyId }),
+        jwt.sign({ iss: issuer, aud: audience, sub: 'real-user', iat: now, exp: now + 30, jti: randomUUID() }, 'disposable-test-jwt-secret-at-least-32-characters', { algorithm: 'HS256', keyid: keyId }),
+        'eyJhbGciOiJub25lIn0.eyJzdWIiOiJyZWFsLXVzZXIifQ.',
+        'malformed',
+      ];
+      for (const badToken of badTokens) {
+        assert.throws(() => verifyIdentityToken(badToken, { publicKey, keyId, issuer, audience }), InvalidIdentityToken);
+      }
     });
 
     await t.test('an unreachable authorization database cannot produce a protected success', async () => {
