@@ -165,6 +165,7 @@ test('confirmRoImportOwnershipHandler confirms candidate once, preserves allocat
   prisma.$transaction = async (cb) => cb({
     $queryRaw: async () => [],
     $queryRawUnsafe: async () => [],
+    $executeRaw: async () => 0,
     vehicleOwnershipHistory: {
       findUnique: async () => null,
       create: async ({ data }) => { ownershipCount += 1; return { id: 'oh-1', ...data }; },
@@ -176,7 +177,7 @@ test('confirmRoImportOwnershipHandler confirms candidate once, preserves allocat
     customer: {
       create: async ({ data }) => ({ id: 'cust-new', ...data }),
     },
-    vehicle: { update: async ({ data }) => ({ ...ticket.vehicle, ...data }) },
+    vehicle: { update: async ({ data }) => ({ ...ticket.vehicle, ...data }), findMany: async () => [] },
     physicalVehicle: { update: async ({ data }) => ({ id: 'pv-1', ...data }) },
     workshopVisit: { updateMany: async () => ({ count: 1 }) },
     allocation: {

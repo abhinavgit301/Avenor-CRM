@@ -175,6 +175,7 @@ test('known-owner direct transfer supports selecting an existing customer withou
   prisma.$transaction = async (callback) => callback({
     $queryRaw: async () => [],
     $queryRawUnsafe: async () => [],
+    $executeRaw: async () => 0,
     vehicleOwnershipHistory: {
       findUnique: async () => savedHistory,
       create: async ({ data }) => { savedHistory = { id: 'oh-idem', ...data }; return savedHistory; },
@@ -190,6 +191,7 @@ test('known-owner direct transfer supports selecting an existing customer withou
         physicalVehicle: { deactivatedAt: null, transferStatus: 'NOT_APPLICABLE' },
       }),
       update: async ({ data }) => ({ id: 'veh-1', ...data }),
+      findMany: async () => [],
     },
     vehicleDeactivationTicket: { findFirst: async () => null },
     customer: {
@@ -263,6 +265,7 @@ test('unknown-owner CAR_SOLD deactivation keeps PhysicalVehicle active, removes 
   prisma.$transaction = async (callback) => callback({
     $queryRaw: async () => [],
     $queryRawUnsafe: async () => [],
+    $executeRaw: async () => 0,
     vehicleDeactivationTicket: {
       findFirst: async () => ({
         id: 'ticket-sold',
@@ -341,6 +344,7 @@ test('unknown-owner CAR_SOLD deactivation keeps PhysicalVehicle active, removes 
   prisma.$transaction = async (callback) => callback({
     $queryRaw: async () => [],
     $queryRawUnsafe: async () => [],
+    $executeRaw: async () => 0,
     vehicleDeactivationTicket: {
       findFirst: async () => ({
         id: 'ticket-sold',
@@ -413,6 +417,7 @@ test('scrapped deactivation sets physical deactivatedAt and requires authorized 
   prisma.$transaction = async (callback) => callback({
     $queryRaw: async () => [],
     $queryRawUnsafe: async () => [],
+    $executeRaw: async () => 0,
     vehicleDeactivationTicket: {
       findFirst: async () => ({
         id: 'ticket-scrap',
@@ -463,6 +468,7 @@ test('scrapped deactivation sets physical deactivatedAt and requires authorized 
   prisma.$transaction = async (callback) => callback({
     $queryRaw: async () => [],
     $queryRawUnsafe: async () => [],
+    $executeRaw: async () => 0,
     vehicleDeactivationTicket: {
       findFirst: async () => ({
         id: 'ticket-scrap',
