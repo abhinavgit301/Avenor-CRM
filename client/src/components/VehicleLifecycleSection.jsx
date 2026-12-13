@@ -15,7 +15,7 @@ import { monthOptions } from '../utils/months.js';
 
 const FIRST_LIFECYCLE_YEAR = 2015;
 
-export default function VehicleLifecycleSection({ role, ccmId: forcedCcmId, teams = [], onExportFiltersChange }) {
+export default function VehicleLifecycleSection({ role, ccmId: forcedCcmId, teams = [] }) {
   const now = new Date();
   const [year, setYear] = useState(String(now.getFullYear()));
   const [month, setMonth] = useState(String(now.getMonth() + 1));
@@ -35,14 +35,6 @@ export default function VehicleLifecycleSection({ role, ccmId: forcedCcmId, team
 
   const effectiveCcmId = role === 'CCM' ? (forcedCcmId || '') : selectedCcmId;
   const years = Array.from({ length: now.getFullYear() - FIRST_LIFECYCLE_YEAR + 1 }, (_, index) => now.getFullYear() - index);
-
-  useEffect(() => {
-    onExportFiltersChange?.({
-      lifecycleYear: year,
-      lifecycleMonth: year ? month : '',
-      ...(role === 'CCM' ? {} : { lifecycleCcmId: selectedCcmId }),
-    });
-  }, [onExportFiltersChange, year, month, role, selectedCcmId]);
 
   useEffect(() => {
     const controller = new AbortController();

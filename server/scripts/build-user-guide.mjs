@@ -547,7 +547,7 @@ const guideSections = [
           copy: 'Workshop Performance includes Load Analysis, Load Trend, MTD Load, and Vehicle Lifecycle tabs.',
           points: [
             'Vehicle Lifecycle shows permanent removals (Scrapped + Other), Net physical fleet change, and a Permanent deactivated vehicles chart.',
-            'Export PDF includes all four summary sections and excludes individual vehicle/request rows.',
+            'Export PDF generates the 3-page Load Analysis, Load Trend, and MTD Load report without individual vehicle rows.',
           ],
         },
       ],
