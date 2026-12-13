@@ -183,6 +183,9 @@ esac
     callback({
       appRoot,
       releases,
+      finalize() {
+        rmSync(path.join(releases, '.deployment-state'), { force: true });
+      },
       run(applyMigrations = false, overrides = {}) {
         writeFileSync(stageLog, '');
         const result = spawnSync('bash', [scriptCopy, releaseId, commitSha, String(applyMigrations)], {
@@ -362,10 +365,11 @@ test('rejects a malformed archive before writing outside staging', { skip: isWin
 
 
 test('already-active healthy release executes pending migrations when apply_migrations=true without reinstalling dependencies', { skip: isWindows }, () => {
-  withFixture(({ run, appRoot, releases }) => {
+  withFixture(({ run, finalize, appRoot, releases }) => {
     const initial = run(false);
     assert.equal(initial.status, 0);
     assert.equal(initial.active, initial.candidate);
+    finalize();
 
     writeFileSync(path.join(path.dirname(releases), 'pending-migrations'), 'pending');
     const second = run(true, { LHCRM_CLEAR_PENDING_ON_DEPLOY: 'true' });
@@ -381,8 +385,9 @@ test('already-active healthy release executes pending migrations when apply_migr
 });
 
 test('already-active healthy release skips migrations when apply_migrations=false', { skip: isWindows }, () => {
-  withFixture(({ run }) => {
+  withFixture(({ run, finalize }) => {
     assert.equal(run(false).status, 0);
+    finalize();
     const second = run(false);
     assert.equal(second.status, 0);
     assert.doesNotMatch(second.controlLog, /migrate-deploy|migrate-preflight|restart-backend/);
@@ -390,8 +395,9 @@ test('already-active healthy release skips migrations when apply_migrations=fals
 });
 
 test('already-active healthy release with apply_migrations=true fails when migrate-deploy or post-migration verification fails', { skip: isWindows }, () => {
-  withFixture(({ run, releases }) => {
+  withFixture(({ run, finalize, releases }) => {
     assert.equal(run(false).status, 0);
+    finalize();
 
     const pendingMarker = path.join(path.dirname(releases), 'pending-migrations');
     writeFileSync(pendingMarker, 'pending');
@@ -411,8 +417,9 @@ test('already-active healthy release with apply_migrations=true fails when migra
 });
 
 test('repeated already-active deployment with apply_migrations=true is idempotent and avoids restart when no migrations are pending', { skip: isWindows }, () => {
-  withFixture(({ run }) => {
+  withFixture(({ run, finalize }) => {
     assert.equal(run(false).status, 0);
+    finalize();
     const repeat = run(true);
     assert.equal(repeat.status, 0);
     assert.match(repeat.controlLog, /migrate-status/);
