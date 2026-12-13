@@ -124,7 +124,7 @@ recover_locked() {
     echo "Recovery cannot resolve current release safely." >&2
     return 1
   }
-  if [[ "$current_target" == "$release" ]]; then
+  if [[ "$current_target" == "$release" && "$previous_target" != "$release" ]]; then
     [[ -d "$previous_target/server" && -s "$previous_target/client/dist/index.html" ]] || {
       echo "Recovery target is incomplete; current release was not switched." >&2
       return 1
@@ -219,13 +219,60 @@ fi
 
 if [[ "$previous_target" == "$release" ]]; then
   validate_release "$release" "$commit_sha"
+  release_uid=$(/usr/bin/stat -c %u -- "$release")
+  if [[ "$release_uid" != 0 ]]; then
+    sudo -n "$CONTROL" seal-release "$release_id"
+  fi
   sudo -n "$CONTROL" validate-config
-  sudo -n "$CONTROL" backend-active
-  curl --silent --show-error --fail --retry 10 --retry-delay 3 --retry-connrefused \
-    --max-time 10 "$HEALTH_URL" --output /dev/null
-  curl --silent --show-error --fail --resolve "$FRONTEND_HOST:443:127.0.0.1" \
-    --max-time 10 "https://$FRONTEND_HOST/" --output /dev/null
-  printf 'Commit %s is already active and healthy; no dependencies were reinstalled.\n' "$commit_sha"
+  if [[ "$apply_migrations" != true ]]; then
+    sudo -n "$CONTROL" backend-active
+    curl --silent --show-error --fail --retry 10 --retry-delay 3 --retry-connrefused \
+      --max-time 10 "$HEALTH_URL" --output /dev/null
+    curl --silent --show-error --fail --resolve "$FRONTEND_HOST:443:127.0.0.1" \
+      --max-time 10 "https://$FRONTEND_HOST/" --output /dev/null
+    printf 'Commit %s is already active and healthy; no dependencies were reinstalled.\n' "$commit_sha"
+    deployment_succeeded=true
+    exit 0
+  fi
+
+  write_state prepared
+  pending_before=false
+  if ! sudo -n "$CONTROL" migrate-status "$release_id"; then
+    pending_before=true
+    sudo -n "$CONTROL" migrate-preflight "$release_id"
+  fi
+  migration_state=uncertain
+  write_state migration-started
+  sudo -n "$CONTROL" migrate-deploy "$release_id"
+  migration_state=applied
+  write_state migration-applied
+  sudo -n "$CONTROL" migrate-status "$release_id"
+
+  if [[ "$pending_before" == true ]]; then
+    restart_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    if ! sudo -n "$CONTROL" restart-backend ||
+       ! sudo -n "$CONTROL" reload-nginx ||
+       ! sudo -n "$CONTROL" backend-active ||
+       ! curl --silent --show-error --fail --retry 10 --retry-delay 3 --retry-connrefused \
+         --max-time 10 "$HEALTH_URL" --output /dev/null ||
+       ! curl --silent --show-error --fail --resolve "$FRONTEND_HOST:443:127.0.0.1" \
+         --max-time 10 "https://$FRONTEND_HOST/" --output /dev/null; then
+      echo "Active release failed backend restart, Nginx reload, or health checks after migrations." >&2
+      exit 1
+    fi
+    if ! sudo -n "$CONTROL" startup-check "$restart_started_at"; then
+      echo "Active release startup logs contain a failure after migrations." >&2
+      exit 1
+    fi
+  else
+    sudo -n "$CONTROL" backend-active
+    curl --silent --show-error --fail --retry 10 --retry-delay 3 --retry-connrefused \
+      --max-time 10 "$HEALTH_URL" --output /dev/null
+    curl --silent --show-error --fail --resolve "$FRONTEND_HOST:443:127.0.0.1" \
+      --max-time 10 "https://$FRONTEND_HOST/" --output /dev/null
+  fi
+  write_state activated
+  printf 'Commit %s is already active; migrations verified and no dependencies were reinstalled.\n' "$commit_sha"
   deployment_succeeded=true
   exit 0
 fi
@@ -311,6 +358,7 @@ if [[ "$apply_migrations" == true ]]; then
   sudo -n "$CONTROL" migrate-deploy "$release_id"
   migration_state=applied
   write_state migration-applied
+  sudo -n "$CONTROL" migrate-status "$release_id"
 fi
 
 write_state activating

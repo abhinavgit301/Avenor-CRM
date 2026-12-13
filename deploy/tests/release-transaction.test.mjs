@@ -130,13 +130,18 @@ case "$action" in
     [[ "\${LHCRM_FAIL_SEAL:-false}" != true ]]
     ;;
   migrate-status)
-    [[ "\${LHCRM_PENDING:-false}" != true && "\${LHCRM_FAIL_STATUS:-false}" != true ]]
+    [ ! -e "$LHCRM_PENDING_MARKER" ] && [[ "\${LHCRM_PENDING:-false}" != true && "\${LHCRM_FAIL_STATUS:-false}" != true ]]
     ;;
   migrate-preflight)
     [[ "\${LHCRM_FAIL_PREFLIGHT:-false}" != true ]]
     ;;
   migrate-deploy)
-    [[ "\${LHCRM_FAIL_MIGRATION:-false}" != true ]]
+    if [[ "\${LHCRM_FAIL_MIGRATION:-false}" == true ]]; then
+      exit 1
+    fi
+    if [[ "\${LHCRM_CLEAR_PENDING_ON_DEPLOY:-false}" == true ]]; then
+      rm -f "$LHCRM_PENDING_MARKER"
+    fi
     ;;
   restart-backend)
     [[ "$active" != "$LHCRM_CANDIDATE" || "\${LHCRM_FAIL_RESTART_NEW:-false}" != true ]]
@@ -164,7 +169,7 @@ esac
     .replace('readonly FRONTEND_HOST=lakshmi-hyundai-crm.tech', 'readonly FRONTEND_HOST=local.test')
     .replace('readonly CONTROL=/usr/local/sbin/lakshmi-hyundai-deploy-control', `readonly CONTROL='${control}'`)
     .replaceAll('/usr/bin/node', process.execPath)
-    .replace('/usr/bin/stat -c %u -- "$release"', '"$MOCK_STAT" -c %u -- "$release"')
+    .replaceAll('/usr/bin/stat -c %u -- "$release"', '"$MOCK_STAT" -c %u -- "$release"')
     .replaceAll('v24.22.2', process.version)
     .replace('npm ci --omit=dev --no-audit --no-fund', '"$MOCK_NPM" ci --omit=dev --no-audit --no-fund')
     .replace('npm ci --no-audit --no-fund', '"$MOCK_NPM" ci --no-audit --no-fund')
@@ -198,6 +203,7 @@ esac
             LHCRM_CONTROL_LOG: stageLog,
             LHCRM_FAILURE_MARKER: marker,
             LHCRM_INTERRUPT_MARKER: interruptMarker,
+            LHCRM_PENDING_MARKER: path.join(root, 'pending-migrations'),
             ...overrides,
           },
           timeout: 30_000,
@@ -352,4 +358,65 @@ test('rejects a malformed archive before writing outside staging', { skip: isWin
     assert.equal(readFileSync(path.join(appRoot, 'shared', 'backend.env'), 'utf8'), 'test-only\n');
     assert.equal(result.stageExists, false);
   }, malicious);
+});
+
+
+test('already-active healthy release executes pending migrations when apply_migrations=true without reinstalling dependencies', { skip: isWindows }, () => {
+  withFixture(({ run, appRoot, releases }) => {
+    const initial = run(false);
+    assert.equal(initial.status, 0);
+    assert.equal(initial.active, initial.candidate);
+
+    writeFileSync(path.join(path.dirname(releases), 'pending-migrations'), 'pending');
+    const second = run(true, { LHCRM_CLEAR_PENDING_ON_DEPLOY: 'true' });
+    assert.equal(second.status, 0, `${second.stdout}\n${second.stderr}`);
+    assert.match(second.controlLog, /migrate-status/);
+    assert.match(second.controlLog, /migrate-preflight/);
+    assert.match(second.controlLog, /migrate-deploy/);
+    assert.match(second.controlLog, /restart-backend/);
+    assert.doesNotMatch(second.controlLog, /server-npm:|client-npm:/);
+    assert.equal(readFileSync(path.join(releases, '.deployment-state'), 'utf8').trim().endsWith('\tactivated'), true);
+    assert.equal(existsSync(path.join(appRoot, 'current')), true);
+  });
+});
+
+test('already-active healthy release skips migrations when apply_migrations=false', { skip: isWindows }, () => {
+  withFixture(({ run }) => {
+    assert.equal(run(false).status, 0);
+    const second = run(false);
+    assert.equal(second.status, 0);
+    assert.doesNotMatch(second.controlLog, /migrate-deploy|migrate-preflight|restart-backend/);
+  });
+});
+
+test('already-active healthy release with apply_migrations=true fails when migrate-deploy or post-migration verification fails', { skip: isWindows }, () => {
+  withFixture(({ run, releases }) => {
+    assert.equal(run(false).status, 0);
+
+    const pendingMarker = path.join(path.dirname(releases), 'pending-migrations');
+    writeFileSync(pendingMarker, 'pending');
+    const failedDeploy = run(true, { LHCRM_FAIL_MIGRATION: 'true' });
+    assert.notEqual(failedDeploy.status, 0);
+    assert.match(failedDeploy.controlLog, /migrate-deploy/);
+    assert.doesNotMatch(failedDeploy.controlLog, /activate-release/);
+    assert.equal(existsSync(path.join(releases, '.deployment-state')), false);
+
+    // Post-migration verification failure (migrate-status still fails after migrate-deploy).
+    writeFileSync(pendingMarker, 'pending');
+    const failedVerify = run(true);
+    assert.notEqual(failedVerify.status, 0);
+    assert.match(failedVerify.controlLog, /migrate-deploy/);
+    assert.equal(existsSync(path.join(releases, '.deployment-state')), false);
+  });
+});
+
+test('repeated already-active deployment with apply_migrations=true is idempotent and avoids restart when no migrations are pending', { skip: isWindows }, () => {
+  withFixture(({ run }) => {
+    assert.equal(run(false).status, 0);
+    const repeat = run(true);
+    assert.equal(repeat.status, 0);
+    assert.match(repeat.controlLog, /migrate-status/);
+    assert.match(repeat.controlLog, /migrate-deploy/);
+    assert.doesNotMatch(repeat.controlLog, /migrate-preflight|restart-backend/);
+  });
 });
