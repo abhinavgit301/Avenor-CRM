@@ -56,6 +56,8 @@ const requiredFiles = [
   ['server/prisma/migrations/20261207020000_vehicle_deactivation/migration.sql', 'SELECT 1;\n'],
   ['server/prisma/migrations/20261208000000_deactivation_scrapped_reason/migration.sql', "ALTER TYPE \"DeactivationReason\" ADD VALUE 'CAR_SCRAPPED';\n"],
   ['server/prisma/migrations/20261208010000_profile_call_origin/migration.sql', 'SELECT 1;\n'],
+  ['server/prisma/migrations/20261213000000_ownership_transfer_and_fleet_lifecycle/migration.sql', 'SELECT 1;\n'],
+  ['server/prisma/migrations/20261213010000_ro_import_ownership_pending_queue/migration.sql', 'SELECT 1;\n'],
   ['client/index.html', '<html></html>\n'],
   ['client/package.json', '{}\n'],
   ['client/package-lock.json', '{}\n'],
@@ -76,8 +78,6 @@ test('CI and archive allow only the listed release migrations', () => {
       '20261120000002_remove_unused_physical_vehicle_last_service_date',
       '20261122000000_due_shadow_snapshot',
       '20261202000000_navigation_change_journal',
-      '20261213000000_ownership_transfer_and_fleet_lifecycle',
-      '20261213010000_ro_import_ownership_pending_queue',
     ],
   );
   const allowedBlock = workflow.match(/allowed_migrations=\(\s*([\s\S]*?)\s*\)/);
@@ -97,6 +97,8 @@ test('CI and archive allow only the listed release migrations', () => {
   assert.equal(workflowAllowed.includes('20261207020000_vehicle_deactivation'), true);
   assert.equal(workflowAllowed.includes('20261208000000_deactivation_scrapped_reason'), true);
   assert.equal(workflowAllowed.includes('20261208010000_profile_call_origin'), true);
+  assert.equal(workflowAllowed.includes('20261213000000_ownership_transfer_and_fleet_lifecycle'), true);
+  assert.equal(workflowAllowed.includes('20261213010000_ro_import_ownership_pending_queue'), true);
   assert.equal(workflowAllowed.some((migration) => excluded.includes(migration)), false);
   assert.deepEqual(
     readdirSync(new URL('../../server/prisma/migrations', import.meta.url), { withFileTypes: true })
@@ -183,6 +185,8 @@ test('extracts the complete expected release tree using fixed safe modes', async
         'server/prisma/migrations/20261207020000_vehicle_deactivation/migration.sql',
         'server/prisma/migrations/20261208000000_deactivation_scrapped_reason/migration.sql',
         'server/prisma/migrations/20261208010000_profile_call_origin/migration.sql',
+        'server/prisma/migrations/20261213000000_ownership_transfer_and_fleet_lifecycle/migration.sql',
+        'server/prisma/migrations/20261213010000_ro_import_ownership_pending_queue/migration.sql',
         'server/prisma/migrations/migration_lock.toml',
       ].sort(),
     );
@@ -211,6 +215,8 @@ test('rejects missing required migrations and unapproved candidate files', async
       '20261207020000_vehicle_deactivation',
       '20261208000000_deactivation_scrapped_reason',
       '20261208010000_profile_call_origin',
+      '20261213000000_ownership_transfer_and_fleet_lifecycle',
+      '20261213010000_ro_import_ownership_pending_queue',
     ]) {
       const archive = path.join(root, `${migration}.tar.gz`);
       const stage = path.join(root, migration);
@@ -220,6 +226,16 @@ test('rejects missing required migrations and unapproved candidate files', async
       await assert.rejects(extractReleaseArchive(archive, stage), /missing|required/i);
       assert.deepEqual(readdirSync(stage), []);
     }
+    // Reject archive missing both new ownership-transfer migrations.
+    const missingBothArchive = path.join(root, 'missing-both.tar.gz');
+    const missingBothStage = path.join(root, 'missing-both');
+    mkdirSync(missingBothStage);
+    writeFileSync(missingBothArchive, makeArchive(requiredFiles.filter(([name]) =>
+      name !== 'server/prisma/migrations/20261213000000_ownership_transfer_and_fleet_lifecycle/migration.sql'
+      && name !== 'server/prisma/migrations/20261213010000_ro_import_ownership_pending_queue/migration.sql')));
+    await assert.rejects(extractReleaseArchive(missingBothArchive, missingBothStage), /missing|required/i);
+    assert.deepEqual(readdirSync(missingBothStage), []);
+
     for (const migration of ['20261207010000_already_serviced_outcome', '20261207020000_vehicle_deactivation', '20261208000000_deactivation_scrapped_reason', '20261208010000_profile_call_origin']) {
       const archive = path.join(root, `${migration}-rollback.tar.gz`);
       const stage = path.join(root, `${migration}-rollback`);
@@ -343,5 +359,21 @@ test('rejects duplicate archive members before writing any file', async () => {
     await assert.rejects(extractReleaseArchive(archive, stage), /Duplicate/);
 
     assert.deepEqual(await (await import('node:fs/promises')).readdir(stage), []);
+  });
+});
+
+
+test('rejects modified migration contents against RELEASE_MIGRATION_SHA256', async () => {
+  await withScratch(async (root) => {
+    const archive = path.join(root, 'tampered.tar.gz');
+    const stage = path.join(root, 'stage');
+    mkdirSync(stage);
+    const badManifest = [
+      `${'0'.repeat(64)}  server/prisma/migrations/20261213000000_ownership_transfer_and_fleet_lifecycle/migration.sql`,
+      `${'0'.repeat(64)}  server/prisma/migrations/20261213010000_ro_import_ownership_pending_queue/migration.sql`,
+    ].join('\n') + '\n';
+    writeFileSync(archive, makeArchive([...requiredFiles, ['RELEASE_MIGRATION_SHA256', badManifest]]));
+
+    await assert.rejects(extractReleaseArchive(archive, stage), /Migration checksum mismatch/);
   });
 });

@@ -231,8 +231,6 @@ jobs:
             "20261120000002_remove_unused_physical_vehicle_last_service_date"
             "20261122000000_due_shadow_snapshot"
             "20261202000000_navigation_change_journal"
-            "20261213000000_ownership_transfer_and_fleet_lifecycle"
-            "20261213010000_ro_import_ownership_pending_queue"
           )
           allowed_migrations=(
             "20261027000000_free_service_warranty_followup_categories"
@@ -267,6 +265,8 @@ jobs:
             "20261207020000_vehicle_deactivation"
             "20261208000000_deactivation_scrapped_reason"
             "20261208010000_profile_call_origin"
+            "20261213000000_ownership_transfer_and_fleet_lifecycle"
+            "20261213010000_ro_import_ownership_pending_queue"
           )
           for migration in server/prisma/migrations/*; do
             [[ -d "$migration" ]] || continue
@@ -289,6 +289,7 @@ jobs:
           if [[ -d client/public ]]; then cp -a client/public "$package/client/public"; fi
           cp client/index.html client/package.json client/package-lock.json client/vite.config.js "$package/client/"
           printf '%s\n' "$DEPLOY_SHA" > "$package/RELEASE_COMMIT"
+          node --input-type=module -e 'import { createHash } from "node:crypto"; import { execFileSync } from "node:child_process"; import { readdirSync, readFileSync, writeFileSync } from "node:fs"; import path from "node:path"; const pkg = process.argv[1]; const deploySha = process.argv[2]; const dirs = readdirSync(path.join(pkg, "server/prisma/migrations"), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort(); let verifyCommit = false; try { execFileSync("git", ["rev-parse", "--verify", "-q", `${deploySha}^{commit}`], { stdio: "ignore" }); verifyCommit = true; } catch {} const lines = dirs.map((dir) => { const rel = `server/prisma/migrations/${dir}/migration.sql`; const bytes = readFileSync(path.join(pkg, rel)); if (verifyCommit) { const gitBytes = execFileSync("git", ["show", `${deploySha}:${rel}`], { maxBuffer: 10 * 1024 * 1024 }); if (!bytes.equals(gitBytes)) throw new Error(`Packaged migration ${rel} does not match commit ${deploySha}.`); } return `${createHash("sha256").update(bytes).digest("hex")}  ${rel}`; }); writeFileSync(path.join(pkg, "RELEASE_MIGRATION_SHA256"), `${lines.join("\n")}\n`);' "$package" "$DEPLOY_SHA"
           tar --format=ustar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
             -czf "$RUNNER_TEMP/lhcrm-release.tar.gz" -C "$package" .
           tar -tzf "$RUNNER_TEMP/lhcrm-release.tar.gz" > "$RUNNER_TEMP/lhcrm-release-files.txt"
@@ -320,6 +321,12 @@ jobs:
             "$RUNNER_TEMP/lhcrm-release-files.txt"
           grep -Fxq './server/prisma/migrations/20261208000000_deactivation_scrapped_reason/migration.sql' \
             "$RUNNER_TEMP/lhcrm-release-files.txt"
+          grep -Fxq './server/prisma/migrations/20261208010000_profile_call_origin/migration.sql' \
+            "$RUNNER_TEMP/lhcrm-release-files.txt"
+          grep -Fxq './server/prisma/migrations/20261213000000_ownership_transfer_and_fleet_lifecycle/migration.sql' \
+            "$RUNNER_TEMP/lhcrm-release-files.txt"
+          grep -Fxq './server/prisma/migrations/20261213010000_ro_import_ownership_pending_queue/migration.sql' \
+            "$RUNNER_TEMP/lhcrm-release-files.txt"
           grep -Fxq './server/package-lock.json' "$RUNNER_TEMP/lhcrm-release-files.txt"
           grep -Fxq './server/src/server.js' "$RUNNER_TEMP/lhcrm-release-files.txt"
           grep -Fxq './server/scripts/guard-prisma-schema-mutation.js' "$RUNNER_TEMP/lhcrm-release-files.txt"
@@ -329,6 +336,7 @@ jobs:
           grep -Fxq './client/vite.config.js' "$RUNNER_TEMP/lhcrm-release-files.txt"
           grep -Fxq './client/src/main.jsx' "$RUNNER_TEMP/lhcrm-release-files.txt"
           grep -Fxq './RELEASE_COMMIT' "$RUNNER_TEMP/lhcrm-release-files.txt"
+          grep -Fxq './RELEASE_MIGRATION_SHA256' "$RUNNER_TEMP/lhcrm-release-files.txt"
           if tar -tzf "$RUNNER_TEMP/lhcrm-release.tar.gz" | grep -E '(^|/)(\.env([^/]*|$)|node_modules|\.git|tests|coverage|backup|backups|secrets)(/|$)|(^|[._-])backup([._-]|$)|\.(bak|old|orig|save|swp|tmp)$' >/dev/null; then
             echo "Release package unexpectedly contains excluded files." >&2
             exit 1

@@ -6,6 +6,7 @@ import {
   mkdirSync,
   openSync,
   closeSync,
+  readFileSync,
   writeSync,
   readdirSync,
 } from 'node:fs';
@@ -52,6 +53,8 @@ const allowedMigrationDirectories = [
   '20261207020000_vehicle_deactivation',
   '20261208000000_deactivation_scrapped_reason',
   '20261208010000_profile_call_origin',
+  '20261213000000_ownership_transfer_and_fleet_lifecycle',
+  '20261213010000_ro_import_ownership_pending_queue',
 ];
 const nullableHistoryMigration = '20261121000000_nullable_unlinked_assignment_history';
 const navigationMigration = '20261205000000_customer_navigation_sequences';
@@ -61,6 +64,8 @@ const alreadyServicedMigration = '20261207010000_already_serviced_outcome';
 const vehicleDeactivationMigration = '20261207020000_vehicle_deactivation';
 const deactivationScrappedReasonMigration = '20261208000000_deactivation_scrapped_reason';
 const profileCallOriginMigration = '20261208010000_profile_call_origin';
+const ownershipTransferMigration = '20261213000000_ownership_transfer_and_fleet_lifecycle';
+const roImportPendingQueueMigration = '20261213010000_ro_import_ownership_pending_queue';
 
 function fail(message) {
   throw new Error(message);
@@ -151,12 +156,12 @@ function allowedMember(name, kind) {
     if (!allowedMigrationDirectories.includes(migration)) return false;
     if (!remaining.length) return kind === 'directory';
     if (remaining.length !== 1 || kind !== 'file') return false;
-    if ([nullableHistoryMigration, navigationMigration, authSessionsMigration, navigationFollowUpMigration, alreadyServicedMigration, vehicleDeactivationMigration, deactivationScrappedReasonMigration, profileCallOriginMigration].includes(migration)) return remaining[0] === 'migration.sql';
+    if ([nullableHistoryMigration, navigationMigration, authSessionsMigration, navigationFollowUpMigration, alreadyServicedMigration, vehicleDeactivationMigration, deactivationScrappedReasonMigration, profileCallOriginMigration, ownershipTransferMigration, roImportPendingQueueMigration].includes(migration)) return remaining[0] === 'migration.sql';
     return ['migration.sql', 'rollback.sql'].includes(remaining[0]);
   }
   if (name === '') return kind === 'directory';
   if (name === 'server' || name === 'client') return kind === 'directory';
-  if (name === 'RELEASE_COMMIT') return kind === 'file';
+  if (name === 'RELEASE_COMMIT' || name === 'RELEASE_MIGRATION_SHA256') return kind === 'file';
   if (name === 'server/src' || name === 'client/src' || name === 'client/public') return kind === 'directory';
   if (name.startsWith('client/src/') || name.startsWith('client/public/')) {
     return kind === 'file' || kind === 'directory';
@@ -328,6 +333,8 @@ export async function extractReleaseArchive(archive, stage) {
     `server/prisma/migrations/${vehicleDeactivationMigration}/migration.sql`,
     `server/prisma/migrations/${deactivationScrappedReasonMigration}/migration.sql`,
     `server/prisma/migrations/${profileCallOriginMigration}/migration.sql`,
+    `server/prisma/migrations/${ownershipTransferMigration}/migration.sql`,
+    `server/prisma/migrations/${roImportPendingQueueMigration}/migration.sql`,
     'client/index.html',
     'client/package.json',
     'client/package-lock.json',
@@ -350,6 +357,25 @@ export async function extractReleaseArchive(archive, stage) {
   if (readdirSync(stage).length !== 0) fail('Staging directory must be empty before extraction.');
   const extracted = await parseArchive(archive, stage);
   if (extracted.digest !== validation.digest) fail('Release archive changed between validation and extraction.');
+  if (extracted.names.has('RELEASE_MIGRATION_SHA256')) {
+    const manifestLines = readFileSync(path.join(stage, 'RELEASE_MIGRATION_SHA256'), 'utf8')
+      .split(/\r?\n/)
+      .filter(Boolean);
+    const expected = new Map();
+    for (const line of manifestLines) {
+      const match = line.match(/^([0-9a-f]{64})  (server\/prisma\/migrations\/[^/]+\/migration\.sql)$/);
+      if (!match) fail('Malformed RELEASE_MIGRATION_SHA256 manifest entry.');
+      expected.set(match[2], match[1]);
+    }
+    for (const reqMig of [ownershipTransferMigration, roImportPendingQueueMigration]) {
+      const rel = `server/prisma/migrations/${reqMig}/migration.sql`;
+      if (!expected.has(rel)) fail(`RELEASE_MIGRATION_SHA256 is missing required migration: ${rel}.`);
+    }
+    for (const [rel, expectedHash] of expected) {
+      const actualHash = createHash('sha256').update(readFileSync(path.join(stage, rel))).digest('hex');
+      if (actualHash !== expectedHash) fail(`Migration checksum mismatch for ${rel}.`);
+    }
+  }
   return extracted;
 }
 

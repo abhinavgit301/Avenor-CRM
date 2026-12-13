@@ -428,3 +428,18 @@ test('repeated already-active deployment with apply_migrations=true is idempoten
     assert.doesNotMatch(repeat.controlLog, /migrate-preflight|restart-backend/);
   });
 });
+
+
+test('already-active release path rejects a release missing required ownership-transfer migrations', { skip: isWindows }, () => {
+  withFixture(({ run, finalize, releases }) => {
+    assert.equal(run(false).status, 0);
+    finalize();
+    rmSync(path.join(releases, releaseId, 'server', 'prisma', 'migrations', '20261213010000_ro_import_ownership_pending_queue'), {
+      recursive: true,
+      force: true,
+    });
+    const result = run(true);
+    assert.notEqual(result.status, 0);
+    assert.doesNotMatch(result.controlLog, /migrate-deploy/);
+  });
+});

@@ -93,6 +93,8 @@ validate_release() {
      -s "$root/server/prisma.config.ts" &&
      -s "$root/server/prisma/schema.prisma" &&
      -d "$root/server/prisma/migrations" &&
+     -s "$root/server/prisma/migrations/20261213000000_ownership_transfer_and_fleet_lifecycle/migration.sql" &&
+     -s "$root/server/prisma/migrations/20261213010000_ro_import_ownership_pending_queue/migration.sql" &&
      -s "$root/server/deploy/check-prisma-migrations.mjs" &&
      -s "$root/server/deploy/database-identity.mjs" &&
      -s "$root/server/deploy/migration-policy.mjs" &&
@@ -110,6 +112,34 @@ validate_release() {
     echo "Release marker does not match the requested commit." >&2
     return 1
   }
+  if [[ -f "$root/RELEASE_MIGRATION_SHA256" ]]; then
+    /usr/bin/node --input-type=module - "$root" <<'NODE'
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+
+const root = process.argv[2];
+const manifest = readFileSync(path.join(root, 'RELEASE_MIGRATION_SHA256'), 'utf8')
+  .split(/\r?\n/)
+  .filter(Boolean);
+const expected = new Map();
+for (const line of manifest) {
+  const match = line.match(/^([0-9a-f]{64})  (server\/prisma\/migrations\/[^/]+\/migration\.sql)$/);
+  if (!match) throw new Error('Malformed RELEASE_MIGRATION_SHA256 entry.');
+  expected.set(match[2], match[1]);
+}
+const dirs = readdirSync(path.join(root, 'server/prisma/migrations'), { withFileTypes: true })
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => entry.name);
+for (const dir of dirs) {
+  const rel = `server/prisma/migrations/${dir}/migration.sql`;
+  const actualHash = createHash('sha256').update(readFileSync(path.join(root, rel))).digest('hex');
+  if (expected.get(rel) !== actualHash) {
+    throw new Error(`Migration integrity verification failed for ${rel}.`);
+  }
+}
+NODE
+  fi
   (
     cd "$root/server"
     /usr/bin/node --input-type=module -e \
