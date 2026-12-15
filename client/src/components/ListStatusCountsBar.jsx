@@ -28,26 +28,35 @@ function computeCountsFromRecords(records = [], kind = 'master') {
   return counts;
 }
 
-export default function ListStatusCountsBar({ counts, records = [], kind = 'master', loading = false }) {
+export default function ListStatusCountsBar({ counts, records = [], kind = 'master', loading = false, variant = 'pills' }) {
   const resolved = counts || computeCountsFromRecords(records, kind);
+  const items = [
+    { key: 'pending', label: 'Pending', value: resolved.pending ?? 0, tone: 'is-pending' },
+    { key: 'followUp', label: 'Follow-up', value: resolved.followUp ?? 0, tone: 'is-followup' },
+    { key: 'contacted', label: 'Contacted', value: resolved.contacted ?? 0, tone: 'is-contacted' },
+    { key: 'serviced', label: 'Already serviced', value: resolved.serviced ?? 0, tone: 'is-serviced' },
+  ];
+  const emptyLoading = loading && !counts && records.length === 0;
+  if (variant === 'cards') {
+    return (
+      <section className="stats-grid list-status-cards" aria-label="List status summary">
+        {items.map((item) => (
+          <article key={item.key} className={`stat-card list-status-card ${item.tone}`}>
+            <p>{item.label}</p>
+            <strong>{emptyLoading ? '—' : item.value}</strong>
+          </article>
+        ))}
+      </section>
+    );
+  }
   return (
     <div className="list-status-counts" aria-label="List status summary">
-      <span className="list-status-pill is-pending">
-        <span>Pending</span>
-        <strong>{loading && !counts && records.length === 0 ? '—' : (resolved.pending ?? 0)}</strong>
-      </span>
-      <span className="list-status-pill is-followup">
-        <span>Follow-up</span>
-        <strong>{loading && !counts && records.length === 0 ? '—' : (resolved.followUp ?? 0)}</strong>
-      </span>
-      <span className="list-status-pill is-contacted">
-        <span>Contacted</span>
-        <strong>{loading && !counts && records.length === 0 ? '—' : (resolved.contacted ?? 0)}</strong>
-      </span>
-      <span className="list-status-pill is-serviced">
-        <span>Already serviced</span>
-        <strong>{loading && !counts && records.length === 0 ? '—' : (resolved.serviced ?? 0)}</strong>
-      </span>
+      {items.map((item) => (
+        <span key={item.key} className={`list-status-pill ${item.tone}`}>
+          <span>{item.label}</span>
+          <strong>{emptyLoading ? '—' : item.value}</strong>
+        </span>
+      ))}
     </div>
   );
 }

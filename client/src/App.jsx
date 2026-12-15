@@ -4,7 +4,7 @@ import { Activity, ArrowLeft, ArrowRight, BarChart3, BookOpen, CalendarDays, Cal
 import api from './lib/api.js';
 import usePickerCustomers from './hooks/usePickerCustomers.js';
 import { beginRequest, isCanceled } from './lib/requestControl.js';
-import { appointmentWindowFor, fetchAppointmentWindow, isInWindow, upcomingDayKeys } from './lib/appointmentRange.js';
+import { appointmentWindowFor, fetchAppointmentWindow, isInWindow } from './lib/appointmentRange.js';
 
 import { SectionSkeleton } from './components/Skeletons.jsx';
 import AccordionFilters from './components/AccordionFilters.jsx';
@@ -389,6 +389,26 @@ function App() {
   const [wpLoading, setWpLoading] = useState(false);
   const [wpError, setWpError] = useState('');
   const [selectedDay, setSelectedDay] = useState(() => localDateKey(new Date()));
+  const defaultWeekDays = Array.from({ length: 7 }, (_, offset) => {
+    const date = new Date();
+    date.setDate(date.getDate() + offset);
+    return {
+      key: localDateKey(date),
+      weekday: date.toLocaleDateString(undefined, { weekday: 'short' }),
+      label: date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }),
+    };
+  });
+  const weekDays = defaultWeekDays.some((day) => day.key === selectedDay)
+    ? defaultWeekDays
+    : Array.from({ length: 7 }, (_, offset) => {
+      const [year, month, day] = selectedDay.split('-').map(Number);
+      const date = new Date(year, month - 1, day + offset);
+      return {
+        key: localDateKey(date),
+        weekday: date.toLocaleDateString(undefined, { weekday: 'short' }),
+        label: date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }),
+      };
+    });
   const [callSaving, setCallSaving] = useState(false);
   const [callError, setCallError] = useState('');
   const [callMessage, setCallMessage] = useState('');
@@ -412,7 +432,10 @@ function App() {
   const [appointmentError, setAppointmentError] = useState('');
   const [appointmentMessage, setAppointmentMessage] = useState('');
   const [appointmentForm, setAppointmentForm] = useState({ customerId: '', vehicleId: '', customerName: '', vehicleName: '', scheduledAt: '' });
-  const appointmentWindowKey = appointmentWindowFor([...upcomingDayKeys(7), selectedDay]).key;
+  const appointmentWindow = appointmentWindowFor([...weekDays.map((day) => day.key), selectedDay]);
+  const appointmentWindowKey = appointmentWindow.key;
+  const appointmentWindowRef = useRef(appointmentWindow);
+  appointmentWindowRef.current = appointmentWindow;
   const appointmentPicker = usePickerCustomers(
     appointmentFormOpen && activeView === 'Appointments' && currentRole !== 'FREE_SERVICE_CRE',
     appointmentForm.customerId ? (row) => row.id === appointmentForm.customerId : null,
@@ -425,7 +448,7 @@ function App() {
   useEffect(() => {
     if (activeView !== 'Appointments' || !currentUser) return;
     if (appointmentRangeRef.current.requestedKey === appointmentWindowKey) return;
-    loadAppointmentWindowRef.current(appointmentWindowFor([...upcomingDayKeys(7), selectedDay]));
+    loadAppointmentWindowRef.current(appointmentWindowRef.current);
   }, [activeView, currentUser, appointmentWindowKey, selectedDay]);
   const [imports, setImports] = useState([]);
   const [importsLoading, setImportsLoading] = useState(false);
@@ -3014,15 +3037,6 @@ function App() {
   }) : [];
   const visibleFollowUpTableRecords = followUpTableRecords;
   const visibleFollowUps = followUps;
-  const weekDays = Array.from({ length: 7 }, (_, offset) => {
-    const date = new Date();
-    date.setDate(date.getDate() + offset);
-    return {
-      key: localDateKey(date),
-      weekday: date.toLocaleDateString(undefined, { weekday: 'short' }),
-      label: date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }),
-    };
-  });
   const dayAppointments = appointments.filter((appointment) => localDateKey(appointment.scheduledAt) === selectedDay);
   const userTree = buildUserTree(managedUsers);
 

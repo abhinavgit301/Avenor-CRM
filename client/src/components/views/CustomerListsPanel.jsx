@@ -108,19 +108,21 @@ export default function CustomerListsPanel(props) {
             )}
 
             {activeView in followUpViews ? (
-              <section className="panel customer-list-panel">
-                <div className="panel-header">
-                  <h3>Follow-up queue · {followUpViews[activeView].label}</h3>
-                  <span>{followUpsLoading ? 'Loading…' : `${followUpPageInfo[followUpViews[activeView].source]?.total ?? 0} total records`}</span>
-                </div>
-                {renderAccordionFilters(followUpSearch, setFollowUpSearch, 'Follow-up filters', followUpServiceKind ? `followup-${followUpServiceKind}` : null)}
+              <>
                 <ListStatusCountsBar
                   counts={followUpPageInfo[followUpViews[activeView].source]?.statusCounts}
                   records={followUpServiceKind ? visibleFollowUpTableRecords : visibleFollowUps}
                   kind={followUpServiceKind || 'followup-service'}
                   loading={followUpsLoading}
+                  variant="cards"
                 />
-                {followUpServiceKind ? renderServiceListTable(
+                <section className="panel customer-list-panel">
+                  <div className="panel-header">
+                    <h3>Follow-up queue · {followUpViews[activeView].label}</h3>
+                    <span>{followUpsLoading ? 'Loading…' : `${followUpPageInfo[followUpViews[activeView].source]?.total ?? 0} total records`}</span>
+                  </div>
+                  {renderAccordionFilters(followUpSearch, setFollowUpSearch, 'Follow-up filters', followUpServiceKind ? `followup-${followUpServiceKind}` : null)}
+                  {followUpServiceKind ? renderServiceListTable(
                   followUpServiceKind,
                   visibleFollowUpTableRecords,
                   true,
@@ -195,20 +197,23 @@ export default function CustomerListsPanel(props) {
                 </div>}
                 {followUpPageInfo[followUpViews[activeView].source]?.hasMore && <div className="list-pagination"><button type="button" className="outline-btn" disabled={followUpsLoading || followUpsLoadingMore[followUpViews[activeView].source]} onClick={loadMoreFollowUps}>{followUpsLoadingMore[followUpViews[activeView].source] ? 'Loading…' : 'Load 50 More'}</button></div>}
               </section>
+              </>
             ) : activeView in dueViews ? (
-              <section className="panel customer-list-panel">
-                <div className="panel-header">
-                  <h3>{dueViews[activeView].label}</h3>
-                  <span>{dueLoading ? 'Loading…' : `${duePageInfo[activeView]?.total ?? 0} total records`}</span>
-                </div>
-                {renderAccordionFilters(dueSearch, setDueSearch, 'Customer filters', dueViews[activeView].kind === 'due' ? 'due' : dueViews[activeView].kind)}
+              <>
                 <ListStatusCountsBar
                   counts={duePageInfo[activeView]?.statusCounts}
                   records={visibleDueRecords}
                   kind={dueViews[activeView].kind === 'due' ? 'master' : dueViews[activeView].kind}
                   loading={dueLoading}
+                  variant="cards"
                 />
-                {dueError && <p className="form-alert error" role="alert">{dueError}</p>}
+                <section className="panel customer-list-panel">
+                  <div className="panel-header">
+                    <h3>{dueViews[activeView].label}</h3>
+                    <span>{dueLoading ? 'Loading…' : `${duePageInfo[activeView]?.total ?? 0} total records`}</span>
+                  </div>
+                  {renderAccordionFilters(dueSearch, setDueSearch, 'Customer filters', dueViews[activeView].kind === 'due' ? 'due' : dueViews[activeView].kind)}
+                  {dueError && <p className="form-alert error" role="alert">{dueError}</p>}
                 {dueIssues.length > 0 && (
                   <details className="form-alert info data-issues">
                     <summary>{dueIssues.length} vehicle{dueIssues.length === 1 ? ' is' : 's are'} excluded because the sale date is missing or invalid</summary>
@@ -226,6 +231,7 @@ export default function CustomerListsPanel(props) {
                 })}
                 {duePageInfo[activeView]?.hasMore && <div className="list-pagination"><button type="button" className="outline-btn" disabled={dueLoading || dueLoadingMore[activeView]} onClick={loadMoreDueData}>{dueLoadingMore[activeView] ? 'Loading…' : 'Load 50 More'}</button></div>}
               </section>
+              </>
             ) : (
             <section className="panel customer-list-panel">
               <div className="panel-header">

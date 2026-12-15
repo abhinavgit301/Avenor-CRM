@@ -83,6 +83,13 @@ export default function MasterCallListPanel(props) {
                 </div>
               </form>
             )}
+            <ListStatusCountsBar
+              counts={masterListPageInfo.statusCounts}
+              records={masterRecords}
+              kind="master"
+              loading={masterListLoading}
+              variant="cards"
+            />
             <section className="panel customer-list-panel master-list-panel">
               <div className="panel-header">
                 <h3>Master call list</h3>
@@ -171,12 +178,6 @@ export default function MasterCallListPanel(props) {
                   </div>
                 </div>
               )}
-              <ListStatusCountsBar
-                counts={masterListPageInfo.statusCounts}
-                records={masterRecords}
-                kind="master"
-                loading={masterListLoading}
-              />
               {renderMasterCallTable(masterRecords, masterListLoading, {
                 emptyMessage: 'No matching customers found. Try adjusting or clearing the active filters.',
               })}
