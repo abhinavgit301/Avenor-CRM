@@ -158,6 +158,21 @@ export default function MasterCallListPanel(props) {
                         ))}
                       </select>
                     </label>
+                    <label>
+                      Contact status
+                      <select
+                        aria-label="Filter by contact status"
+                        value={masterListContactFilter}
+                        onChange={(event) => setMasterListContactFilter(event.target.value)}
+                      >
+                        <option value="">All contact statuses</option>
+                        <option value="Not contacted">Not contacted</option>
+                        <option value="Follow-up">Follow-up</option>
+                        <option value="Appointment">Appointment</option>
+                        <option value="Contacted">Contacted</option>
+                        <option value="Already serviced">Already serviced</option>
+                      </select>
+                    </label>
                     <button
                       type="button"
                       className="outline-btn master-list-clear-filters"
@@ -178,21 +193,6 @@ export default function MasterCallListPanel(props) {
                       onChange={changeMasterDateFilter}
                       showViewSelector={false}
                     />
-                    <label>
-                      Contact status
-                      <select
-                        aria-label="Filter by contact status"
-                        value={masterListContactFilter}
-                        onChange={(event) => setMasterListContactFilter(event.target.value)}
-                      >
-                        <option value="">All contact statuses</option>
-                        <option value="Not contacted">Not contacted</option>
-                        <option value="Follow-up">Follow-up</option>
-                        <option value="Appointment">Appointment</option>
-                        <option value="Contacted">Contacted</option>
-                        <option value="Already serviced">Already serviced</option>
-                      </select>
-                    </label>
                   </div>
                 </div>
               )}

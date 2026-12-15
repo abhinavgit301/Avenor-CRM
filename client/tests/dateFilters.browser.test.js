@@ -97,7 +97,7 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
       const primaryFilters = filters.locator('.master-list-primary-filters');
       assert.deepEqual(
         await primaryFilters.locator('label').evaluateAll((labels) => labels.map((label) => label.firstChild.textContent.trim())),
-        ['Search customers', 'Due category', 'Repair type'],
+        ['Search customers', 'Due category', 'Repair type', 'Contact status'],
       );
       assert.equal(await primaryFilters.getByRole('button', { name: 'Clear filters' }).count(), 1);
       const dateSelect = filters.locator('.master-list-date-filters').getByLabel('Date', { exact: true });
@@ -112,6 +112,7 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
         primaryFilters.locator('input[type="search"]').boundingBox(),
         primaryFilters.locator('select').nth(0).boundingBox(),
         primaryFilters.locator('select').nth(1).boundingBox(),
+        primaryFilters.locator('select').nth(2).boundingBox(),
         primaryFilters.getByRole('button', { name: 'Clear filters' }).boundingBox(),
       ]);
       assert.ok(primaryControlRects.every((rect) => rect

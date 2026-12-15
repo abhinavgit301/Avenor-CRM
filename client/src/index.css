@@ -1334,8 +1334,8 @@ tbody tr:hover td { background: #fafbfb; }
 .master-list-panel { width: calc(100% + calc(var(--crm-density-scale, 1) * 40px)); margin-left: calc(var(--crm-density-scale, 1) * -20px); }
 .master-list-filters { display: grid; grid-template-columns: minmax(0, 1fr); gap: calc(var(--crm-density-scale, 1) * 10px); margin: 0 0 calc(var(--crm-density-scale, 1) * 14px); }
 .master-list-filter-row { display: grid; align-items: end; gap: calc(var(--crm-density-scale, 1) * 10px); }
-.master-list-primary-filters { grid-template-columns: minmax(calc(var(--crm-density-scale, 1) * 240px), 1.7fr) repeat(2, minmax(calc(var(--crm-density-scale, 1) * 145px), 1fr)) auto; }
-.master-list-primary-filters.has-cre-filter { grid-template-columns: minmax(calc(var(--crm-density-scale, 1) * 210px), 1.7fr) repeat(3, minmax(calc(var(--crm-density-scale, 1) * 130px), 1fr)) auto; }
+.master-list-primary-filters { grid-template-columns: minmax(calc(var(--crm-density-scale, 1) * 220px), 1.6fr) repeat(3, minmax(calc(var(--crm-density-scale, 1) * 130px), 1fr)) auto; }
+.master-list-primary-filters.has-cre-filter { grid-template-columns: minmax(calc(var(--crm-density-scale, 1) * 195px), 1.6fr) repeat(4, minmax(calc(var(--crm-density-scale, 1) * 120px), 1fr)) auto; }
 .master-list-primary-filters > label { display: grid; min-width: 0; gap: calc(var(--crm-density-scale, 1) * 4px); color: #566469; font-size: calc(var(--crm-density-scale, 1) * 0.7rem); font-weight: 600; line-height: 1.2; }
 .master-list-date-filters { display: flex; flex-wrap: wrap; align-items: end; justify-content: flex-start; gap: calc(var(--crm-density-scale, 1) * 10px); }
 .master-list-date-filters .date-component-filter { flex: 0 0 auto; width: auto; }
