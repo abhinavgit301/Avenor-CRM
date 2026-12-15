@@ -38,6 +38,7 @@ import { lockPhysicalVehicles } from '../utils/physicalVehicleMilestones.js';
 import { lockCallableVehicle } from '../utils/deactivationEligibility.js';
 import { traceDashboardPhase } from '../utils/dashboardTrace.js';
 import { freeServiceCallStatus, warrantyDisplayCallsWhere } from '../utils/listCallStatus.js';
+import { normalizeContactStatusLabel, VALID_CONTACT_STATUSES } from '../utils/masterCallListFilters.js';
 import { readByIdBatches } from '../utils/readByIdBatches.js';
 import { latestWorkshopVisitOrderBy } from '../utils/workshopVisitOrdering.js';
 import { workflowVisibilityWhere } from './serviceListsController.js';
@@ -953,6 +954,28 @@ async function loadCrePerformanceSummary(req, res) {
   });
 }
 
+export async function applyCallFollowUpTransition(transaction, { open, followUpAt, customerId, callSource, creId, data }) {
+  let followUp = null;
+  if (followUpAt) {
+    if (open.length) {
+      const sameDay = zonedDateKey(open[0].followUpAt) === zonedDateKey(followUpAt);
+      const duplicates = open.slice(1).map((entry) => entry.id);
+      if (sameDay) {
+        followUp = await transaction.followUp.update({ where: { id: open[0].id }, data });
+      } else {
+        await transaction.followUp.update({ where: { id: open[0].id }, data: { status: 'rescheduled' } });
+        followUp = await transaction.followUp.create({ data: { customerId, source: callSource, creId, ...data } });
+      }
+      if (duplicates.length) await transaction.followUp.updateMany({ where: { id: { in: duplicates } }, data: { status: 'completed' } });
+    } else {
+      followUp = await transaction.followUp.create({ data: { customerId, source: callSource, creId, ...data } });
+    }
+  } else if (open.length) {
+    await transaction.followUp.updateMany({ where: { id: { in: open.map((entry) => entry.id) } }, data: { status: 'completed' } });
+  }
+  return followUp;
+}
+
 export async function createCallLog(req, res) {
   const validation = validateCallLogPayload(req.body);
   if (validation.error) return res.status(400).json({ message: validation.error });
@@ -1046,19 +1069,8 @@ export async function createCallLog(req, res) {
     };
     const open = await transaction.followUp.findMany({ where: openWhere, orderBy: { createdAt: 'asc' } });
 
-    let followUp = null;
-    if (followUpAt) {
-      const data = { followUpAt, category: outcome, notes, vehicleId, ccmId, milestoneId };
-      if (open.length) {
-        followUp = await transaction.followUp.update({ where: { id: open[0].id }, data });
-        const duplicates = open.slice(1).map((entry) => entry.id);
-        if (duplicates.length) await transaction.followUp.updateMany({ where: { id: { in: duplicates } }, data: { status: 'completed' } });
-      } else {
-        followUp = await transaction.followUp.create({ data: { customerId, source: callSource, creId, ...data } });
-      }
-    } else if (open.length) {
-      await transaction.followUp.updateMany({ where: { id: { in: open.map((entry) => entry.id) } }, data: { status: 'completed' } });
-    }
+    const data = { followUpAt, category: outcome, notes, vehicleId, ccmId, milestoneId };
+    const followUp = await applyCallFollowUpTransition(transaction, { open, followUpAt, customerId, callSource, creId, data });
 
     const serviceStatus = statusForServiceCall(outcome, followUpAt);
     if ((isServiceContactStatusEnabled() || outcome === 'ALREADY_SERVICED' || callOrigin === 'PROFILE')
@@ -1305,12 +1317,21 @@ async function addFollowUpSaleDates(followUps, user, db, now = new Date()) {
   });
 }
 
-async function listWarrantyFollowUpsByContactStatus(where, user, contactStatus, pagination, db = prisma) {
+function followUpQueueContactStatus(followUp, source) {
+  if (followUp?.status === 'rescheduled') return 'Follow-up';
+  let raw = 'Not contacted';
+  if (source === 'WARRANTY') raw = followUp.contactStatus || 'Not contacted';
+  else if (source === 'FREE_SERVICE') raw = followUp.callStatus || 'Not contacted';
+  else raw = followUp.serviceRecord?.status || 'pending';
+  const label = normalizeContactStatusLabel(raw);
+  return label === 'Follow-up' ? 'Not contacted' : label;
+}
+
+async function listFollowUpsByContactStatus(where, user, source, contactStatus, includeServiceRecords, pagination, db = prisma) {
   const limit = pagination.hasPagination ? pagination.limit : 200;
   const offset = pagination.hasPagination ? pagination.offset : 0;
   const orderBy = [{ followUpAt: 'asc' }, { id: 'asc' }];
   const now = new Date();
-  const timeZone = getWorkshopTimezone();
   const records = [];
   let total = 0;
   let scanned = 0;
@@ -1325,9 +1346,16 @@ async function listWarrantyFollowUpsByContactStatus(where, user, contactStatus, 
       take: batchSize,
     });
     if (!batch.length) break;
-    const contactRows = await addWarrantyContactStatus(batch, user, now, db);
-    for (const followUp of contactRows) {
-      if (followUp.contactStatus !== contactStatus) continue;
+    let enriched = source === 'WARRANTY'
+      ? await addWarrantyContactStatus(batch, user, now, db)
+      : source === 'FREE_SERVICE' && includeServiceRecords
+        ? await addFreeServiceCallStatus(batch, user, db)
+        : batch.map(includeFormerFollowUpCre);
+    if (includeServiceRecords && source === 'SERVICE') {
+      enriched = await addServiceRecordsToFollowUps(enriched, user, db);
+    }
+    for (const followUp of enriched) {
+      if (followUpQueueContactStatus(followUp, source) !== contactStatus) continue;
       if (total >= offset && records.length < limit) records.push(followUp);
       total += 1;
     }
@@ -1345,7 +1373,7 @@ async function listWarrantyFollowUpsByContactStatus(where, user, contactStatus, 
   };
 }
 
-async function listFollowUpsByDateComponents(where, user, source, contactStatus, pagination, filters, db) {
+async function listFollowUpsByDateComponents(where, user, source, contactStatus, includeServiceRecords, pagination, filters, db) {
   const limit = pagination.hasPagination ? pagination.limit : 200;
   const offset = pagination.hasPagination ? pagination.offset : 0;
   if (impossibleDateComponents(filters)) {
@@ -1377,9 +1405,14 @@ async function listFollowUpsByDateComponents(where, user, source, contactStatus,
       let batch = await db.followUp.findMany({ where: batchWhere, include: FOLLOW_UP_INCLUDE, orderBy });
       batch = source === 'WARRANTY'
         ? await addWarrantyContactStatus(batch, user, now, db)
-        : batch.map(includeFormerFollowUpCre);
+        : source === 'FREE_SERVICE' && (includeServiceRecords || contactStatus)
+          ? await addFreeServiceCallStatus(batch, user, db)
+          : batch.map(includeFormerFollowUpCre);
+      if (source === 'SERVICE' && (includeServiceRecords || contactStatus)) {
+        batch = await addServiceRecordsToFollowUps(batch, user, db);
+      }
       for (const row of batch) {
-        if (source === 'WARRANTY' && contactStatus && row.contactStatus !== contactStatus) continue;
+        if (contactStatus && followUpQueueContactStatus(row, source) !== contactStatus) continue;
         if (total >= offset && records.length < limit) records.push(row);
         total += 1;
       }
@@ -1492,7 +1525,7 @@ async function loadListFollowUps(req, res, db, { includeServiceRecords = true, n
     return res.status(400).json({ message: 'graceStatus is not supported.' });
   }
   const contactStatus = String(req.query.contactStatus || '').trim();
-  if (contactStatus && !['Contacted', 'Not contacted'].includes(contactStatus)) {
+  if (contactStatus && !VALID_CONTACT_STATUSES.includes(contactStatus)) {
     return res.status(400).json({ message: 'contactStatus is not supported.' });
   }
   for (const [fromKey, toKey] of [['saleFrom', 'saleTo'], ['dueFrom', 'dueTo'], ['expiryFrom', 'expiryTo'], ['followUpFrom', 'followUpTo']]) {
@@ -1549,7 +1582,7 @@ async function loadListFollowUps(req, res, db, { includeServiceRecords = true, n
   if (componentRange) extraConditions.push({ followUpAt: componentRange });
   let where = {
     ...visibility,
-    status: 'pending',
+    status: { in: ['pending', 'rescheduled'] },
     ...(source ? { source } : {}),
     ...(!source && normalizeRole(req.user.role) === 'CRE' ? { source: { in: allowedServiceSources(req.user) } } : {}),
     ...(extraConditions.length || visibility.AND ? {
@@ -1558,23 +1591,17 @@ async function loadListFollowUps(req, res, db, { includeServiceRecords = true, n
   };
   if (hasDateComponents(components.filters)) {
     const result = await traceDashboardPhase(req.navigationTrace, 'followup_date_filter', () => listFollowUpsByDateComponents(
-      where, req.user, source, contactStatus, pagination, components.filters, db,
+      where, req.user, source, contactStatus, includeServiceRecords, pagination, components.filters, db,
     ));
-    if (includeServiceRecords && source === 'SERVICE') {
-      result.followUps = await addServiceRecordsToFollowUps(result.followUps, req.user, db);
-    }
-    if (includeServiceRecords && source === 'FREE_SERVICE') {
-      result.followUps = await addFreeServiceCallStatus(result.followUps, req.user, db);
-    }
     return res.json(result);
   }
   if ((!source || source === 'FREE_SERVICE') && canAccessServiceSource(req.user, 'FREE_SERVICE')) {
     where = await traceDashboardPhase(req.navigationTrace, 'followup_eligibility', () =>
       excludeIneligibleFreeServiceFollowUps(where, req.user, db));
   }
-  if (source === 'WARRANTY' && contactStatus) {
+  if (contactStatus && ['WARRANTY', 'FREE_SERVICE', 'SERVICE'].includes(source)) {
     const result = await traceDashboardPhase(req.navigationTrace, 'followup_contact_filter', () =>
-      listWarrantyFollowUpsByContactStatus(where, req.user, contactStatus, pagination, db));
+      listFollowUpsByContactStatus(where, req.user, source, contactStatus, includeServiceRecords, pagination, db));
     if (!result.hasPagination) return res.json({ followUps: result.records });
     return res.json({
       followUps: result.records,

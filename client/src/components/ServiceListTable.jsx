@@ -44,10 +44,14 @@ const ServiceListRow = memo(function ServiceListRow({
       <td>{record.lastCall ? `${formatDate(record.lastCall.createdAt)} · ${formatOutcome(record.lastCall.outcome)}` : '—'}</td>
       <td>
         {(() => {
+          const isRescheduled = followUpQueue && record.followUpStatus === 'rescheduled';
           const badge = contactStatusBadge(
-            isFree
-              ? (record.callStatus || record.contactStatus)
-              : (record.contactStatus || record.status),
+            isRescheduled
+              ? 'follow-up'
+              : isFree
+                ? (record.callStatus || record.contactStatus)
+                : (record.contactStatus || record.status),
+            { followUpQueue: followUpQueue && !isRescheduled },
           );
           return <span className={`badge ${badge.className}`}>{badge.label}</span>;
         })()}

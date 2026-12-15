@@ -548,3 +548,24 @@ test('flag ON: a selected id that cannot be built fails loudly, is not cached, a
   const second = await attempt();
   assert.equal(second.error?.code, 'MASTER_CALL_LIST_PAGE_INCOMPLETE', 'failure was not cached');
 });
+
+test('buildMasterCallListPageSql supports all valid contactStatus filters', () => {
+  const user = { id: 'admin-1', role: 'ADMIN' };
+  const pagination = { limit: 50, offset: 0 };
+  const expectedSql = {
+    'Not contacted': 'e.status_rank = 0',
+    'Follow-up': 'e.status_rank = 1',
+    Appointment: "e.effective_status = 'appointment'",
+    Contacted: "e.effective_status = 'contacted'",
+    'Already serviced': 'e.status_rank = 3',
+  };
+  for (const [contactStatus, snippet] of Object.entries(expectedSql)) {
+    const built = buildMasterCallListPageSql({
+      user,
+      filters: { contactStatus },
+      pagination,
+      timeZone: 'Asia/Kolkata',
+    });
+    assert.ok(built.text.includes(snippet), `expected SQL to include ${snippet} for ${contactStatus}`);
+  }
+});

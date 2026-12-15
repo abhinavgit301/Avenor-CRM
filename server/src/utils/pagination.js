@@ -1,3 +1,5 @@
+import { normalizeContactStatusLabel, VALID_CONTACT_STATUSES } from './masterCallListFilters.js';
+
 export const MAX_PAGE_SIZE = 50;
 
 export function parsePagination(query = {}, fallbackLimit = MAX_PAGE_SIZE) {
@@ -101,7 +103,7 @@ export function filterServiceListRecords(records, query = {}) {
   }
   if (milestone && !['1', '2', '3'].includes(milestone)) return { error: 'milestone must be 1, 2, or 3.' };
   if (graceStatus && !['active', 'upcoming', 'grace', 'expired'].includes(graceStatus)) return { error: 'graceStatus is not supported.' };
-  if (contactStatus && !['Contacted', 'Not contacted', 'Follow-up', 'Appointment', 'Already serviced'].includes(contactStatus)) {
+  if (contactStatus && !VALID_CONTACT_STATUSES.includes(contactStatus)) {
     return { error: 'contactStatus is not supported.' };
   }
   if (followUpStatus && !['scheduled', 'notScheduled'].includes(followUpStatus)) return { error: 'followUpStatus is not supported.' };
@@ -128,9 +130,10 @@ export function filterServiceListRecords(records, query = {}) {
     if (milestone && String(record.milestone) !== milestone) return false;
     if (graceStatus === 'active' ? !['upcoming', 'grace'].includes(record.graceStatus) : graceStatus && record.graceStatus !== graceStatus) return false;
     if (contactStatus) {
+      const resolvedContactStatus = record.contactStatus || normalizeContactStatusLabel(record.status);
       if (contactStatus === 'Contacted') {
-        if (!record.contactStatus || record.contactStatus === 'Not contacted') return false;
-      } else if (record.contactStatus !== contactStatus) {
+        if (!resolvedContactStatus || resolvedContactStatus === 'Not contacted') return false;
+      } else if (resolvedContactStatus !== contactStatus) {
         return false;
       }
     }

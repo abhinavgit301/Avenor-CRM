@@ -103,7 +103,7 @@ export function buildMasterCallListNeighborsSql(params) {
   const role = upper(user?.role);
   if (!filters || typeof filters !== 'object' || Array.isArray(filters)
     || !options || typeof options !== 'object' || Array.isArray(options) || options.fixture != null
-    || Object.keys(filters).some((key) => !['creId', 'dueCategory', 'repairType', 'search'].includes(key))) {
+    || Object.keys(filters).some((key) => !['creId', 'dueCategory', 'repairType', 'contactStatus', 'search'].includes(key))) {
     throw new Error('Unsupported master list navigation request.');
   }
   const validated = validateMasterCallListFilters(filters);
@@ -164,7 +164,7 @@ function buildMasterCallListSql({
     }
   }
 
-  const { creId = '', dueCategory = '', repairType = '', search = '' } = filters;
+  const { creId = '', dueCategory = '', repairType = '', contactStatus = '', search = '' } = filters;
   const wantsDue = dueCategory === '6m' || dueCategory === '1y' || dueCategory === 'allDue';
   const wantsPastDue = dueCategory === 'pastDue';
   const needVisits = wantsDue || wantsPastDue || Boolean(repairType) || Boolean(search);
@@ -270,6 +270,23 @@ function buildMasterCallListSql({
     // allocation-queue records carry the raw allocation serviceType, not a classified type.
     queueConditions.push(`q.type_raw = ${repairParam}`);
   }
+  if (contactStatus) {
+    if (contactStatus === 'Not contacted') {
+      masterConditions.push(`e.status_rank = 0`);
+    } else if (contactStatus === 'Follow-up') {
+      masterConditions.push(`e.status_rank = 1`);
+      queueConditions.push('false');
+    } else if (contactStatus === 'Appointment') {
+      masterConditions.push(`e.effective_status = 'appointment'`);
+      queueConditions.push('false');
+    } else if (contactStatus === 'Contacted') {
+      masterConditions.push(`e.effective_status = 'contacted'`);
+      queueConditions.push('false');
+    } else if (contactStatus === 'Already serviced') {
+      masterConditions.push(`e.status_rank = 3`);
+      queueConditions.push('false');
+    }
+  }
   if (search) {
     masterConditions.push(`(${hit('e.customer_name')} OR ${hit('e.mobile_eff')} OR ${hit('e.vin')} OR ${hit('e.reg_eff')} OR COALESCE(e.ro_hit, false))`);
     queueConditions.push(`(${hit('q.vin')} OR ${hit('q.reg')})`);
@@ -302,7 +319,7 @@ function buildMasterCallListSql({
   const monthlyLateral = needMonthly ? 'LEFT JOIN latest_entry mon ON mon."vehicleId" = v.id' : '';
   const allocationLateral = needAllocation ? 'LEFT JOIN latest_allocation al ON al."vehicleId" = v.id' : '';
 
-  const statusRankSql = `(CASE COALESCE(
+  const effectiveStatusSql = `COALESCE(
     CASE
       WHEN v.id IS NOT NULL AND (${bind(String(isServiceContactStatusEnabled()))}::boolean OR v."serviceContactStatus" = 'serviced')
         THEN COALESCE(NULLIF(v."serviceContactStatus", ''), 'pending')
@@ -310,7 +327,8 @@ function buildMasterCallListSql({
     END,
     NULLIF(c.status, ''),
     'pending'
-  )
+  )`;
+  const statusRankSql = `(CASE ${effectiveStatusSql}
     WHEN 'pending' THEN 0
     WHEN 'follow-up' THEN 1
     WHEN 'contacted' THEN 2
@@ -320,6 +338,7 @@ function buildMasterCallListSql({
   END)`;
   const enrichedColumns = [
     'c.id', 'c."createdAt" AS created_at', 'c."ownerUserId" AS owner', 'c."customerName" AS customer_name', 'c.vin',
+    `${effectiveStatusSql} AS effective_status`,
     `${statusRankSql} AS status_rank`,
     wantsDue ? `${dueCategorySql} AS due_category` : 'NULL::text AS due_category',
     wantsPastDue ? `${dueUtcSql} AS due_utc` : 'NULL::timestamp AS due_utc',

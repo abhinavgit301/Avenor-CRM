@@ -277,10 +277,10 @@ test('date filters operate across the four list UIs', { skip: !browserPath, time
           const contactStatusSelect = warrantyRow.locator('label').filter({ hasText: /^Contact status/ }).locator('select');
           const controlRects = await Promise.all([
             warrantyRow.getByLabel('Search by customer name, mobile, VIN or registration').boundingBox(),
-            contactStatusSelect.boundingBox(),
             warrantyRow.getByLabel('Date', { exact: true }).boundingBox(),
             warrantyRow.getByLabel('Month', { exact: true }).boundingBox(),
             warrantyRow.getByLabel('Year', { exact: true }).boundingBox(),
+            contactStatusSelect.boundingBox(),
             warrantyRow.getByRole('button', { name: 'Clear filters' }).boundingBox(),
           ]);
           assert.ok(controlRects.every((rect) => rect && Math.abs(rect.y - controlRects[0].y) < 6));

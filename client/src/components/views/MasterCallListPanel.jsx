@@ -24,6 +24,7 @@ export default function MasterCallListPanel(props) {
     masterListMessage,
     masterListPageInfo,
     masterListRepairFilter,
+    masterListContactFilter,
     masterListSearch,
     masterListTeam,
     masterDateFilters,
@@ -36,6 +37,7 @@ export default function MasterCallListPanel(props) {
     setMasterListCreFilter,
     setMasterListDueFilter,
     setMasterListRepairFilter,
+    setMasterListContactFilter,
     setMasterListSearch,
     setMasterListTeam,
     submitMasterEntry,
@@ -159,12 +161,13 @@ export default function MasterCallListPanel(props) {
                     <button
                       type="button"
                       className="outline-btn master-list-clear-filters"
-                      disabled={!masterListSearch && !masterListCreFilter && !masterListDueFilter && !masterListRepairFilter && !Object.values(masterDateFilters).some(Boolean)}
+                      disabled={!masterListSearch && !masterListCreFilter && !masterListDueFilter && !masterListRepairFilter && !masterListContactFilter && !Object.values(masterDateFilters).some(Boolean)}
                       onClick={() => {
                         setMasterListSearch('');
                         setMasterListCreFilter('');
                         setMasterListDueFilter('');
                         setMasterListRepairFilter('');
+                        setMasterListContactFilter('');
                         changeMasterDateFilter(null, '');
                       }}
                     >Clear filters</button>
@@ -175,6 +178,21 @@ export default function MasterCallListPanel(props) {
                       onChange={changeMasterDateFilter}
                       showViewSelector={false}
                     />
+                    <label>
+                      Contact status
+                      <select
+                        aria-label="Filter by contact status"
+                        value={masterListContactFilter}
+                        onChange={(event) => setMasterListContactFilter(event.target.value)}
+                      >
+                        <option value="">All contact statuses</option>
+                        <option value="Not contacted">Not contacted</option>
+                        <option value="Follow-up">Follow-up</option>
+                        <option value="Appointment">Appointment</option>
+                        <option value="Contacted">Contacted</option>
+                        <option value="Already serviced">Already serviced</option>
+                      </select>
+                    </label>
                   </div>
                 </div>
               )}

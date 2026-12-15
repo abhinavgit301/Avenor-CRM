@@ -335,4 +335,18 @@ test('Free Service call status requires an answered attempt for that milestone',
   await getFreeServiceList({ user: { id: 'free-call-status-test', role: 'CCM', ccmId: 'ccm-test' }, query: {} }, later);
   assert.equal(later.body.records.find((record) => record.milestone === 1).callStatus, 'Contacted');
   assert.equal(later.body.records.find((record) => record.milestone === 2).callStatus, 'Follow-up');
+
+  const followUpOnly = mockResponse();
+  await getFreeServiceList({
+    user: { id: 'free-call-status-test', role: 'CCM', ccmId: 'ccm-test' },
+    query: { contactStatus: 'Follow-up' },
+  }, followUpOnly);
+  assert.deepEqual(followUpOnly.body.records.map((r) => r.milestone), [2]);
+
+  const invalidStatus = mockResponse();
+  await getFreeServiceList({
+    user: { id: 'free-call-status-test', role: 'CCM', ccmId: 'ccm-test' },
+    query: { contactStatus: 'Invalid status' },
+  }, invalidStatus);
+  assert.equal(invalidStatus.statusCode, 400);
 });

@@ -102,16 +102,6 @@ function AccordionFiltersBase({
             </select>
           </label>
         </>}
-        {(isFree || isWarranty) && <label>Contact status
-          <select value={filters.contactStatus || ''} onChange={(event) => onFilterChange('contactStatus', event.target.value)}>
-            <option value="">All contact statuses</option>
-            <option value="Not contacted">Not contacted</option>
-            <option value="Follow-up">Follow-up</option>
-            <option value="Appointment">Appointment</option>
-            <option value="Contacted">Contacted</option>
-            <option value="Already serviced">Already serviced</option>
-          </select>
-        </label>}
         {(isFree || isWarranty) && currentRole === 'CCM' && <label>Assigned CRE
           <select value={filters.assigneeId || ''} onChange={(event) => onFilterChange('assigneeId', event.target.value)}>
             <option value="">All CREs</option>
@@ -131,6 +121,22 @@ function AccordionFiltersBase({
             onChange={onDateFilterChange}
             showViewSelector={!isFollowUpService && !isFollowUpWarranty}
           />
+        )}
+        {!hasSeparateFollowUpDateRow && (
+          <label>Contact status
+            <select
+              aria-label="Filter by contact status"
+              value={filters.contactStatus || ''}
+              onChange={(event) => onFilterChange('contactStatus', event.target.value)}
+            >
+              <option value="">All contact statuses</option>
+              <option value="Not contacted">Not contacted</option>
+              <option value="Follow-up">Follow-up</option>
+              <option value="Appointment">Appointment</option>
+              <option value="Contacted">Contacted</option>
+              <option value="Already serviced">Already serviced</option>
+            </select>
+          </label>
         )}
         <button
           type="button"
@@ -153,6 +159,20 @@ function AccordionFiltersBase({
             onChange={onDateFilterChange}
             showViewSelector={false}
           />
+          <label>Contact status
+            <select
+              aria-label="Filter by contact status"
+              value={filters.contactStatus || ''}
+              onChange={(event) => onFilterChange('contactStatus', event.target.value)}
+            >
+              <option value="">All contact statuses</option>
+              <option value="Not contacted">Not contacted</option>
+              <option value="Follow-up">Follow-up</option>
+              <option value="Appointment">Appointment</option>
+              <option value="Contacted">Contacted</option>
+              <option value="Already serviced">Already serviced</option>
+            </select>
+          </label>
         </div>
       )}
     </div>

@@ -182,6 +182,7 @@ export function masterListQuery(filters) {
   if (filters.creId) params.set('creId', filters.creId);
   if (filters.dueCategory) params.set('dueCategory', filters.dueCategory);
   if (filters.repairType) params.set('repairType', filters.repairType);
+  if (filters.contactStatus) params.set('contactStatus', filters.contactStatus);
   for (const key of ['dateYear', 'dateMonth', 'dateDay']) {
     if (filters[key]) params.set(key, filters[key]);
   }
@@ -198,12 +199,13 @@ export const EMPTY_BUYER_FORM = {
   pin: '',
 };
 
-export function contactStatusBadge(status) {
+export function contactStatusBadge(status, { followUpQueue = false } = {}) {
   const key = String(status || '').trim().toLowerCase();
   if (key === 'serviced' || key === 'already serviced') {
     return { label: 'Already serviced', className: 'badge-success' };
   }
   if (key === 'follow-up') {
+    if (followUpQueue) return { label: 'Not contacted', className: 'badge-neutral' };
     return { label: 'Follow-up', className: 'badge-warning' };
   }
   if (key === 'appointment') {

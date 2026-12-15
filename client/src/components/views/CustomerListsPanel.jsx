@@ -156,10 +156,14 @@ export default function CustomerListsPanel(props) {
                         const dueValue = followUp.source === 'FREE_SERVICE' ? followUp.milestone?.dueDate : followUp.source === 'WARRANTY' ? null : record?.dueDate;
                         const typeLabel = followUp.source === 'FREE_SERVICE' ? `Free service ${followUp.milestone?.milestone ?? ''}`.trim() : followUp.source === 'WARRANTY' ? 'Warranty' : record?.type;
                         const lastCall = followUp.lastCall || record?.lastCall;
+                        const isRescheduled = followUp.status === 'rescheduled';
                         const statusBadge = contactStatusBadge(
-                          record?.status
-                            || followUp.contactStatus
-                            || (lastCall ? 'Contacted' : 'Not contacted'),
+                          isRescheduled
+                            ? 'follow-up'
+                            : (record?.status
+                              || followUp.contactStatus
+                              || (lastCall ? 'Contacted' : 'Not contacted')),
+                          { followUpQueue: !isRescheduled },
                         );
                         return (
                           <tr key={followUp.id}>

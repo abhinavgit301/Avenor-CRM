@@ -266,6 +266,7 @@ function App() {
   const [masterListCreFilter, setMasterListCreFilter] = useState('');
   const [masterListDueFilter, setMasterListDueFilter] = useState('');
   const [masterListRepairFilter, setMasterListRepairFilter] = useState('');
+  const [masterListContactFilter, setMasterListContactFilter] = useState('');
   const [masterDateFilters, setMasterDateFilters] = useState({});
   const [followUpDateFilters, setFollowUpDateFilters] = useState({});
   const [workshopTimeZone, setWorkshopTimeZone] = useState('Asia/Kolkata');
@@ -813,6 +814,7 @@ function App() {
         creId: masterListCreFilter,
         dueCategory: masterListDueFilter,
         repairType: masterListRepairFilter,
+        contactStatus: masterListContactFilter,
         ...masterDateFilters,
         ccmId: ['ADMIN', 'GM'].includes(currentRole) ? masterListTeam : '',
       }, { offset: masterListPageInfo.offset + 50, append: true });
@@ -828,6 +830,7 @@ function App() {
       creId: masterListCreFilter,
       dueCategory: masterListDueFilter,
       repairType: masterListRepairFilter,
+      contactStatus: masterListContactFilter,
       ...masterDateFilters,
       ccmId: ['ADMIN', 'GM'].includes(currentRole) ? masterListTeam : '',
     };
@@ -855,6 +858,7 @@ function App() {
       creId: '',
       dueCategory: masterListDueFilter,
       repairType: masterListRepairFilter,
+      contactStatus: masterListContactFilter,
       ...masterDateFilters,
       ccmId,
     });
@@ -918,6 +922,7 @@ function App() {
         creId: masterListCreFilter,
         dueCategory: masterListDueFilter,
         repairType: masterListRepairFilter,
+        contactStatus: masterListContactFilter,
         ...masterDateFilters,
       });
       setMasterEntryForm({
@@ -1573,6 +1578,7 @@ function App() {
           creId: masterListCreFilter,
           dueCategory: masterListDueFilter,
           repairType: masterListRepairFilter,
+          contactStatus: masterListContactFilter,
           ccmId: ['ADMIN', 'GM'].includes(currentRole) ? masterListTeam : '',
         }
         : {
@@ -1715,6 +1721,7 @@ function App() {
               creId: masterListCreFilter,
               dueCategory: masterListDueFilter,
               repairType: masterListRepairFilter,
+              contactStatus: masterListContactFilter,
               ...masterDateFilters,
             }, { throwOnError: true, fresh: alreadyServiced }),
             api.get('/dashboard/summary'),
@@ -1817,10 +1824,10 @@ function App() {
       }
       const sourceKind = source === 'FREE_SERVICE' ? 'free' : source === 'WARRANTY' ? 'warranty' : null;
       const supportedFilters = sourceKind === 'free'
-        ? ['milestone', 'graceStatus', 'assigneeId']
+        ? ['milestone', 'graceStatus', 'contactStatus', 'assigneeId']
         : sourceKind === 'warranty'
           ? ['contactStatus', 'assigneeId']
-          : [];
+          : ['contactStatus'];
       for (const key of supportedFilters) {
         if (serviceListFilters[key]) params.set(key, serviceListFilters[key]);
       }
@@ -2789,6 +2796,7 @@ function App() {
       creId: masterListCreFilter,
       dueCategory: masterListDueFilter,
       repairType: masterListRepairFilter,
+      contactStatus: masterListContactFilter,
       ...masterDateFilters,
       ccmId: ['ADMIN', 'GM'].includes(currentRole) ? masterListTeam : '',
     };
@@ -2797,7 +2805,7 @@ function App() {
       refreshMasterList(filters);
     }, 300);
     return () => window.clearTimeout(timeout);
-  }, [activeView, currentRole, masterListSearch, masterListCreFilter, masterListDueFilter, masterListRepairFilter, masterListTeam, masterDateFilters, refreshMasterList]);
+  }, [activeView, currentRole, masterListSearch, masterListCreFilter, masterListDueFilter, masterListRepairFilter, masterListContactFilter, masterListTeam, masterDateFilters, refreshMasterList]);
   useEffect(() => {
     if (!(activeView in dueViews)) return undefined;
     const signature = JSON.stringify({
@@ -3031,7 +3039,8 @@ function App() {
       lastCall: followUp.lastCall,
       assigneeName: followUp.cre?.name || null,
       assigneeId: followUp.cre?.id || null,
-      followUp: { id: followUp.id, followUpAt: followUp.followUpAt },
+      followUpStatus: followUp.status,
+      followUp: { id: followUp.id, followUpAt: followUp.followUpAt, status: followUp.status },
       callSource: followUp.source,
     };
   }) : [];
@@ -3904,6 +3913,7 @@ function App() {
               masterListMessage={masterListMessage}
               masterListPageInfo={masterListPageInfo}
               masterListRepairFilter={masterListRepairFilter}
+              masterListContactFilter={masterListContactFilter}
               masterListSearch={masterListSearch}
               masterListTeam={masterListTeam}
               masterDateFilters={masterDateFilters}
@@ -3916,6 +3926,7 @@ function App() {
               setMasterListCreFilter={setMasterListCreFilter}
               setMasterListDueFilter={setMasterListDueFilter}
               setMasterListRepairFilter={setMasterListRepairFilter}
+              setMasterListContactFilter={setMasterListContactFilter}
               setMasterListSearch={setMasterListSearch}
               setMasterListTeam={changeMasterListTeam}
               submitMasterEntry={submitMasterEntry}
