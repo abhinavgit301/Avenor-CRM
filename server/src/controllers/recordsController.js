@@ -79,10 +79,7 @@ function summarizeListStatusCounts(records = []) {
 export async function attachLastCallsToRecords(records, user, db = prisma) {
   if (!records?.length || !db?.callLog?.findMany) return records;
   const vehicleIds = [...new Set(records.map((record) => record?.vehicleId).filter(Boolean))];
-  if (!vehicleIds.length) {
-    for (const record of records) record.lastCall = null;
-    return records;
-  }
+  if (!vehicleIds.length) return records;
   const role = normalizeRole(user?.role);
   const visibility = role === 'CCM'
     ? { ccmId: user?.ccmId || 'no-access' }
@@ -99,7 +96,8 @@ export async function attachLastCallsToRecords(records, user, db = prisma) {
   });
   const byVehicleId = new Map(calls.map((call) => [call.vehicleId, { createdAt: call.createdAt, outcome: call.outcome }]));
   for (const record of records) {
-    record.lastCall = record.vehicleId ? (byVehicleId.get(record.vehicleId) || null) : null;
+    const call = record.vehicleId ? byVehicleId.get(record.vehicleId) : null;
+    if (call) record.lastCall = call;
   }
   return records;
 }
@@ -1275,7 +1273,7 @@ export async function loadCallListRecords(
       ...record,
       assigneeName: pageOwnerNames.get(record.assigneeId) || null,
     }));
-    await attachLastCallsToRecords(records, user, db);
+    if (!selectionOnly) await attachLastCallsToRecords(records, user, db);
     const hasMore = pageOptions.offset + records.length < total;
     canonicalRecords.clear();
     canonicalMatches.clear();
@@ -1685,10 +1683,12 @@ export async function loadMasterDueCandidatePage({
         db,
       },
     );
-    for (const { id, createdAt } of page.records) matching.push({ id, createdAt });
+    for (const { id, createdAt, status } of page.records) matching.push({ id, createdAt, status });
   }
-  matching.sort((left, right) => new Date(right.createdAt || 0) - new Date(left.createdAt || 0)
+  matching.sort((left, right) => (MASTER_STATUS_ORDER[left.status] ?? 0) - (MASTER_STATUS_ORDER[right.status] ?? 0)
+    || new Date(right.createdAt || 0) - new Date(left.createdAt || 0)
     || String(left.id).localeCompare(String(right.id)));
+  const statusCounts = summarizeListStatusCounts(matching);
   const total = matching.length;
   const ids = matching.slice(pagination.offset, pagination.offset + pagination.limit).map(({ id }) => id);
   const selectionMs = Date.now() - startedAt - candidatesMs;
@@ -1726,6 +1726,7 @@ export async function loadMasterDueCandidatePage({
   return {
     records: ids.map((id) => byId.get(id)),
     total,
+    statusCounts,
     limit: pagination.limit,
     offset: pagination.offset,
     hasMore: pagination.offset + ids.length < total,

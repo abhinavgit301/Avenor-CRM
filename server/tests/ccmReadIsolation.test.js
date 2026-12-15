@@ -443,9 +443,11 @@ test('paginated Master Call List preserves CCM allocation queue rows', async () 
   const originalMasterFindMany = prisma.masterCallList.findMany;
   const originalUserFindMany = prisma.user.findMany;
   const originalAllocationFindMany = prisma.allocation.findMany;
+  const originalCallLogFindMany = prisma.callLog.findMany;
   prisma.masterCallList.findMany = async () => [masterRow];
   prisma.user.findMany = async () => [];
   prisma.allocation.findMany = async () => allocations;
+  prisma.callLog.findMany = async () => [];
 
   const createResponse = () => ({
     statusCode: 200,
@@ -469,6 +471,7 @@ test('paginated Master Call List preserves CCM allocation queue rows', async () 
     prisma.masterCallList.findMany = originalMasterFindMany;
     prisma.user.findMany = originalUserFindMany;
     prisma.allocation.findMany = originalAllocationFindMany;
+    prisma.callLog.findMany = originalCallLogFindMany;
   }
 });
 
@@ -504,8 +507,10 @@ test('paginated Master Call List still searches repair-order numbers in visit hi
   };
   const originalMasterFindMany = prisma.masterCallList.findMany;
   const originalUserFindMany = prisma.user.findMany;
+  const originalCallLogFindMany = prisma.callLog.findMany;
   prisma.masterCallList.findMany = async () => [row];
   prisma.user.findMany = async () => [];
+  prisma.callLog.findMany = async () => [];
   const res = {
     statusCode: 200,
     status(code) { this.statusCode = code; return this; },
@@ -522,6 +527,7 @@ test('paginated Master Call List still searches repair-order numbers in visit hi
   } finally {
     prisma.masterCallList.findMany = originalMasterFindMany;
     prisma.user.findMany = originalUserFindMany;
+    prisma.callLog.findMany = originalCallLogFindMany;
   }
 });
 

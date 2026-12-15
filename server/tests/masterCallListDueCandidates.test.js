@@ -184,6 +184,7 @@ test('candidate pages match full-scan lifecycle results, scope, filters, canonic
   }];
   const originalMaster = prisma.masterCallList.findMany;
   const originalUser = prisma.user.findMany;
+  const originalCallLog = prisma.callLog.findMany;
   const calls = [];
   function matches(row, condition) {
     if (condition.AND && !condition.AND.every((entry) => matches(row, entry))) return false;
@@ -233,6 +234,7 @@ test('candidate pages match full-scan lifecycle results, scope, filters, canonic
 
   };
   prisma.user.findMany = async () => [{ id: 'cre-a', name: 'Owner A' }, { id: 'cre-b', name: 'Owner B' }];
+  prisma.callLog.findMany = async () => [];
   try {
     for (const user of [{ role: 'CCM', ccmId: 'team-a' }, { role: 'CRE', ccmId: 'team-a', id: 'cre-a' }, { role: 'ADMIN' }]) {
       const where = user.role === 'ADMIN' ? {} : getVisibilityWhere(user);
@@ -279,6 +281,7 @@ test('candidate pages match full-scan lifecycle results, scope, filters, canonic
   } finally {
     prisma.masterCallList.findMany = originalMaster;
     prisma.user.findMany = originalUser;
+    prisma.callLog.findMany = originalCallLog;
   }
 });
 

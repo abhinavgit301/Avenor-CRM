@@ -63,12 +63,14 @@ async function requestCallList({ user, query = {}, rows = [], allocations = [], 
     user: prisma.user.findMany,
     allocation: prisma.allocation.findMany,
     physical: prisma.physicalVehicle.findMany,
+    callLog: prisma.callLog.findMany,
   };
   const calls = { master: [], allocation: [] };
   prisma.masterCallList.findMany = async (args) => { calls.master.push(args); return rows.slice(0, args.take); };
   prisma.user.findMany = async (args) => (args?.where?.role === 'CCM' ? teams : []);
   prisma.allocation.findMany = async (args) => { calls.allocation.push(args); return allocations; };
   prisma.physicalVehicle.findMany = async () => [];
+  prisma.callLog.findMany = async () => [];
   const res = {
     statusCode: 200,
     status(code) { this.statusCode = code; return this; },
@@ -83,6 +85,7 @@ async function requestCallList({ user, query = {}, rows = [], allocations = [], 
     prisma.user.findMany = original.user;
     prisma.allocation.findMany = original.allocation;
     prisma.physicalVehicle.findMany = original.physical;
+    prisma.callLog.findMany = original.callLog;
     if (previousSqlFlag === undefined) delete process.env.MASTER_CALL_LIST_SQL_ENABLED;
     else process.env.MASTER_CALL_LIST_SQL_ENABLED = previousSqlFlag;
   }

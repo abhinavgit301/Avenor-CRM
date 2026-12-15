@@ -10,6 +10,7 @@ test('Service follow-ups include lifecycle fields from an authorized matching Ma
     count: prisma.followUp.count,
     master: prisma.masterCallList.findMany,
     users: prisma.user.findMany,
+    callLog: prisma.callLog.findMany,
   };
   process.env.FOLLOW_UP_CONSISTENT_READS_ENABLED = 'false';
   t.after(() => {
@@ -19,6 +20,7 @@ test('Service follow-ups include lifecycle fields from an authorized matching Ma
     prisma.followUp.count = originals.count;
     prisma.masterCallList.findMany = originals.master;
     prisma.user.findMany = originals.users;
+    prisma.callLog.findMany = originals.callLog;
   });
 
   prisma.followUp.findMany = async () => [{
@@ -39,6 +41,7 @@ test('Service follow-ups include lifecycle fields from an authorized matching Ma
   }];
   prisma.followUp.count = async () => 1;
   prisma.user.findMany = async () => [];
+  prisma.callLog.findMany = async () => [];
   let masterQuery;
   prisma.masterCallList.findMany = async (args) => {
     masterQuery = args;
