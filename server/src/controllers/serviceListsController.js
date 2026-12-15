@@ -23,7 +23,7 @@ import { canAccessServiceSource } from '../utils/creServicePermissions.js';
 import { creCustomerWhere, creVehicleWhere } from '../utils/creAccess.js';
 import { filterServiceListRecords, paginateRecords, parsePagination } from '../utils/pagination.js';
 import { readByIdBatches } from '../utils/readByIdBatches.js';
-import { freeServiceCallStatus, warrantyDisplayCallsWhere } from '../utils/listCallStatus.js';
+import { freeServiceCallStatus, warrantyDisplayCallsWhere, warrantyDisplayContactStatus } from '../utils/listCallStatus.js';
 import { traceDashboardPhase } from '../utils/dashboardTrace.js';
 import { creDueWhere, getVisibilityWhere, loadCallListRecords } from './recordsController.js';
 
@@ -143,19 +143,36 @@ export async function loadFreeServiceList(req, res, { readOnly = false, navigati
   );
   const visibleMilestones = milestones.filter((milestone) => milestone.status === 'pending'
     && isFreeServiceListVisible(milestone.dueDate, today));
-  const allOpenFollowUps = req.query.followUpStatus
-    ? await traceDashboardPhase(trace, 'service_workflow_filters', () => readByIdBatches(visibleMilestones.map(({ id }) => id), (ids) => db.followUp.findMany({
-      where: { ...workflowWhere, source: 'FREE_SERVICE', status: 'pending', milestoneId: { in: ids } },
-      orderBy: { followUpAt: 'asc' },
-      select: { id: true, milestoneId: true, followUpAt: true },
-    })))
-    : [];
+  const allMilestoneIds = visibleMilestones.map(({ id }) => id);
+  const [allOpenFollowUps, allMilestoneCalls] = await Promise.all([
+    req.query.followUpStatus
+      ? traceDashboardPhase(trace, 'service_workflow_filters', () => readByIdBatches(allMilestoneIds, (ids) => db.followUp.findMany({
+        where: { ...workflowWhere, source: 'FREE_SERVICE', status: 'pending', milestoneId: { in: ids } },
+        orderBy: { followUpAt: 'asc' },
+        select: { id: true, milestoneId: true, followUpAt: true },
+      })))
+      : Promise.resolve([]),
+    allMilestoneIds.length
+      ? readByIdBatches(allMilestoneIds, (batch) => db.callLog.findMany({
+        where: { ...workflowWhere, callSource: { in: ['FREE_SERVICE', 'SERVICE'] }, milestoneId: { in: batch } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: { vehicleId: true, milestoneId: true, outcome: true, createdAt: true },
+      }))
+      : Promise.resolve([]),
+  ]);
+  const callsByMilestone = new Map();
+  for (const call of allMilestoneCalls) {
+    const key = `${call.vehicleId}\u0000${call.milestoneId}`;
+    if (!callsByMilestone.has(key)) callsByMilestone.set(key, []);
+    callsByMilestone.get(key).push(call);
+  }
   const openFollowUpByMilestone = latestBy(allOpenFollowUps, 'milestoneId');
   const byVehicle = new Map(freePhaseVehicles.map((entry) => [entry.record.vehicleId, entry]));
 
   const rows = visibleMilestones.map((milestone) => {
     const { record, saleDate } = byVehicle.get(milestone.vehicleId);
     const expiryDate = freeServiceExpiryDate(milestone.dueDate);
+    const callInfo = freeServiceCallStatus(callsByMilestone.get(`${record.vehicleId}\u0000${milestone.id}`) || []);
     return {
       id: milestone.id,
       milestoneId: milestone.id,
@@ -166,10 +183,17 @@ export async function loadFreeServiceList(req, res, { readOnly = false, navigati
       expiryDate,
       graceStatus: classifyFreeServiceStatus(milestone.dueDate, today),
       callingStartDate: freeServiceCallStart(milestone.dueDate),
+      ...callInfo,
+      contactStatus: callInfo.callStatus,
       ...(req.query.followUpStatus ? { followUp: openFollowUpByMilestone.get(milestone.id) || null } : {}),
     };
-  }).sort((left, right) => new Date(left.dueDate) - new Date(right.dueDate)
-    || String(left.id).localeCompare(String(right.id)));
+  }).sort((left, right) => {
+    const leftNotContacted = left.callStatus === 'Not contacted' ? 0 : 1;
+    const rightNotContacted = right.callStatus === 'Not contacted' ? 0 : 1;
+    return leftNotContacted - rightNotContacted
+      || new Date(left.dueDate) - new Date(right.dueDate)
+      || String(left.id).localeCompare(String(right.id));
+  });
 
   const filtered = filterServiceListRecords(rows, req.query);
   if (filtered.error) return res.status(400).json({ message: filtered.error });
@@ -182,26 +206,16 @@ export async function loadFreeServiceList(req, res, { readOnly = false, navigati
       where: { ...workflowWhere, source: 'FREE_SERVICE', status: 'pending' },
       select: { id: true },
     }));
-  const [calls, followUps] = ids.length
-    ? await Promise.all([
-      readByIdBatches(ids, (batch) => db.callLog.findMany({ where: { ...workflowWhere, callSource: { in: ['FREE_SERVICE', 'SERVICE'] }, milestoneId: { in: batch } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { vehicleId: true, milestoneId: true, outcome: true, createdAt: true } })),
-      hasOpenFreeServiceFollowUps
-        ? Promise.resolve(allOpenFollowUps)
-        : readByIdBatches(ids, (batch) => db.followUp.findMany({ where: { ...workflowWhere, milestoneId: { in: batch }, status: 'pending' }, orderBy: { followUpAt: 'asc' }, select: { id: true, milestoneId: true, followUpAt: true } })),
-    ])
-    : [[], []];
-  const callsByMilestone = new Map();
-  for (const call of calls) {
-    const key = `${call.vehicleId}\u0000${call.milestoneId}`;
-    if (!callsByMilestone.has(key)) callsByMilestone.set(key, []);
-    callsByMilestone.get(key).push(call);
-  }
+  const followUps = ids.length
+    ? (hasOpenFreeServiceFollowUps
+      ? allOpenFollowUps
+      : await readByIdBatches(ids, (batch) => db.followUp.findMany({ where: { ...workflowWhere, milestoneId: { in: batch }, status: 'pending' }, orderBy: { followUpAt: 'asc' }, select: { id: true, milestoneId: true, followUpAt: true } })))
+    : [];
   const openFollowUp = latestBy(followUps, 'milestoneId');
   page.records = page.records.map((record) => {
     const followUp = openFollowUp.get(record.milestoneId);
     return {
       ...record,
-      ...freeServiceCallStatus(callsByMilestone.get(`${record.vehicleId}\u0000${record.milestoneId}`) || []),
       followUp: followUp ? { id: followUp.id, followUpAt: followUp.followUpAt } : null,
     };
   });
@@ -244,14 +258,11 @@ export async function loadWarrantyList(req, res, db = prisma, { navigationOnly =
   const callable = dated
     .map((entry) => ({ ...entry, expiryDate: warrantyExpiryDate(entry.saleDate) }))
     .filter((entry) => isWarrantyCallable(entry.expiryDate, today));
-  const contactStatusRequested = Boolean(String(req.query.contactStatus || '').trim());
   const followUpStatusRequested = Boolean(String(req.query.followUpStatus || '').trim());
   const allVehicleIds = callable.map((entry) => entry.record.vehicleId);
   const [statusCalls, statusFollowUps] = allVehicleIds.length
     ? await traceDashboardPhase(trace, 'service_workflow_filters', () => Promise.all([
-      contactStatusRequested
-        ? readByIdBatches(allVehicleIds, (ids) => db.callLog.findMany({ where: warrantyDisplayCallsWhere(workflowWhere, ids), orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { vehicleId: true, outcome: true, createdAt: true, callSource: true, callOrigin: true } }))
-        : Promise.resolve([]),
+      readByIdBatches(allVehicleIds, (ids) => db.callLog.findMany({ where: warrantyDisplayCallsWhere(workflowWhere, ids), orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { vehicleId: true, outcome: true, createdAt: true, callSource: true, callOrigin: true } })),
       followUpStatusRequested
         ? readByIdBatches(allVehicleIds, (ids) => db.followUp.findMany({ where: { ...workflowWhere, vehicleId: { in: ids }, source: 'WARRANTY', status: 'pending' }, orderBy: { followUpAt: 'asc' }, select: { id: true, vehicleId: true, followUpAt: true } }))
         : Promise.resolve([]),
@@ -267,53 +278,46 @@ export async function loadWarrantyList(req, res, db = prisma, { navigationOnly =
   const rows = callable.map(({ record, saleDate, expiryDate }) => {
     const vehicleCalls = callsByVehicle.get(record.vehicleId) || [];
     const window = warrantyCallingWindow(expiryDate);
+    const followUp = followUpStatusRequested ? followUpByVehicle.get(record.vehicleId) || null : null;
+    const { contacted } = classifyWarrantyCase({ expiryDate, calls: vehicleCalls, now, timeZone, includeProfileCalls: true });
     return {
       id: `${record.vehicleId}:warranty`,
       ...baseRow(record, saleDate),
       warrantyExpiryDate: expiryDate,
       callingWindow: { start: window.start, end: window.end },
-      contactStatus: contactStatusRequested
-        ? classifyWarrantyCase({ expiryDate, calls: vehicleCalls, now, timeZone, includeProfileCalls: true }).contacted ? 'Contacted' : 'Not contacted'
-        : null,
-      followUp: followUpStatusRequested ? followUpByVehicle.get(record.vehicleId) || null : null,
+      lastCall: vehicleCalls[0] ? { createdAt: vehicleCalls[0].createdAt, outcome: vehicleCalls[0].outcome } : null,
+      contactStatus: warrantyDisplayContactStatus({ contacted, calls: vehicleCalls, followUp }),
+      followUp,
     };
-  }).sort((left, right) => new Date(left.warrantyExpiryDate) - new Date(right.warrantyExpiryDate)
-    || String(left.id).localeCompare(String(right.id)));
+  }).sort((left, right) => {
+    const leftOrder = left.contactStatus === 'Not contacted' ? 0 : 1;
+    const rightOrder = right.contactStatus === 'Not contacted' ? 0 : 1;
+    return leftOrder - rightOrder
+      || new Date(left.warrantyExpiryDate) - new Date(right.warrantyExpiryDate)
+      || String(left.id).localeCompare(String(right.id));
+  });
 
   const filtered = filterServiceListRecords(rows, req.query);
   if (filtered.error) return res.status(400).json({ message: filtered.error });
   const page = pagination.hasPagination ? paginateRecords(filtered.records, pagination) : { records: filtered.records };
   if (navigationOnly) return res.json({ ...page, dataIssues, asOf: zonedDateKey(now) });
   const pageVehicleIds = page.records.map((record) => record.vehicleId);
-  const [pageCalls, pageFollowUps] = pageVehicleIds.length
-    ? await Promise.all([
-      contactStatusRequested
-        ? Promise.resolve(statusCalls)
-        : readByIdBatches(pageVehicleIds, (ids) => db.callLog.findMany({ where: warrantyDisplayCallsWhere(workflowWhere, ids), orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { vehicleId: true, outcome: true, createdAt: true, callSource: true, callOrigin: true } })),
-      followUpStatusRequested
-        ? Promise.resolve(statusFollowUps)
-        : readByIdBatches(pageVehicleIds, (ids) => db.followUp.findMany({ where: { ...workflowWhere, vehicleId: { in: ids }, source: 'WARRANTY', status: 'pending' }, orderBy: { followUpAt: 'asc' }, select: { id: true, vehicleId: true, followUpAt: true } })),
-    ])
-    : [[], []];
-  const pageCallsByVehicle = new Map();
-  for (const call of pageCalls) {
-    if (!pageCallsByVehicle.has(call.vehicleId)) pageCallsByVehicle.set(call.vehicleId, []);
-    pageCallsByVehicle.get(call.vehicleId).push(call);
-  }
+  const pageFollowUps = pageVehicleIds.length
+    ? (followUpStatusRequested
+      ? statusFollowUps
+      : await readByIdBatches(pageVehicleIds, (ids) => db.followUp.findMany({ where: { ...workflowWhere, vehicleId: { in: ids }, source: 'WARRANTY', status: 'pending' }, orderBy: { followUpAt: 'asc' }, select: { id: true, vehicleId: true, followUpAt: true } })))
+    : [];
   const pageFollowUpByVehicle = latestBy(pageFollowUps, 'vehicleId');
   page.records = page.records.map((record) => {
-    const vehicleCalls = pageCallsByVehicle.get(record.vehicleId) || [];
     const followUp = pageFollowUpByVehicle.get(record.vehicleId);
+    const vehicleCalls = callsByVehicle.get(record.vehicleId) || [];
     return {
       ...record,
-      lastCall: vehicleCalls[0] ? { createdAt: vehicleCalls[0].createdAt, outcome: vehicleCalls[0].outcome } : null,
-      contactStatus: classifyWarrantyCase({
-        expiryDate: record.warrantyExpiryDate,
+      contactStatus: warrantyDisplayContactStatus({
+        contacted: record.contactStatus !== 'Not contacted',
         calls: vehicleCalls,
-        now,
-        timeZone,
-        includeProfileCalls: true,
-      }).contacted ? 'Contacted' : 'Not contacted',
+        followUp,
+      }),
       followUp: followUp ? { id: followUp.id, followUpAt: followUp.followUpAt } : null,
     };
   });

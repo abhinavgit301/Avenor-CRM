@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import { PhoneCall } from 'lucide-react';
-import { formatMasterCallListDueDate, formatVehicleAge, isPastDueDate } from '../utils/crmHelpers.js';
+import { contactStatusBadge, formatDate, formatMasterCallListDueDate, formatOutcome, formatVehicleAge, isPastDueDate } from '../utils/crmHelpers.js';
 import { RepairTypeBadge, RepairTypeLegend } from './RepairTypeParts.jsx';
 import SpacerRow from './SpacerRow.jsx';
 import { useWindowRows } from '../hooks/useWindowRows.js';
@@ -24,6 +24,7 @@ const MasterCallRow = memo(function MasterCallRow({
 }) {
   const name = record.name || record.customerName;
   const dueDate = record.dueDate ? new Date(record.dueDate) : null;
+  const statusBadge = contactStatusBadge(record.status || record.contactStatus);
   return (
     <tr ref={measureRef} data-index={index}>
       <td className="serial-number">{index + 1}</td>
@@ -39,7 +40,8 @@ const MasterCallRow = memo(function MasterCallRow({
       <td>{record.vin || '—'}</td>
       <td>{formatVehicleAge(record.vehicleAgeMonths)}</td>
       <td>{record.registrationNumber || '—'}</td>
-      <td><span className="badge badge-neutral">{record.status === 'serviced' ? 'Serviced' : record.status || 'pending'}</span></td>
+      <td>{record.lastCall ? `${formatDate(record.lastCall.createdAt)} · ${formatOutcome(record.lastCall.outcome)}` : '—'}</td>
+      <td><span className={`badge ${statusBadge.className}`}>{statusBadge.label}</span></td>
       <td>{record.scheduledAppointment ? new Date(record.scheduledAppointment.scheduledAt).toLocaleString() : '—'}</td>
       <td>{assignable ? (
         <select
@@ -127,7 +129,8 @@ function MasterCallTableBase({
               <th>VIN</th>
               <th>Veh age</th>
               <th>Regd no.</th>
-              <th>Status</th>
+              <th>Previous call</th>
+              <th>Contact status</th>
               <th>Scheduled apt</th>
               <th>{showCallColumn ? 'Call' : 'Allocated CRE'}</th>
             </tr>
@@ -135,12 +138,12 @@ function MasterCallTableBase({
           <tbody ref={attachBody}>
             {enabled ? (
               <>
-                <SpacerRow height={paddingTop} columns={12} />
+                <SpacerRow height={paddingTop} columns={13} />
                 {indexes.map((index) => renderRow(records[index], index, measureElement))}
-                <SpacerRow height={paddingBottom} columns={12} />
+                <SpacerRow height={paddingBottom} columns={13} />
               </>
             ) : records.map((record, index) => renderRow(record, index))}
-            {!loading && records.length === 0 && <tr><td colSpan="12" className="empty-state">{emptyMessage || 'No master call list records found.'}</td></tr>}
+            {!loading && records.length === 0 && <tr><td colSpan="13" className="empty-state">{emptyMessage || 'No master call list records found.'}</td></tr>}
           </tbody>
         </table>
       </div>

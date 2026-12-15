@@ -6,8 +6,8 @@ import { freeServiceCallStatus, warrantyDisplayCallsWhere } from '../src/utils/l
 test('free-service status keeps the latest answered outcome and latest attempt separate', () => {
   const date = new Date('2026-01-02T00:00:00Z');
   for (const [outcome, status] of [
-    ['CONTACTED', 'Called'], ['NOT_INTERESTED', 'Called'], ['OTHER', 'Called'],
-    ['ALREADY_SERVICED', 'Contacted'], ['APPOINTMENT_SET', 'Appointment'],
+    ['CONTACTED', 'Contacted'], ['NOT_INTERESTED', 'Contacted'], ['OTHER', 'Contacted'],
+    ['ALREADY_SERVICED', 'Already serviced'], ['APPOINTMENT_SET', 'Appointment'],
     ['CALLBACK', 'Follow-up'], ['FOLLOW_UP_LATER', 'Follow-up'],
   ]) {
     const result = freeServiceCallStatus([
@@ -18,7 +18,7 @@ test('free-service status keeps the latest answered outcome and latest attempt s
     assert.deepEqual(result.lastCall, { outcome: 'NO_RESPONSE', createdAt: date });
   }
   for (const outcome of ['NO_RESPONSE', 'WRONG_NUMBER']) {
-    assert.equal(freeServiceCallStatus([{ outcome, createdAt: date }]).callStatus, 'Not called');
+    assert.equal(freeServiceCallStatus([{ outcome, createdAt: date }]).callStatus, 'Not contacted');
   }
 });
 

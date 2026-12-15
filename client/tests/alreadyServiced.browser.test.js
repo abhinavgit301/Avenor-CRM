@@ -95,7 +95,7 @@ test('Already Serviced uses list context and CREs can repeatedly edit profiles',
       if (callOrigin === 'FREE_SERVICE') {
         const row = page.getByRole('row').filter({ hasText: 'Test Customer' });
         await row.waitFor();
-        assert.match(await row.textContent(), /Contacted.*already serviced/i);
+        assert.match(await row.textContent(), /already serviced.*Contacted/i);
       }
       await page.getByRole('button', { name: 'Call Test Customer' }).click();
       const dialog = page.getByRole('dialog', { name: 'Log a call' });
@@ -124,7 +124,7 @@ test('Already Serviced uses list context and CREs can repeatedly edit profiles',
       });
       if (callOrigin === 'SIX_MONTH') await page.getByText(/Call saved, but the list could not refresh/).waitFor();
       else if (callOrigin !== 'FREE_SERVICE') {
-        await page.getByRole('row').filter({ hasText: 'Test Customer' }).getByText('Serviced', { exact: true }).waitFor();
+        await page.getByRole('row').filter({ hasText: 'Test Customer' }).getByText('Already serviced', { exact: true }).waitFor();
       }
     }
 
@@ -164,7 +164,7 @@ test('Already Serviced uses list context and CREs can repeatedly edit profiles',
     await page.goto(`${origin}/customers/free-service`);
     const freeRow = page.getByRole('row').filter({ hasText: 'Test Customer' });
     await freeRow.waitFor();
-    assert.match(await freeRow.textContent(), /Contacted.*no response/i);
+    assert.match(await freeRow.textContent(), /no response.*Contacted/i);
     await page.goto(`${origin}/follow-ups/free-service`);
     await page.getByRole('button', { name: 'Call Test Customer' }).click();
     dialog = page.getByRole('dialog', { name: 'Log a call' });
@@ -203,7 +203,7 @@ test('Already Serviced uses list context and CREs can repeatedly edit profiles',
     const readsBeforeReturn = masterReads;
     await page.getByRole('button', { name: 'Back', exact: true }).click();
     await page.waitForURL(`${origin}/master-call-list`);
-    await page.getByRole('row').filter({ hasText: 'Test Customer' }).getByText('contacted', { exact: true }).waitFor();
+    await page.getByRole('row').filter({ hasText: 'Test Customer' }).getByText('Contacted', { exact: true }).waitFor();
     assert.ok(masterReads > readsBeforeReturn, 'returning to Master reloads after the profile call');
     await page.getByRole('button', { name: 'Test Customer', exact: true }).click();
     await page.getByRole('heading', { name: 'Test Customer', exact: true, level: 3 }).waitFor();
@@ -224,7 +224,7 @@ test('Already Serviced uses list context and CREs can repeatedly edit profiles',
     await page.getByRole('button', { name: 'Back', exact: true }).click();
     await page.waitForURL(`${origin}/master-call-list`);
     await refreshedMaster;
-    await page.getByRole('row').filter({ hasText: 'Test Customer' }).getByText('contacted', { exact: true }).waitFor();
+    await page.getByRole('row').filter({ hasText: 'Test Customer' }).getByText('Contacted', { exact: true }).waitFor();
     assert.ok(masterReads > readsBeforeFailureReturn, 'returning after booking failure reloads Master');
     await page.getByRole('button', { name: 'Test Customer', exact: true }).click();
     await page.getByRole('heading', { name: 'Test Customer', exact: true, level: 3 }).waitFor();

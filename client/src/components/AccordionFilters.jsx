@@ -102,11 +102,14 @@ function AccordionFiltersBase({
             </select>
           </label>
         </>}
-        {isWarranty && <label>Contact status
+        {(isFree || isWarranty) && <label>Contact status
           <select value={filters.contactStatus || ''} onChange={(event) => onFilterChange('contactStatus', event.target.value)}>
             <option value="">All contact statuses</option>
-            <option value="Contacted">Contacted</option>
             <option value="Not contacted">Not contacted</option>
+            <option value="Follow-up">Follow-up</option>
+            <option value="Appointment">Appointment</option>
+            <option value="Contacted">Contacted</option>
+            <option value="Already serviced">Already serviced</option>
           </select>
         </label>}
         {(isFree || isWarranty) && currentRole === 'CCM' && <label>Assigned CRE

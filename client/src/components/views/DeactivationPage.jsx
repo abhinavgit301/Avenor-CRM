@@ -95,6 +95,8 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
   const [completeRemarks, setCompleteRemarks] = useState('');
   const [completeCreId, setCompleteCreId] = useState('');
   const [teamCres, setTeamCres] = useState([]);
+  const [teams, setTeams] = useState([]);
+  const [selectedCcmId, setSelectedCcmId] = useState('');
   const [completeError, setCompleteError] = useState('');
   const [reversingTicket, setReversingTicket] = useState(null);
   const [correctionReason, setCorrectionReason] = useState('');
@@ -108,15 +110,21 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
   const { search, page } = filters[tab];
 
   useEffect(() => {
-    if (role !== 'CCM') return undefined;
+    if (!['CCM', 'GM'].includes(role)) return undefined;
     let ignore = false;
     api.get('/teams')
       .then((response) => {
         if (ignore) return;
-        const teams = response.data?.teams || [];
-        setTeamCres(teams[0]?.cres || []);
+        const teamList = response.data?.teams || [];
+        const ccmList = response.data?.ccms || teamList;
+        if (role === 'CCM') setTeamCres(teamList[0]?.cres || []);
+        if (role === 'GM') setTeams(ccmList);
       })
-      .catch(() => { if (!ignore) setTeamCres([]); });
+      .catch(() => {
+        if (ignore) return;
+        if (role === 'CCM') setTeamCres([]);
+        if (role === 'GM') setTeams([]);
+      });
     return () => { ignore = true; };
   }, [role]);
 
@@ -137,8 +145,15 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
                 offset: page * 20,
                 source: waitingSource,
                 ...(waitingSource === 'RO_IMPORT' ? { transferStatus: roStatusFilter } : {}),
+                ...(role === 'GM' && selectedCcmId ? { ccmId: selectedCcmId } : {}),
               }
-              : { status: tab === 'All' ? '' : tab.toUpperCase(), search, limit: 20, offset: page * 20 },
+              : {
+                status: tab === 'All' ? '' : tab.toUpperCase(),
+                search,
+                limit: 20,
+                offset: page * 20,
+                ...(role === 'GM' && selectedCcmId ? { ccmId: selectedCcmId } : {}),
+              },
             signal: controller.signal,
           },
         );
@@ -154,7 +169,7 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
       }
     }, 250);
     return () => { window.clearTimeout(timeout); controller.abort(); };
-  }, [tab, search, page, version, waitingSource, roStatusFilter]);
+  }, [tab, search, page, version, waitingSource, roStatusFilter, role, selectedCcmId]);
 
   async function confirmRoCandidate(ticket) {
     setSaving(true);
@@ -314,15 +329,38 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
           }}>{name}</button>)}
       </div>
       <div className="deactivation-toolbar">
-        <div className="deactivation-search">
-          <label htmlFor="deactivation-search">Search ticket ID, registration or customer</label>
-          <span className="deactivation-search-field">
-            <Search size={18} aria-hidden="true" />
-            <input id="deactivation-search" type="search" value={search} maxLength="200" placeholder="Search requests"
-              onChange={(event) => updateFilter({ search: event.target.value, page: 0 })} />
-            {search && <button type="button" className="deactivation-clear-search" aria-label="Clear search input"
-              onClick={() => updateFilter({ search: '', page: 0 })}><X size={16} aria-hidden="true" /></button>}
-          </span>
+        <div className="deactivation-toolbar-controls">
+          <div className="deactivation-search">
+            <label htmlFor="deactivation-search">Search ticket ID, registration or customer</label>
+            <span className="deactivation-search-field">
+              <Search size={18} aria-hidden="true" />
+              <input id="deactivation-search" type="search" value={search} maxLength="200" placeholder="Search requests"
+                onChange={(event) => updateFilter({ search: event.target.value, page: 0 })} />
+              {search && <button type="button" className="deactivation-clear-search" aria-label="Clear search input"
+                onClick={() => updateFilter({ search: '', page: 0 })}><X size={16} aria-hidden="true" /></button>}
+            </span>
+          </div>
+          {role === 'GM' && (
+            <div className="deactivation-team-filter">
+              <label htmlFor="deactivation-team-filter">Team / CCM</label>
+              <select
+                id="deactivation-team-filter"
+                aria-label="Filter deactivation requests by team"
+                value={selectedCcmId}
+                onChange={(event) => {
+                  setSelectedCcmId(event.target.value);
+                  updateFilter({ page: 0 });
+                }}
+              >
+                <option value="">All teams</option>
+                {teams.map((team) => (
+                  <option key={team.ccmId} value={team.ccmId}>
+                    {team.name}{team.dealerCode ? ` · ${team.dealerCode}` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
         {!loading && !error && <p className="deactivation-count" aria-live="polite">
           {result.total} {result.total === 1 ? 'request' : 'requests'}
@@ -371,7 +409,7 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
             <th>Accepted date</th>
             <th>Sale date</th>
             <th>Transfer status</th>
-            <th>Action</th>
+            {role !== 'GM' && <th>Action</th>}
           </tr>
         </thead>
         <tbody>
@@ -391,12 +429,12 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
             <td>{ticket.decisionAt ? formatDate(ticket.decisionAt) : '—'}</td>
             <td>{ticket.effectiveDate || ticket.reportedSaleDate ? formatDate(ticket.effectiveDate || ticket.reportedSaleDate) : '—'}</td>
             <td><span className="badge badge-blue">{ticket.transferStatus || 'PENDING'}</span></td>
-            <td className="deactivation-actions">
+            {role !== 'GM' && <td className="deactivation-actions">
               {['CRE', 'CCM'].includes(role) && ticket.transferStatus === 'PENDING' && (
                 <button type="button" className="primary-btn compact-btn" disabled={saving}
                   aria-label={`Complete transfer ${ticket.ticketCode}`} onClick={() => openCompleteModal(ticket)}>Complete transfer</button>
               )}
-              {['CCM', 'GM'].includes(role) && !ticket.reversedAt && (
+              {role === 'CCM' && !ticket.reversedAt && (
                 <button type="button" className="outline-btn compact-btn" disabled={saving}
                   aria-label={`Reverse ${ticket.ticketCode}`} onClick={() => {
                     setCorrectionReason('');
@@ -404,7 +442,7 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
                     setReversingTicket(ticket);
                   }}>Reverse</button>
               )}
-            </td>
+            </td>}
           </tr>)}
         </tbody>
       </table></div>}
@@ -429,7 +467,7 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
             <th>Status</th>
             <th>Resolution date</th>
             <th>Resolved by</th>
-            <th>Action</th>
+            {role !== 'GM' && <th>Action</th>}
           </tr>
         </thead>
         <tbody>
@@ -459,8 +497,8 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
                 <td><span className="badge badge-blue">{ticket.transferStatus || 'PENDING'}</span></td>
                 <td>{resolvedAt ? formatDate(resolvedAt) : '—'}</td>
                 <td>{resolvedBy || '—'}</td>
-                <td className="deactivation-actions">
-                  {['CCM', 'GM', 'ADMIN'].includes(role) && ticket.transferStatus === 'PENDING' && (
+                {role !== 'GM' && <td className="deactivation-actions">
+                  {['CCM', 'ADMIN'].includes(role) && ticket.transferStatus === 'PENDING' && (
                     <>
                       <button type="button" className="primary-btn compact-btn" disabled={saving}
                         onClick={() => confirmRoCandidate(ticket)}>Confirm ownership</button>
@@ -468,14 +506,14 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
                         onClick={() => { setRoRejectRemarks(''); setRoActionError(''); setRejectingRoTicket(ticket); }}>Reject</button>
                     </>
                   )}
-                </td>
+                </td>}
               </tr>
             );
           })}
         </tbody>
       </table></div>}
       {result.tickets.length > 0 && tab !== 'Waiting List' && <div className="table-scroll deactivation-table"><table>
-        <thead><tr><th className="serial-number" scope="col">S.No.</th><th>Ticket</th><th>Customer</th><th>Registration</th><th>VIN</th><th>Status</th><th>Submitted</th><th>Actions</th></tr></thead>
+        <thead><tr><th className="serial-number" scope="col">S.No.</th><th>Ticket</th><th>Customer</th><th>Registration</th><th>VIN</th><th>Status</th><th>Submitted</th>{role !== 'GM' && <th>Actions</th>}</tr></thead>
         <tbody>
           {result.tickets.map((ticket, index) => <tr key={ticket.id}>
             <td className="serial-number">{result.page * 20 + index + 1}</td>
@@ -488,7 +526,7 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
             </button></td>
             <td>{ticket.registrationSnapshot || '—'}</td><td>{ticket.vinSnapshot || '—'}</td>
             <td><span className={`deactivation-status deactivation-status-${ticket.status.toLowerCase()}`}>{ticket.status}</span></td><td>{dateText(ticket.createdAt)}</td>
-            <td className="deactivation-actions">
+            {role !== 'GM' && <td className="deactivation-actions">
               {role === 'CCM' && ticket.status === 'PENDING' && <>
                 <button type="button" className="primary-btn compact-btn" disabled={saving}
                   aria-label={`Approve ${ticket.ticketCode}`} onClick={() => decide(ticket, 'ACCEPTED')}>Approve</button>
@@ -505,7 +543,7 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
               {role === 'CRE' && ticket.status === 'PENDING' && <button type="button" className="danger-btn compact-btn"
                 aria-label={`Delete request ${ticket.ticketCode}`} disabled={saving}
                 onClick={() => { setDeleteError(''); setDeletingTicket(ticket); }}>Delete request</button>}
-              {['CCM', 'GM'].includes(role) && ticket.status === 'ACCEPTED' && !ticket.reversedAt && ticket.transferStatus !== 'CONFIRMED' && (
+              {role === 'CCM' && ticket.status === 'ACCEPTED' && !ticket.reversedAt && ticket.transferStatus !== 'CONFIRMED' && (
                 <button type="button" className="outline-btn compact-btn" disabled={saving}
                   aria-label={`Reverse ${ticket.ticketCode}`} onClick={() => {
                     setCorrectionReason('');
@@ -513,7 +551,7 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
                     setReversingTicket(ticket);
                   }}>Reverse</button>
               )}
-            </td>
+            </td>}
           </tr>)}
         </tbody>
       </table></div>}
@@ -557,7 +595,8 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
         </div>
       </div>
       {detailsTicket && <TicketDetailsModal ticket={detailsTicket} onClose={() => setDetailsTicket(null)} />}
-      {rejectingTicket && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="reject-deactivation-title">
+      {rejectingTicket && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="reject-deactivation-title"
+        onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) setRejectingTicket(null); }}>
         <div className="modal-card">
           <h3 id="reject-deactivation-title">Reject deactivation request?</h3>
           <p>Ticket {rejectingTicket.ticketCode}</p>
@@ -572,7 +611,8 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
           </div>
         </div>
       </div>}
-      {deletingTicket && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="delete-deactivation-title">
+      {deletingTicket && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="delete-deactivation-title"
+        onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) setDeletingTicket(null); }}>
         <div className="modal-card">
           <h3 id="delete-deactivation-title">Delete deactivation request?</h3>
           <p>Delete {deletingTicket.ticketCode}? Deleting the request does not deactivate the vehicle. This cannot be undone.</p>
@@ -585,7 +625,8 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
           </div>
         </div>
       </div>}
-      {completingTicket && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="complete-transfer-title">
+      {completingTicket && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="complete-transfer-title"
+        onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) setCompletingTicket(null); }}>
         <div className="modal-card deactivation-request-modal">
           <h3 id="complete-transfer-title">Complete ownership transfer · {completingTicket.ticketCode}</h3>
           <p>Assign the vehicle ({completingTicket.registrationSnapshot || completingTicket.vinSnapshot}) to the confirmed buyer while preserving full physical vehicle history.</p>
@@ -624,7 +665,8 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
           </form>
         </div>
       </div>}
-      {reversingTicket && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="reverse-deactivation-title">
+      {reversingTicket && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="reverse-deactivation-title"
+        onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) setReversingTicket(null); }}>
         <div className="modal-card">
           <h3 id="reverse-deactivation-title">Reverse deactivation · {reversingTicket.ticketCode}</h3>
           <p>Restoring this vehicle preserves the original ticket and logs an audited correction.</p>
@@ -643,7 +685,8 @@ export default function DeactivationPage({ role, onChanged, openCustomerProfile 
           </form>
         </div>
       </div>}
-      {rejectingRoTicket && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="reject-ro-title">
+      {rejectingRoTicket && <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="reject-ro-title"
+        onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) setRejectingRoTicket(null); }}>
         <div className="modal-card">
           <h3 id="reject-ro-title">Reject RO-import ownership · {rejectingRoTicket.ticketCode}</h3>
           <p>The existing owner and allocations will remain unchanged and this decision will be audited.</p>

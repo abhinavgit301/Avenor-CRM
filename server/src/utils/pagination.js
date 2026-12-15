@@ -101,7 +101,9 @@ export function filterServiceListRecords(records, query = {}) {
   }
   if (milestone && !['1', '2', '3'].includes(milestone)) return { error: 'milestone must be 1, 2, or 3.' };
   if (graceStatus && !['active', 'upcoming', 'grace', 'expired'].includes(graceStatus)) return { error: 'graceStatus is not supported.' };
-  if (contactStatus && !['Contacted', 'Not contacted'].includes(contactStatus)) return { error: 'contactStatus is not supported.' };
+  if (contactStatus && !['Contacted', 'Not contacted', 'Follow-up', 'Appointment', 'Already serviced'].includes(contactStatus)) {
+    return { error: 'contactStatus is not supported.' };
+  }
   if (followUpStatus && !['scheduled', 'notScheduled'].includes(followUpStatus)) return { error: 'followUpStatus is not supported.' };
   if (pastDue && !['true', 'false'].includes(pastDue)) return { error: 'pastDue must be true or false.' };
   for (const [fromKey, toKey] of [['saleFrom', 'saleTo'], ['dueFrom', 'dueTo'], ['expiryFrom', 'expiryTo']]) {
@@ -125,7 +127,13 @@ export function filterServiceListRecords(records, query = {}) {
     if (repairType && record.type !== repairType) return false;
     if (milestone && String(record.milestone) !== milestone) return false;
     if (graceStatus === 'active' ? !['upcoming', 'grace'].includes(record.graceStatus) : graceStatus && record.graceStatus !== graceStatus) return false;
-    if (contactStatus && record.contactStatus !== contactStatus) return false;
+    if (contactStatus) {
+      if (contactStatus === 'Contacted') {
+        if (!record.contactStatus || record.contactStatus === 'Not contacted') return false;
+      } else if (record.contactStatus !== contactStatus) {
+        return false;
+      }
+    }
     if (assigneeId && record.assigneeId !== assigneeId) return false;
     if (followUpStatus === 'scheduled' && !record.followUp) return false;
     if (followUpStatus === 'notScheduled' && record.followUp) return false;

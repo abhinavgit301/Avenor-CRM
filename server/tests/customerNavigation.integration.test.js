@@ -4785,12 +4785,12 @@ test('customer navigation uses real CRM lists and PostgreSQL sequences', {
         const list = await request(owner, 'GET', '/free-service?search=profile-free');
         assert.equal(list.status, 200);
         assert.equal(list.body.records.find((row) => row.customerId === 'profile-free-a').callStatus, 'Appointment');
-        assert.equal(list.body.records.find((row) => row.customerId === 'profile-free-b').callStatus, 'Not called');
+        assert.equal(list.body.records.find((row) => row.customerId === 'profile-free-b').callStatus, 'Not contacted');
 
         await page.goto(`${base.replace('/api/v1', '')}/customers/free-service`);
         await page.getByRole('button', { name: 'profile-free-b', exact: true }).waitFor({ timeout: 20000 });
         const secondRow = () => page.getByRole('row').filter({ has: page.getByRole('button', { name: 'profile-free-b', exact: true }) });
-        await secondRow().getByText('Not called', { exact: true }).waitFor();
+        await secondRow().getByText('Not contacted', { exact: true }).waitFor();
         await page.getByRole('button', { name: 'profile-free-b', exact: true }).click();
         await page.getByRole('heading', { name: 'profile-free-b', exact: true, level: 3 }).waitFor({ timeout: 20000 });
         await page.getByRole('button', { name: 'Call customer', exact: true }).click();

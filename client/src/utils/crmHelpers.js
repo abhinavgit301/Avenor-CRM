@@ -197,3 +197,20 @@ export const EMPTY_BUYER_FORM = {
   city: '',
   pin: '',
 };
+
+export function contactStatusBadge(status) {
+  const key = String(status || '').trim().toLowerCase();
+  if (key === 'serviced' || key === 'already serviced') {
+    return { label: 'Already serviced', className: 'badge-success' };
+  }
+  if (key === 'follow-up') {
+    return { label: 'Follow-up', className: 'badge-warning' };
+  }
+  if (key === 'appointment') {
+    return { label: 'Appointment', className: 'badge-blue' };
+  }
+  if (key === 'contacted' || key === 'called') {
+    return { label: 'Contacted', className: 'badge-blue' };
+  }
+  return { label: 'Not contacted', className: 'badge-neutral' };
+}

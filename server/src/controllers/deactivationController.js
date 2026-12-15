@@ -71,6 +71,7 @@ export async function listPendingOwnershipTransfers(req, res) {
   if (pagination.error) return res.status(400).json({ message: pagination.error });
   const search = String(req.query.search || '').trim();
   if (search.length > 200) return res.status(400).json({ message: 'Search must be 200 characters or fewer.' });
+  const requestedCcmId = roleOf(req.user) === 'GM' ? String(req.query.ccmId || '').trim() : '';
 
   const sourceParam = String(req.query.source || 'CRE_SUBMITTED').trim().toUpperCase();
   if (!['CRE_SUBMITTED', 'RO_IMPORT'].includes(sourceParam)) {
@@ -97,6 +98,7 @@ export async function listPendingOwnershipTransfers(req, res) {
   const where = {
     AND: [
       ticketScope(req.user),
+      ...(requestedCcmId ? [{ vehicle: { is: { ccmId: requestedCcmId } } }] : []),
       baseQueueFilter,
       ...(search ? [{ OR: [
         { ticketCode: { contains: search, mode: 'insensitive' } },
@@ -155,6 +157,7 @@ export async function listDeactivationTickets(req, res) {
   if (pagination.error) return res.status(400).json({ message: pagination.error });
   const status = String(req.query.status || '').trim().toUpperCase();
   const search = String(req.query.search || '').trim();
+  const requestedCcmId = roleOf(req.user) === 'GM' ? String(req.query.ccmId || '').trim() : '';
   if (status && !['PENDING', 'ACCEPTED', 'REJECTED'].includes(status)) {
     return res.status(400).json({ message: 'Invalid ticket status.' });
   }
@@ -162,6 +165,7 @@ export async function listDeactivationTickets(req, res) {
   const where = {
     AND: [
       ticketScope(req.user),
+      ...(requestedCcmId ? [{ vehicle: { is: { ccmId: requestedCcmId } } }] : []),
       { source: 'CRE_SUBMITTED' },
       ...(status ? [{ status }] : []),
       ...(search ? [{ OR: [

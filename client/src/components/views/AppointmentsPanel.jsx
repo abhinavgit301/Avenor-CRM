@@ -33,6 +33,7 @@ export default function AppointmentsPanel(props) {
     submitAppointment,
     weekDays,
   } = props;
+  const todayKey = localDateKey(new Date());
   return (
     <>
           <section className="customer-workspace">
@@ -75,7 +76,32 @@ export default function AppointmentsPanel(props) {
               </form>
             )}
             <section className="panel customer-list-panel">
-              <div className="panel-header"><h3>Appointment schedule</h3><span>{appointmentsLoading ? 'Loading…' : `${dayAppointments.length} on selected day`}</span></div>
+              <div className="panel-header">
+                <h3>Appointment schedule</h3>
+                <div className="appointments-header-controls">
+                  <label className="appointments-date-filter">
+                    <span>Date</span>
+                    <input
+                      type="date"
+                      aria-label="Filter appointments by date"
+                      value={selectedDay}
+                      onChange={(event) => event.target.value && setSelectedDay(event.target.value)}
+                    />
+                  </label>
+                  {selectedDay !== todayKey && (
+                    <button
+                      type="button"
+                      className="outline-btn compact-btn"
+                      onClick={() => setSelectedDay(todayKey)}
+                    >
+                      Today
+                    </button>
+                  )}
+                  <span className="appointments-day-count">
+                    {appointmentsLoading ? 'Loading…' : `${dayAppointments.length} on selected day`}
+                  </span>
+                </div>
+              </div>
               <div className="day-strip" role="tablist" aria-label="Next seven days">
                 {weekDays.map((day) => {
                   const count = appointments.filter((appointment) => localDateKey(appointment.scheduledAt) === day.key).length;

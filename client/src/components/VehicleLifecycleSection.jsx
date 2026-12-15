@@ -286,7 +286,15 @@ export default function VehicleLifecycleSection({ role, ccmId: forcedCcmId, team
       </div>
 
       {reversingRecord && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="reverse-lifecycle-title">
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reverse-lifecycle-title"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !reversalSaving) setReversingRecord(null);
+          }}
+        >
           <div className="modal-card">
             <h3 id="reverse-lifecycle-title">Reverse deactivation · {reversingRecord.ticketCode}</h3>
             <p>Restoring VIN {reversingRecord.vin} preserves the original ticket and logs an audited correction.</p>

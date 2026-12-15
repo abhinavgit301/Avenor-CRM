@@ -542,6 +542,7 @@ function App() {
             total: masterResponse.data.total || 0,
             hasMore: masterResponse.data.hasMore === true,
             offset: masterResponse.data.offset || 0,
+            statusCounts: masterResponse.data.statusCounts || null,
           });
         }
         if (teamResponse) {
@@ -756,6 +757,7 @@ function App() {
           total: response.data.total || 0,
           hasMore: response.data.hasMore === true,
           offset: response.data.offset || 0,
+          statusCounts: response.data.statusCounts || null,
         };
         setCalls((current) => append
           ? [...current, ...nextRecords.filter((record) => !current.some((existing) => existing.id === record.id))]
@@ -1333,6 +1335,7 @@ function App() {
           hasMore: dueResponse.data.hasMore === true,
           offset: dueResponse.data.offset || 0,
           nextCursor: dueResponse.data.nextCursor || '',
+          statusCounts: dueResponse.data.statusCounts || null,
         },
       }));
       setDueIssues(dueResponse.data.dataIssues || []);
@@ -1812,6 +1815,7 @@ function App() {
           total: followUpResponse.data.total || 0,
           hasMore: followUpResponse.data.hasMore === true,
           offset: followUpResponse.data.offset || 0,
+          statusCounts: followUpResponse.data.statusCounts || null,
         },
       }));
     } catch (error) {
@@ -3000,7 +3004,7 @@ function App() {
       warrantyExpiryDate: expiry,
       callingWindow: fallbackWindowStart ? { start: fallbackWindowStart, end: fallbackWindowEnd } : null,
       contactStatus: followUp.contactStatus || 'Not contacted',
-      callStatus: followUp.callStatus || 'Not called',
+      callStatus: followUp.callStatus || 'Not contacted',
       lastCall: followUp.lastCall,
       assigneeName: followUp.cre?.name || null,
       assigneeId: followUp.cre?.id || null,
@@ -4038,7 +4042,15 @@ function App() {
       </main>
 
       {appointmentConfirmDelete && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-delete-dialog-title">
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-delete-dialog-title"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !appointmentDeletingId) setAppointmentConfirmDelete(null);
+          }}
+        >
           <div className="modal-card">
             <h3 id="confirm-delete-dialog-title">Delete Appointment</h3>
             <p>

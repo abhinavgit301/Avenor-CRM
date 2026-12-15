@@ -29,7 +29,7 @@ import { traceSnapshotPhase } from '../utils/performanceSnapshotTrace.js';
 import { getSnapshot, requestSnapshotRefresh } from '../services/performanceSnapshotService.js';
 import { parsePagination } from '../utils/pagination.js';
 import { createDateComponentMatcher, dateComponentRange, hasDateComponents, impossibleDateComponents, parseDateComponents } from '../utils/dateComponents.js';
-import { classifyDueCohorts, countOverdueRecords, creDueWhere, getVisibilityWhere, loadCallListRecords } from './recordsController.js';
+import { attachLastCallsToRecords, classifyDueCohorts, countOverdueRecords, creDueWhere, getVisibilityWhere, loadCallListRecords } from './recordsController.js';
 import { isServiceContactStatusEnabled, saveServiceContactStatus, serviceCohortKey, statusForServiceCall } from '../utils/serviceContactStatus.js';
 import { createSnapshotLifecycleResolver, isSnapshotSlimCallListEnabled, isSnapshotStreamedCallListEnabled, loadSnapshotCallListRecords, summarizeSnapshotCallList } from '../utils/snapshotCallList.js';
 import { classifyServiceDue } from '../utils/serviceDue.js';
@@ -1153,12 +1153,14 @@ async function addServiceRecordsToFollowUps(followUps, user, db) {
   const records = await loadCallListRecords({
     AND: [scope, { vehicleId: { in: vehicleIds } }],
   }, new Date(), user, { db, includeUpcomingAppointments: false, includeProfileCallStatus: true });
+  await attachLastCallsToRecords(records, user, db);
   const recordsByVehicleId = new Map(records.map((record) => [record.vehicleId, {
     vehicleId: record.vehicleId,
     vehicleAgeMonths: record.vehicleAgeMonths,
     type: record.type,
     dueDate: record.dueDate,
     status: record.status,
+    lastCall: record.lastCall || null,
     scheduledAppointment: record.scheduledAppointment,
     assigneeName: record.assigneeName,
     assigneeId: record.assigneeId,

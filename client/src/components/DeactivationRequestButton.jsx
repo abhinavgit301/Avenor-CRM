@@ -116,7 +116,16 @@ export default function DeactivationRequestButton({ vehicleId, vehicleLabel, pre
       </button>
       {message && <span className="performance-note" role="status">{message}</span>}
       {open && createPortal(
-        <div className="modal-backdrop" role="presentation">
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !saving) {
+              setOpen(false);
+              setError('');
+            }
+          }}
+        >
           <section className="modal-card deactivation-request-modal" role="dialog" aria-modal="true" aria-labelledby="deactivation-request-title">
             <h2 id="deactivation-request-title">{previousTicketId ? 'Resubmit deactivation' : 'Request vehicle deactivation'}</h2>
             <p>

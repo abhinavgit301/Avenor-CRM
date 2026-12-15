@@ -96,6 +96,7 @@ async function request({ user, query = {}, page, rows = [], allocations = [], te
     physical: prisma.physicalVehicle.findMany,
     user: prisma.user.findMany,
     allocation: prisma.allocation.findMany,
+    callLog: prisma.callLog.findMany,
   };
   const calls = { sql: [], master: [], allocation: [] };
   prisma.$queryRawUnsafe = async (text, ...values) => {
@@ -118,6 +119,7 @@ async function request({ user, query = {}, page, rows = [], allocations = [], te
   };
   prisma.user.findMany = async (args) => (args?.where?.role === 'CCM' ? teams : []);
   prisma.physicalVehicle.findMany = async () => [];
+  prisma.callLog.findMany = async () => [];
   prisma.allocation.findMany = async (args) => {
     calls.allocation.push(args);
     if (!args.where.OR) return allocations;
@@ -139,6 +141,7 @@ async function request({ user, query = {}, page, rows = [], allocations = [], te
     prisma.physicalVehicle.findMany = original.physical;
     prisma.user.findMany = original.user;
     prisma.allocation.findMany = original.allocation;
+    prisma.callLog.findMany = original.callLog;
   }
 }
 
@@ -196,7 +199,7 @@ test('default and enabled flag select the page through SQL and load only those i
 
   assert.equal(response.calls.sql.length, 1);
   assert.deepEqual(ids(response), ['m-3', 'm-1']);
-  assert.deepEqual(Object.keys(response.body).sort(), ['hasMore', 'limit', 'offset', 'records', 'total']);
+  assert.deepEqual(Object.keys(response.body).sort(), ['hasMore', 'limit', 'offset', 'records', 'statusCounts', 'total']);
   assert.equal(response.body.total, 3);
   assert.equal(response.body.limit, 2);
   assert.equal(response.body.offset, 1);
@@ -471,7 +474,13 @@ test('runMasterCallListPagePrisma always orders ids with ICU, even if C is reque
     pagination: { limit: 50, offset: 0 },
     options: { idCollation: 'C', timeZone: 'Asia/Kolkata' },
   });
-  assert.deepEqual(result, { forbidden: false, total: 0, ids: [], queueIds: [] });
+  assert.deepEqual(result, {
+    forbidden: false,
+    total: 0,
+    statusCounts: { pending: 0, followUp: 0, contacted: 0, serviced: 0 },
+    ids: [],
+    queueIds: [],
+  });
   assert.match(captured.text, /COLLATE "und-x-icu"/);
   assert.ok(!captured.text.includes('COLLATE "C"'));
 });

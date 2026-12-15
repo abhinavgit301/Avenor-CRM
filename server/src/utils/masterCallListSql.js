@@ -12,6 +12,7 @@
 
 import { canonicalWorkshopTimezone, getWorkshopTimezone } from './workshopTime.js';
 import { validateMasterCallListFilters } from './masterCallListFilters.js';
+import { isServiceContactStatusEnabled } from './serviceContactStatus.js';
 
 // The SQL $tz defaults to the shared workshop timezone (the same value the startup guard requires of the process).
 // Callers may still pass options.timeZone explicitly; the timezone parity harnesses rely on that.
@@ -301,8 +302,25 @@ function buildMasterCallListSql({
   const monthlyLateral = needMonthly ? 'LEFT JOIN latest_entry mon ON mon."vehicleId" = v.id' : '';
   const allocationLateral = needAllocation ? 'LEFT JOIN latest_allocation al ON al."vehicleId" = v.id' : '';
 
+  const statusRankSql = `(CASE COALESCE(
+    CASE
+      WHEN v.id IS NOT NULL AND (${bind(String(isServiceContactStatusEnabled()))}::boolean OR v."serviceContactStatus" = 'serviced')
+        THEN COALESCE(NULLIF(v."serviceContactStatus", ''), 'pending')
+      ELSE NULL
+    END,
+    NULLIF(c.status, ''),
+    'pending'
+  )
+    WHEN 'pending' THEN 0
+    WHEN 'follow-up' THEN 1
+    WHEN 'contacted' THEN 2
+    WHEN 'appointment' THEN 2
+    WHEN 'serviced' THEN 3
+    ELSE 0
+  END)`;
   const enrichedColumns = [
     'c.id', 'c."createdAt" AS created_at', 'c."ownerUserId" AS owner', 'c."customerName" AS customer_name', 'c.vin',
+    `${statusRankSql} AS status_rank`,
     wantsDue ? `${dueCategorySql} AS due_category` : 'NULL::text AS due_category',
     wantsPastDue ? `${dueUtcSql} AS due_utc` : 'NULL::timestamp AS due_utc',
     repairType ? `${repairTypeClass(typeText)} AS type_class` : 'NULL::text AS type_class',
@@ -326,13 +344,13 @@ function buildMasterCallListSql({
       ), queue_filtered AS (SELECT * FROM queue q WHERE true ${queueWhere})`
     : '';
   const queueUnion = role === 'CCM'
-    ? `UNION ALL SELECT id, ${EPOCH} AS sort_ts, true AS is_queue FROM queue_filtered`
+    ? `UNION ALL SELECT id, 0 AS status_rank, ${EPOCH} AS sort_ts, true AS is_queue FROM queue_filtered`
     : '';
 
   const limit = neighborAnchor === null ? bind(String(pagination.limit), 'bigint') : null;
   const offset = neighborAnchor === null ? bind(String(pagination.offset), 'bigint') : null;
   const anchor = neighborAnchor === null ? null : bind(neighborAnchor);
-  const order = `sort_ts DESC, id ${collate} ASC`;
+  const order = `status_rank ASC, sort_ts DESC, id ${collate} ASC`;
 
   const text = `WITH ${[
     ...fixtureCtes,
@@ -359,9 +377,9 @@ function buildMasterCallListSql({
        ${monthlyLateral}
        ${allocationLateral}
      )`,
-    `matching AS (SELECT e.id, COALESCE(e.created_at, ${EPOCH}) AS sort_ts, false AS is_queue FROM enriched e ${masterWhere})`,
+    `matching AS (SELECT e.id, e.status_rank, COALESCE(e.created_at, ${EPOCH}) AS sort_ts, false AS is_queue FROM enriched e ${masterWhere})`,
     queueSql,
-    `final AS (SELECT id, sort_ts, is_queue FROM matching ${queueUnion})`,
+    `final AS (SELECT id, status_rank, sort_ts, is_queue FROM matching ${queueUnion})`,
     neighborAnchor === null
       ? `page AS (SELECT id, is_queue, row_number() OVER (ORDER BY ${order}) AS rn
        FROM final ORDER BY ${order} LIMIT ${limit} OFFSET ${offset})`
@@ -373,7 +391,12 @@ function buildMasterCallListSql({
        FROM final
      ), anchor_rows AS (SELECT * FROM ordered_neighbors WHERE id = ${anchor})`,
   ].filter(Boolean).join(',\n')}
-  ${neighborAnchor === null ? `SELECT (SELECT count(*) FROM final)::int AS total, ${forbiddenSql} AS forbidden, page.id, page.is_queue
+  ${neighborAnchor === null ? `SELECT (SELECT count(*) FROM final)::int AS total,
+    (SELECT count(*) FROM final WHERE status_rank = 0)::int AS pending_count,
+    (SELECT count(*) FROM final WHERE status_rank = 1)::int AS follow_up_count,
+    (SELECT count(*) FROM final WHERE status_rank = 2)::int AS contacted_count,
+    (SELECT count(*) FROM final WHERE status_rank = 3)::int AS serviced_count,
+    ${forbiddenSql} AS forbidden, page.id, page.is_queue
   FROM (SELECT 1) one LEFT JOIN page ON true
   ORDER BY page.rn` : `SELECT ${forbiddenSql} AS forbidden, (SELECT count(*) FROM anchor_rows)::int AS anchor_count,
     CASE WHEN (SELECT count(*) FROM anchor_rows) = 1 THEN (SELECT previous_id FROM anchor_rows LIMIT 1) END AS previous_id,
@@ -433,6 +456,12 @@ function summarisePageRows(rows) {
   return {
     forbidden: first.forbidden === true,
     total: Number(first.total),
+    statusCounts: {
+      pending: Number(first.pending_count || 0),
+      followUp: Number(first.follow_up_count || 0),
+      contacted: Number(first.contacted_count || 0),
+      serviced: Number(first.serviced_count || 0),
+    },
     ids: rows.filter((row) => row.id).map((row) => row.id),
     queueIds: rows.filter((row) => row.id && row.is_queue).map((row) => row.id),
   };

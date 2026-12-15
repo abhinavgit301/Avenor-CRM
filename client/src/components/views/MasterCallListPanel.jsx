@@ -2,6 +2,7 @@ import { Save, X } from 'lucide-react';
 import { manualEntryExcludedFields, masterCsvFields } from '../../utils/crmHelpers.js';
 import { MASTER_REPAIR_TYPE_ORDER } from '../../utils/repairTypes.js';
 import DateComponentFilters from '../DateComponentFilters.jsx';
+import ListStatusCountsBar from '../ListStatusCountsBar.jsx';
 
 export default function MasterCallListPanel(props) {
   const {
@@ -170,6 +171,12 @@ export default function MasterCallListPanel(props) {
                   </div>
                 </div>
               )}
+              <ListStatusCountsBar
+                counts={masterListPageInfo.statusCounts}
+                records={masterRecords}
+                kind="master"
+                loading={masterListLoading}
+              />
               {renderMasterCallTable(masterRecords, masterListLoading, {
                 emptyMessage: 'No matching customers found. Try adjusting or clearing the active filters.',
               })}

@@ -95,7 +95,7 @@ test('Warranty loads contact and follow-up details only for the requested page b
     const customerSelect = vehicleSelect.customer?.select;
     return !customerSelect || !Object.hasOwn(customerSelect, 'appointments');
   }));
-  assert.deepEqual(calls.callLog[0].where.vehicleId.in, [response.body.records[0].vehicleId]);
+  assert.deepEqual(calls.callLog[0].where.vehicleId.in, ['vehicle-1', 'vehicle-2', 'vehicle-3']);
   assert.deepEqual(calls.followUp[0].where.vehicleId.in, [response.body.records[0].vehicleId]);
 });
 
@@ -125,7 +125,7 @@ test('Warranty navigation preserves filtered identities without loading display-
     await loadWarrantyList({ user, query }, navigation, prisma, { navigationOnly: true });
     const identities = (response) => response.body.records.map(({ id, customerId, vehicleId }) => ({ id, customerId, vehicleId }));
     assert.deepEqual(identities(navigation), identities(regular));
-    assert.equal(calls.callLog.length, query.contactStatus ? 1 : 0);
+    assert.equal(calls.callLog.length, 1);
     assert.equal(calls.followUp.length, query.followUpStatus ? 1 : 0);
   }
 });
@@ -148,7 +148,7 @@ test('Free Service navigation skips display-only details after applying follow-u
     const navigation = mockResponse();
     await loadFreeServiceList({ user, query }, navigation, { db: prisma, readOnly: true, navigationOnly: true });
     assert.ok(navigation.body.records.some(({ milestoneId }) => milestoneId === 'free-navigation-milestone'));
-    assert.equal(calls.callLog.length, 0);
+    assert.equal(calls.callLog.length, 1);
     assert.equal(calls.followUp.length, query.followUpStatus ? 1 : 0);
   }
 });
@@ -294,11 +294,12 @@ test('Free Service call status requires an answered attempt for that milestone',
   }, response);
 
   const byMilestone = new Map(response.body.records.map((record) => [record.milestone, record]));
-  assert.equal(byMilestone.get(1).callStatus, 'Not called');
+  assert.equal(byMilestone.get(1).callStatus, 'Not contacted');
+  assert.equal(response.body.records[0].milestone, 1); // Not contacted sorts to the top before Contacted/Called
   assert.equal(byMilestone.get(1).lastCall.outcome, 'WRONG_NUMBER');
-  assert.equal(byMilestone.get(2).callStatus, 'Called');
+  assert.equal(byMilestone.get(2).callStatus, 'Contacted');
   assert.equal(byMilestone.get(2).lastCall.outcome, 'NO_RESPONSE');
-  assert.equal(byMilestone.get(3).callStatus, 'Contacted');
+  assert.equal(byMilestone.get(3).callStatus, 'Already serviced');
   assert.equal(byMilestone.get(3).lastCall.outcome, 'ALREADY_SERVICED');
   assert.ok(milestones.every((milestone) => milestone.status === 'pending'));
   assert.ok(calls.callLog[0].where.milestoneId.in.includes('milestone-1'));
@@ -309,13 +310,13 @@ test('Free Service call status requires an answered attempt for that milestone',
     user: { id: 'free-call-status-test', role: 'CCM', ccmId: 'ccm-test' },
     query: { fresh: '1' },
   }, refreshed);
-  assert.equal(refreshed.body.records.find((record) => record.milestone === 1).callStatus, 'Contacted');
+  assert.equal(refreshed.body.records.find((record) => record.milestone === 1).callStatus, 'Already serviced');
   const normal = mockResponse();
   await getFreeServiceList({
     user: { id: 'free-call-status-test', role: 'CCM', ccmId: 'ccm-test' },
     query: {},
   }, normal);
-  assert.equal(normal.body.records.find((record) => record.milestone === 1).callStatus, 'Contacted');
+  assert.equal(normal.body.records.find((record) => record.milestone === 1).callStatus, 'Already serviced');
   callLogs.push(
     { vehicleId: row.vehicle.id, milestoneId: 'milestone-1', outcome: 'APPOINTMENT_SET', createdAt: new Date('2026-12-04T10:00:00Z') },
     { vehicleId: row.vehicle.id, milestoneId: 'milestone-1', outcome: 'NO_RESPONSE', createdAt: new Date('2026-12-05T10:00:00Z') },
@@ -332,6 +333,6 @@ test('Free Service call status requires an answered attempt for that milestone',
   );
   const later = mockResponse();
   await getFreeServiceList({ user: { id: 'free-call-status-test', role: 'CCM', ccmId: 'ccm-test' }, query: {} }, later);
-  assert.equal(later.body.records.find((record) => record.milestone === 1).callStatus, 'Called');
+  assert.equal(later.body.records.find((record) => record.milestone === 1).callStatus, 'Contacted');
   assert.equal(later.body.records.find((record) => record.milestone === 2).callStatus, 'Follow-up');
 });

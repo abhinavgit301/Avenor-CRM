@@ -1,5 +1,6 @@
 import { PhoneCall, Plus, Trash2 } from 'lucide-react';
-import { dueViews, followUpViews, formatVehicleAge, formatWorkshopDate, isPastDueDate } from '../../utils/crmHelpers.js';
+import { contactStatusBadge, dueViews, followUpViews, formatDate, formatOutcome, formatVehicleAge, formatWorkshopDate, isPastDueDate } from '../../utils/crmHelpers.js';
+import ListStatusCountsBar from '../ListStatusCountsBar.jsx';
 
 export default function CustomerListsPanel(props) {
   const {
@@ -113,6 +114,12 @@ export default function CustomerListsPanel(props) {
                   <span>{followUpsLoading ? 'Loading…' : `${followUpPageInfo[followUpViews[activeView].source]?.total ?? 0} total records`}</span>
                 </div>
                 {renderAccordionFilters(followUpSearch, setFollowUpSearch, 'Follow-up filters', followUpServiceKind ? `followup-${followUpServiceKind}` : null)}
+                <ListStatusCountsBar
+                  counts={followUpPageInfo[followUpViews[activeView].source]?.statusCounts}
+                  records={followUpServiceKind ? visibleFollowUpTableRecords : visibleFollowUps}
+                  kind={followUpServiceKind || 'followup-service'}
+                  loading={followUpsLoading}
+                />
                 {followUpServiceKind ? renderServiceListTable(
                   followUpServiceKind,
                   visibleFollowUpTableRecords,
@@ -131,7 +138,8 @@ export default function CustomerListsPanel(props) {
                         <th>VIN</th>
                         <th>Veh age</th>
                         <th>Regd no.</th>
-                        <th>Status</th>
+                        <th>Previous call</th>
+                        <th>Contact status</th>
                         <th>Scheduled apt</th>
                         <th>Allocated CRE</th>
                         <th>Call On</th>
@@ -145,6 +153,12 @@ export default function CustomerListsPanel(props) {
                           || (!followUp.vehicleId && calls.find((entry) => entry.customerId === followUp.customer.id));
                         const dueValue = followUp.source === 'FREE_SERVICE' ? followUp.milestone?.dueDate : followUp.source === 'WARRANTY' ? null : record?.dueDate;
                         const typeLabel = followUp.source === 'FREE_SERVICE' ? `Free service ${followUp.milestone?.milestone ?? ''}`.trim() : followUp.source === 'WARRANTY' ? 'Warranty' : record?.type;
+                        const lastCall = followUp.lastCall || record?.lastCall;
+                        const statusBadge = contactStatusBadge(
+                          record?.status
+                            || followUp.contactStatus
+                            || (lastCall ? 'Contacted' : 'Not contacted'),
+                        );
                         return (
                           <tr key={followUp.id}>
                             <td className="serial-number">{index + 1}</td>
@@ -156,7 +170,8 @@ export default function CustomerListsPanel(props) {
                             <td>{followUp.vehicle?.vin || record?.vin || '—'}</td>
                             <td>{formatVehicleAge(record?.vehicleAgeMonths)}</td>
                             <td>{followUp.vehicle?.registrationNumber || record?.registrationNumber || '—'}</td>
-                            <td><span className="badge badge-neutral">{record?.status || 'pending'}</span></td>
+                            <td>{lastCall ? `${formatDate(lastCall.createdAt)} · ${formatOutcome(lastCall.outcome)}` : '—'}</td>
+                            <td><span className={`badge ${statusBadge.className}`}>{statusBadge.label}</span></td>
                             <td>{record?.scheduledAppointment ? new Date(record.scheduledAppointment.scheduledAt).toLocaleString() : '—'}</td>
                             <td>{followUp.cre?.name || record?.assigneeName || 'Unassigned'}</td>
                             <td>{formatWorkshopDate(followUp.followUpAt, workshopTimeZone, true)}</td>
@@ -174,7 +189,7 @@ export default function CustomerListsPanel(props) {
                           </tr>
                         );
                       })}
-                      {!followUpsLoading && visibleFollowUps.length === 0 && <tr><td colSpan="14" className="empty-state">{followUps.length === 0 ? `No ${followUpViews[activeView].label.toLowerCase()} follow-ups scheduled.` : 'No follow-ups match the active filters.'}</td></tr>}
+                      {!followUpsLoading && visibleFollowUps.length === 0 && <tr><td colSpan="15" className="empty-state">{followUps.length === 0 ? `No ${followUpViews[activeView].label.toLowerCase()} follow-ups scheduled.` : 'No follow-ups match the active filters.'}</td></tr>}
                     </tbody>
                   </table>
                 </div>}
@@ -187,6 +202,12 @@ export default function CustomerListsPanel(props) {
                   <span>{dueLoading ? 'Loading…' : `${duePageInfo[activeView]?.total ?? 0} total records`}</span>
                 </div>
                 {renderAccordionFilters(dueSearch, setDueSearch, 'Customer filters', dueViews[activeView].kind === 'due' ? 'due' : dueViews[activeView].kind)}
+                <ListStatusCountsBar
+                  counts={duePageInfo[activeView]?.statusCounts}
+                  records={visibleDueRecords}
+                  kind={dueViews[activeView].kind === 'due' ? 'master' : dueViews[activeView].kind}
+                  loading={dueLoading}
+                />
                 {dueError && <p className="form-alert error" role="alert">{dueError}</p>}
                 {dueIssues.length > 0 && (
                   <details className="form-alert info data-issues">

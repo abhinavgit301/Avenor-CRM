@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import { PhoneCall } from 'lucide-react';
-import { formatDate, formatOutcome, formatWorkshopDate, isPastDueDate } from '../utils/crmHelpers.js';
+import { contactStatusBadge, formatDate, formatOutcome, formatWorkshopDate, isPastDueDate } from '../utils/crmHelpers.js';
 import SpacerRow from './SpacerRow.jsx';
 import { useWindowRows } from '../hooks/useWindowRows.js';
 
@@ -34,19 +34,24 @@ const ServiceListRow = memo(function ServiceListRow({
               {graceLabel}
             </span>
           </td>
-          <td>{formatDate(record.callingStartDate)}</td>
-          <td>{followUpQueue
-            ? record.callStatus === 'Contacted' || record.lastCall?.outcome === 'ALREADY_SERVICED' ? <><div>Contacted</div>{record.lastCall && <div>{formatDate(record.lastCall.createdAt)} · {formatOutcome(record.lastCall.outcome)}</div>}</> : record.lastCall ? `${formatDate(record.lastCall.createdAt)} · ${formatOutcome(record.lastCall.outcome)}` : record.callStatus
-            : <><div>{record.callStatus}</div>{record.lastCall && <div>{formatDate(record.lastCall.createdAt)} · {formatOutcome(record.lastCall.outcome)}</div>}</>}</td>
         </>
       ) : (
         <>
           <td>{formatDate(record.warrantyExpiryDate)}</td>
           <td>{record.callingWindow?.start ? new Date(record.callingWindow.start).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' }) : '—'}</td>
-          <td>{record.lastCall ? `${formatDate(record.lastCall.createdAt)} · ${formatOutcome(record.lastCall.outcome)}` : '—'}</td>
-          <td><span className={`badge ${record.contactStatus === 'Contacted' ? 'badge-blue' : 'badge-neutral'}`}>{record.contactStatus}</span></td>
         </>
       )}
+      <td>{record.lastCall ? `${formatDate(record.lastCall.createdAt)} · ${formatOutcome(record.lastCall.outcome)}` : '—'}</td>
+      <td>
+        {(() => {
+          const badge = contactStatusBadge(
+            isFree
+              ? (record.callStatus || record.contactStatus)
+              : (record.contactStatus || record.status),
+          );
+          return <span className={`badge ${badge.className}`}>{badge.label}</span>;
+        })()}
+      </td>
       <td>{record.followUp ? `Scheduled ${followUpQueue ? formatWorkshopDate(record.followUp.followUpAt, workshopTimeZone, true) : new Date(record.followUp.followUpAt).toLocaleString()}` : '—'}</td>
       <td>
         {isCcm ? record.assigneeName || 'Unassigned' : (
@@ -111,17 +116,15 @@ function ServiceListTableBase({
                 <th>Milestone</th>
                 <th>Due date</th>
                 <th>Expiry / status</th>
-                <th>Calling from</th>
-                <th>Call status</th>
               </>
             ) : (
               <>
                 <th>Warranty expiry</th>
                 <th>Calling month</th>
-                <th>Previous call</th>
-                <th>Contact status</th>
               </>
             )}
+            <th>Previous call</th>
+            <th>Contact status</th>
             <th>{followUpQueue ? 'Call On' : 'Follow-up'}</th>
             <th>{isCcm ? 'Allocated CRE' : 'Call'}</th>
             {followUpQueue && <th>Action</th>}

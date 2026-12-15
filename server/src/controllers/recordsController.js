@@ -56,6 +56,53 @@ import { createSnapshotLifecycleResolver, loadSnapshotCallListRecords, summarize
 import { createDashboardTrace, createTimingTrace, traceDashboardPhase } from '../utils/dashboardTrace.js';
 
 const CALL_LIST_QUERY_CHUNK_SIZE = 100;
+const MASTER_STATUS_ORDER = {
+  pending: 0,
+  'follow-up': 1,
+  contacted: 2,
+  appointment: 2,
+  serviced: 3,
+};
+
+function summarizeListStatusCounts(records = []) {
+  const counts = { pending: 0, followUp: 0, contacted: 0, serviced: 0 };
+  for (const record of records) {
+    const status = String(record?.status || 'pending').toLowerCase();
+    if (status === 'serviced') counts.serviced += 1;
+    else if (status === 'follow-up') counts.followUp += 1;
+    else if (status === 'contacted' || status === 'appointment') counts.contacted += 1;
+    else counts.pending += 1;
+  }
+  return counts;
+}
+
+export async function attachLastCallsToRecords(records, user, db = prisma) {
+  if (!records?.length || !db?.callLog?.findMany) return records;
+  const vehicleIds = [...new Set(records.map((record) => record?.vehicleId).filter(Boolean))];
+  if (!vehicleIds.length) {
+    for (const record of records) record.lastCall = null;
+    return records;
+  }
+  const role = normalizeRole(user?.role);
+  const visibility = role === 'CCM'
+    ? { ccmId: user?.ccmId || 'no-access' }
+    : role === 'CRE'
+      ? { ccmId: user?.ccmId || 'no-access' }
+      : ['Admin', 'GM'].includes(role)
+        ? {}
+        : { id: 'no-access' };
+  const calls = await db.callLog.findMany({
+    where: { ...visibility, vehicleId: { in: vehicleIds } },
+    distinct: ['vehicleId'],
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { vehicleId: true, createdAt: true, outcome: true },
+  });
+  const byVehicleId = new Map(calls.map((call) => [call.vehicleId, { createdAt: call.createdAt, outcome: call.outcome }]));
+  for (const record of records) {
+    record.lastCall = record.vehicleId ? (byVehicleId.get(record.vehicleId) || null) : null;
+  }
+  return records;
+}
 const RELATED_ID_QUERY_CHUNK_SIZE = 500;
 const NAVIGATION_ID_QUERY_CHUNK_SIZE = 5000;
 const CALL_LIST_SELECTION_CHUNK_SIZE = 500;
@@ -1205,8 +1252,10 @@ export async function loadCallListRecords(
     for (const [key, record] of canonicalRecords) {
       if (canonicalMatches.get(key)) matchingRecords.push(record);
     }
-    matchingRecords.sort((left, right) => new Date(right.createdAt || 0) - new Date(left.createdAt || 0)
+    matchingRecords.sort((left, right) => (MASTER_STATUS_ORDER[left.status] ?? 0) - (MASTER_STATUS_ORDER[right.status] ?? 0)
+      || new Date(right.createdAt || 0) - new Date(left.createdAt || 0)
       || String(left.id).localeCompare(String(right.id)));
+    const statusCounts = summarizeListStatusCounts(matchingRecords);
     const total = matchingRecords.length;
     const pageRecords = matchingRecords.slice(pageOptions.offset, pageOptions.offset + pageOptions.limit);
     matchingRecords.length = 0;
@@ -1226,6 +1275,7 @@ export async function loadCallListRecords(
       ...record,
       assigneeName: pageOwnerNames.get(record.assigneeId) || null,
     }));
+    await attachLastCallsToRecords(records, user, db);
     const hasMore = pageOptions.offset + records.length < total;
     canonicalRecords.clear();
     canonicalMatches.clear();
@@ -1239,7 +1289,7 @@ export async function loadCallListRecords(
       memoryTracker.metrics.memory = finalSample;
       logCallListMemory('complete', memoryTracker.metrics, memoryTracker.peak);
     }
-    return { records, total, limit: pageOptions.limit, offset: pageOptions.offset, hasMore };
+    return { records, total, statusCounts, limit: pageOptions.limit, offset: pageOptions.offset, hasMore };
   }
 
   const records = [...canonicalRecords.values()];
@@ -1493,9 +1543,11 @@ export async function loadCallListPageTwoPhase({
     );
   }
   const records = page.ids.map((id) => byId.get(id));
+  await attachLastCallsToRecords(records, user, db);
   return {
     records,
     total: page.total,
+    statusCounts: page.statusCounts,
     limit: pagination.limit,
     offset: pagination.offset,
     hasMore: pagination.offset + records.length < page.total,
@@ -1950,18 +2002,21 @@ async function loadDueCallListResponse(req, res) {
     if (filtered.error) return { status: 400, body: { message: filtered.error } };
     const statusOrdering = isServiceContactStatusEnabled();
     if (statusOrdering) filtered.records.sort(compareByServiceStatusThenDueDate);
-    if (!paginationResult.hasPagination) return { status: 200, body: { records: filtered.records } };
+    const statusCounts = summarizeListStatusCounts(filtered.records);
+    if (!paginationResult.hasPagination) return { status: 200, body: { records: filtered.records, statusCounts } };
     if (cursor && statusOrdering && cursor.status == null) {
       return { status: 400, body: { message: 'Due-list cursor is outdated. Reload the list.' } };
     }
     const page = cursor
       ? paginateByCursor(filtered.records, { limit: paginationResult.limit, cursor, statusOrdering })
       : paginateRecords(filtered.records, paginationResult);
+    page.statusCounts = statusCounts;
     if (!cursor) page.nextCursor = page.hasMore ? encodeDueCursor(page.records.at(-1), { statusOrdering }) : null;
     if (deferAppointments) {
       await traceDashboardPhase(trace, 'page_appointments', () =>
         addDuePageAppointments(page.records, where, asOf, req.user, db));
     }
+    await attachLastCallsToRecords(page.records, req.user, db);
     return { status: 200, body: page };
   };
   const result = req[DUE_BYPASS_CACHE]

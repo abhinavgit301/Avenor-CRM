@@ -226,7 +226,7 @@ test('profile calls synchronize authorized lists on isolated PostgreSQL', { skip
       creId: cre.id, source: 'FREE_SERVICE', milestoneId: secondMilestone.id, followUpAt, category: 'synthetic',
     } });
     const second = await invoke(listFollowUps, cre, { source: 'FREE_SERVICE', search: 'profile-follow-second', limit: '50', offset: '0' });
-    assert.equal(second.body.followUps[0].callStatus, 'Not called');
+    assert.equal(second.body.followUps[0].callStatus, 'Not contacted');
     const countBeforeAmbiguous = await prisma.callLog.count({ where: { vehicleId: free.id } });
     const ambiguous = await call(free);
     assert.equal(ambiguous.statusCode, 409);
