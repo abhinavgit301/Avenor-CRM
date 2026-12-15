@@ -2277,15 +2277,7 @@ td.serial-number {
 .appointments-date-filter input[type="date"] { width: auto; border: calc(var(--crm-density-scale, 1) * 1px) solid #d5dfe0; border-radius: calc(var(--crm-density-scale, 1) * 8px); padding: calc(var(--crm-density-scale, 1) * 6px) calc(var(--crm-density-scale, 1) * 10px); background: #fff; color: var(--navy-900); font: inherit; font-size: calc(var(--crm-density-scale, 1) * 0.8rem); font-weight: 600; }
 .appointments-date-filter input[type="date"]:focus { border-color: #247a79; outline: 0; box-shadow: 0 0 0 calc(var(--crm-density-scale, 1) * 3px) rgba(36, 122, 121, 0.12); }
 .appointments-day-count { color: var(--text-muted); font-size: calc(var(--crm-density-scale, 1) * 0.78rem); }
-.list-status-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: calc(var(--crm-density-scale, 1) * 12px); margin-bottom: calc(var(--crm-density-scale, 1) * 14px); }
-.list-status-card { border-left: calc(var(--crm-density-scale, 1) * 4px) solid #dfe7e7; }
-.list-status-card.is-pending { border-left-color: #d28a39; }
-.list-status-card.is-followup { border-left-color: #247a79; }
-.list-status-card.is-contacted { border-left-color: #2563eb; }
-.list-status-card.is-serviced { border-left-color: #216649; }
-@media (max-width: 760px) {
-  .list-status-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
+.list-status-cards { margin-bottom: calc(var(--crm-density-scale, 1) * 16px); }
 .list-status-counts { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--crm-density-scale, 1) * 8px); margin: calc(var(--crm-density-scale, 1) * 10px) 0 calc(var(--crm-density-scale, 1) * 14px); }
 .list-status-pill { display: inline-flex; align-items: center; gap: calc(var(--crm-density-scale, 1) * 6px); border: calc(var(--crm-density-scale, 1) * 1px) solid #dfe7e7; border-radius: 999px; padding: calc(var(--crm-density-scale, 1) * 5px) calc(var(--crm-density-scale, 1) * 11px); background: #f8fbfb; color: var(--slate-600); font-size: calc(var(--crm-density-scale, 1) * 0.76rem); font-weight: 700; }
 .list-status-pill strong { color: var(--navy-900); font-variant-numeric: tabular-nums; }

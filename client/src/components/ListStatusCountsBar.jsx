@@ -31,19 +31,20 @@ function computeCountsFromRecords(records = [], kind = 'master') {
 export default function ListStatusCountsBar({ counts, records = [], kind = 'master', loading = false, variant = 'pills' }) {
   const resolved = counts || computeCountsFromRecords(records, kind);
   const items = [
-    { key: 'pending', label: 'Pending', value: resolved.pending ?? 0, tone: 'is-pending' },
-    { key: 'followUp', label: 'Follow-up', value: resolved.followUp ?? 0, tone: 'is-followup' },
-    { key: 'contacted', label: 'Contacted', value: resolved.contacted ?? 0, tone: 'is-contacted' },
-    { key: 'serviced', label: 'Already serviced', value: resolved.serviced ?? 0, tone: 'is-serviced' },
+    { key: 'pending', label: 'Pending', value: resolved.pending ?? 0, note: 'Awaiting first contact' },
+    { key: 'followUp', label: 'Follow-up', value: resolved.followUp ?? 0, note: 'Scheduled follow-up' },
+    { key: 'contacted', label: 'Contacted', value: resolved.contacted ?? 0, note: 'Reached / appointment' },
+    { key: 'serviced', label: 'Already serviced', value: resolved.serviced ?? 0, note: 'Service completed' },
   ];
   const emptyLoading = loading && !counts && records.length === 0;
   if (variant === 'cards') {
     return (
       <section className="stats-grid list-status-cards" aria-label="List status summary">
         {items.map((item) => (
-          <article key={item.key} className={`stat-card list-status-card ${item.tone}`}>
+          <article key={item.key} className="stat-card">
             <p>{item.label}</p>
             <strong>{emptyLoading ? '—' : item.value}</strong>
+            <span>{item.note}</span>
           </article>
         ))}
       </section>
@@ -52,7 +53,7 @@ export default function ListStatusCountsBar({ counts, records = [], kind = 'mast
   return (
     <div className="list-status-counts" aria-label="List status summary">
       {items.map((item) => (
-        <span key={item.key} className={`list-status-pill ${item.tone}`}>
+        <span key={item.key} className={`list-status-pill is-${item.key === 'followUp' ? 'followup' : item.key}`}>
           <span>{item.label}</span>
           <strong>{emptyLoading ? '—' : item.value}</strong>
         </span>
