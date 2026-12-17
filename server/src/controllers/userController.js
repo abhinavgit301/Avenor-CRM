@@ -16,6 +16,8 @@ import { resolveCreServicePermissions } from '../utils/creServicePermissions.js'
 import { validateAssignmentReason } from '../utils/creAssignmentHistory.js';
 import { noteCreAccountChangeIfAffected, noteCreDeleted } from '../utils/creCallAggregates.js';
 import { lockUserRowForUpdate } from '../utils/navigationRowLocks.js';
+import { resolveCcmScopeIds } from '../utils/gmScope.js';
+import { clearWorkshopPerformanceCache } from './workshopPerformanceController.js';
 
 
 const MANAGED_ROLES = ['ADMIN', 'GM', 'CCM', 'CRE', 'FREE_SERVICE_CRE'];
@@ -55,6 +57,8 @@ function sanitizeUser(user) {
     role: user.role,
     ccmId: user.ccmId,
     gmId: user.gmId || null,
+    franchiseId: user.franchiseId || null,
+    workshopId: user.workshopId || null,
     dealerCode: user.dealerCode || null,
     freeServiceEnabled: user.freeServiceEnabled === true,
     warrantyEnabled: user.warrantyEnabled === true,
@@ -74,7 +78,7 @@ export async function listUsers(_req, res) {
 }
 
 async function createUserHandler(req, res) {
-  const { name, username, password, role, phone, dealerCode, gmId, ccmId } = req.body || {};
+  const { name, username, password, role, phone, dealerCode, gmId, ccmId, franchiseId, workshopId } = req.body || {};
   for (const field of ['freeServiceEnabled', 'warrantyEnabled']) {
     if (req.body?.[field] !== undefined && typeof req.body[field] !== 'boolean') {
       return res.status(400).json({ message: `${field} must be a boolean.` });
@@ -118,6 +122,33 @@ async function createUserHandler(req, res) {
     return res.status(400).json({ message: 'CCM accounts must be assigned to an active GM.' });
   }
 
+  const cleanFranchiseId = normalizedRole === 'GM' && franchiseId ? String(franchiseId).trim() : null;
+  if (cleanFranchiseId) {
+    const franchise = await prisma.franchise.findFirst({
+      where: { id: cleanFranchiseId, status: 'active' },
+      select: { id: true },
+    });
+    if (!franchise) return res.status(400).json({ message: 'Selected franchise is invalid or inactive.' });
+  }
+
+  const cleanWorkshopId = normalizedRole === 'CCM' && workshopId ? String(workshopId).trim() : null;
+  if (cleanWorkshopId) {
+    const workshop = await prisma.workshop.findFirst({
+      where: { id: cleanWorkshopId, gmUserId: cleanGmId, status: 'active' },
+      select: { id: true },
+    });
+    if (!workshop) return res.status(400).json({ message: 'Selected workshop must be active and belong to the CCM’s GM.' });
+  }
+
+  let resolvedCreWorkshopId = null;
+  if (['CRE', 'FREE_SERVICE_CRE'].includes(normalizedRole) && cleanCcmId) {
+    const ownerCcm = await prisma.user.findFirst({
+      where: { role: 'CCM', ccmId: cleanCcmId },
+      select: { workshopId: true },
+    });
+    resolvedCreWorkshopId = ownerCcm?.workshopId || null;
+  }
+
   let created;
   try {
     created = await prisma.$transaction(async (transaction) => {
@@ -125,9 +156,10 @@ async function createUserHandler(req, res) {
         await lockCcmAllocationTeam(transaction, cleanCcmId);
         const activeCcm = await transaction.user.findFirst({
           where: { role: 'CCM', status: 'active', ccmId: cleanCcmId },
-          select: { id: true },
+          select: { id: true, workshopId: true },
         });
         if (!activeCcm) return { error: 'ccm-inactive' };
+        resolvedCreWorkshopId = activeCcm.workshopId || resolvedCreWorkshopId;
       }
       const user = await transaction.user.create({
         data: {
@@ -139,6 +171,8 @@ async function createUserHandler(req, res) {
           role: normalizedRole,
           ccmId: cleanCcmId || null,
           gmId: cleanGmId,
+          franchiseId: cleanFranchiseId,
+          workshopId: normalizedRole === 'CCM' ? cleanWorkshopId : resolvedCreWorkshopId,
           freeServiceEnabled: normalizedRole === 'CRE' && req.body?.freeServiceEnabled === true,
           warrantyEnabled: normalizedRole === 'CRE' && req.body?.warrantyEnabled === true,
           status: 'active',
@@ -179,7 +213,7 @@ async function updateManagedUserHandler(req, res) {
     return res.status(404).json({ message: 'User not found.' });
   }
 
-  const { name, username, password, role, phone, dealerCode, gmId, ccmId, freeServiceEnabled, warrantyEnabled } = req.body || {};
+  const { name, username, password, role, phone, dealerCode, gmId, ccmId, franchiseId, workshopId, freeServiceEnabled, warrantyEnabled } = req.body || {};
   const nextRole = role == null ? existing.role : roleFromInput(role);
   if (!nextRole) return res.status(400).json({ message: 'Role must be Admin, GM, CCM, CRE, or Free-Service CRE.' });
 
@@ -236,14 +270,49 @@ async function updateManagedUserHandler(req, res) {
 
   let nextCcmId = null;
   let nextGmId = null;
-  if (nextRole === 'CCM') {
+  let nextFranchiseId = null;
+  let nextWorkshopId = null;
+  if (nextRole === 'GM') {
+    const requestedFranchiseId = franchiseId === undefined
+      ? (existing.franchiseId || null)
+      : (franchiseId ? String(franchiseId).trim() : null);
+    if (existing.role === 'GM' && existing.franchiseId && requestedFranchiseId !== existing.franchiseId) {
+      return res.status(409).json({ message: 'GM Franchise assignment is permanent and cannot be transferred.' });
+    }
+    if (requestedFranchiseId && requestedFranchiseId !== existing.franchiseId) {
+      const franchise = await prisma.franchise.findFirst({
+        where: { id: requestedFranchiseId, status: 'active' },
+        select: { id: true },
+      });
+      if (!franchise) return res.status(400).json({ message: 'Selected franchise is invalid or inactive.' });
+    }
+    nextFranchiseId = requestedFranchiseId;
+  } else if (nextRole === 'CCM') {
     nextCcmId = ccmId == null ? existing.ccmId : String(ccmId).trim();
     if (!nextCcmId) nextCcmId = `ccm-${randomUUID().replaceAll('-', '').slice(0, 8)}`;
     if (!await ccmIdIsAvailable(nextCcmId, existing.id)) {
       return res.status(409).json({ message: 'This CCM ID is already assigned.' });
     }
     nextGmId = String(gmId ?? existing.gmId ?? '').trim();
+    if (existing.role === 'CCM' && existing.workshopId && nextGmId !== existing.gmId) {
+      return res.status(409).json({ message: 'CCM cannot be moved to another GM once assigned to a workshop.' });
+    }
     if (!await activeGmExists(nextGmId)) return res.status(400).json({ message: 'CCM accounts must be assigned to an active GM.' });
+
+    const requestedWorkshopId = workshopId === undefined
+      ? (existing.workshopId || null)
+      : (workshopId ? String(workshopId).trim() : null);
+    if (existing.role === 'CCM' && existing.workshopId && requestedWorkshopId !== existing.workshopId) {
+      return res.status(409).json({ message: 'CCM Workshop assignment is permanent and cannot be transferred.' });
+    }
+    if (requestedWorkshopId && requestedWorkshopId !== existing.workshopId) {
+      const workshop = await prisma.workshop.findFirst({
+        where: { id: requestedWorkshopId, gmUserId: nextGmId, status: 'active' },
+        select: { id: true },
+      });
+      if (!workshop) return res.status(400).json({ message: 'Selected workshop must be active and belong to the CCM’s GM.' });
+    }
+    nextWorkshopId = requestedWorkshopId;
   } else if (nextRole === 'CRE' || nextRole === 'FREE_SERVICE_CRE') {
     nextCcmId = ccmId == null ? existing.ccmId : String(ccmId).trim();
     if (!await activeCcmExists(nextCcmId)) {
@@ -316,6 +385,8 @@ async function updateManagedUserHandler(req, res) {
       role: nextRole,
       ccmId: nextCcmId,
       gmId: nextGmId,
+      franchiseId: nextFranchiseId,
+      workshopId: nextWorkshopId,
       ...resolveCreServicePermissions({
         existingRole: existing.role,
         nextRole,
@@ -519,18 +590,10 @@ async function deleteManagedUserHandler(req, res) {
     return res.status(404).json({ message: 'User not found.' });
   }
 
-  if (existing.role === 'CCM') {
-    const assignedCre = await prisma.user.findFirst({
-      where: { role: { in: ['CRE', 'FREE_SERVICE_CRE'] }, ccmId: existing.ccmId },
-      select: { id: true },
-    });
-    if (assignedCre) return res.status(409).json({ message: 'Reassign or delete this CCM CRE accounts before deleting the CCM.' });
-  }
-
   const result = await prisma.$transaction(async (transaction) => {
     if (['CRE', 'FREE_SERVICE_CRE'].includes(existing.role)) {
       await lockCreAssignmentTeams(transaction, existing.id, [existing.ccmId]);
-    } else {
+    } else if (existing.ccmId) {
       await lockCcmAllocationTeams(transaction, [existing.ccmId]);
     }
     if (!await lockUserRowForUpdate(transaction, existing.id)) return { error: 'cre-changed' };
@@ -538,13 +601,6 @@ async function deleteManagedUserHandler(req, res) {
     let target = await transaction.user.findUnique({ where: { id: existing.id } });
     if (!target || target.role !== existing.role || target.ccmId !== existing.ccmId
       || target.status !== existing.status) return { error: 'cre-changed' };
-    if (target.role === 'CCM') {
-      const assignedCre = await transaction.user.findFirst({
-        where: { role: { in: ['CRE', 'FREE_SERVICE_CRE'] }, ccmId: target.ccmId },
-        select: { id: true },
-      });
-      if (assignedCre) return { error: 'ccm-has-cre' };
-    }
     if (['CRE', 'FREE_SERVICE_CRE'].includes(existing.role)) {
       const [foreignMasterEntry, foreignAllocation] = target.ccmId
         ? await Promise.all([
@@ -577,6 +633,16 @@ async function deleteManagedUserHandler(req, res) {
       }
     }
 
+    let archivedFranchiseId = target.franchiseId || null;
+    if (!archivedFranchiseId && target.workshopId && transaction.workshop?.findUnique) {
+      const w = await transaction.workshop.findUnique({ where: { id: target.workshopId }, select: { franchiseId: true } });
+      archivedFranchiseId = w?.franchiseId || null;
+    }
+    if (!archivedFranchiseId && target.gmId && transaction.user?.findUnique) {
+      const g = await transaction.user.findUnique({ where: { id: target.gmId }, select: { franchiseId: true } });
+      archivedFranchiseId = g?.franchiseId || null;
+    }
+
     await transaction.deletedUserIdentity.create({
       data: {
         id: target.id,
@@ -584,12 +650,48 @@ async function deleteManagedUserHandler(req, res) {
         username: target.username,
         role: target.role,
         ccmId: target.ccmId,
+        ...(target.gmId ? { gmId: target.gmId } : {}),
+        ...(target.workshopId ? { workshopId: target.workshopId } : {}),
+        ...(archivedFranchiseId ? { franchiseId: archivedFranchiseId } : {}),
       },
     });
     await snapshotDeletedUserReferences(transaction, target);
     noteCreDeleted(transaction, { creId: target.id });
 
+    if (target.role === 'GM') {
+      // Preserve Workshops under their Franchise for future GM reassignment.
+      if (transaction.workshop?.updateMany) {
+        await transaction.workshop.updateMany({
+          where: { gmUserId: target.id },
+          data: { gmUserId: null },
+        });
+      }
+      if (typeof transaction.user?.updateMany === 'function') {
+        await transaction.user.updateMany({
+          where: { role: 'CCM', gmId: target.id },
+          data: { gmId: null },
+        });
+      }
+      if (transaction.deletedUserIdentity?.updateMany) {
+        await transaction.deletedUserIdentity.updateMany({
+          where: { role: 'CCM', gmId: target.id },
+          data: { gmId: null },
+        });
+      }
+    }
+
     if (existing.role === 'CCM' && existing.ccmId) {
+      // Preserve surviving CREs under their Workshop as independent/unassigned CREs
+      // without resetting their customer allocations or historical data.
+      if (typeof transaction.user?.updateMany === 'function') {
+        await transaction.user.updateMany({
+          where: { role: { in: ['CRE', 'FREE_SERVICE_CRE'] }, ccmId: existing.ccmId },
+          data: {
+            ccmId: null,
+            ...(target.workshopId ? { workshopId: target.workshopId } : {}),
+          },
+        });
+      }
       await transaction.monthlyCustomerDataset.updateMany({
         where: { OR: [{ ccmUserId: existing.id }, { ccmId: existing.ccmId }] },
         data: { ccmId: existing.ccmId, ccmUserId: null },
@@ -717,39 +819,120 @@ async function snapshotDeletedUserReferences(transaction, user) {
 
 export async function listTeams(req, res) {
   const role = String(req.user?.role || '').toUpperCase();
-  const teamScope = role === 'CCM' ? { ccmId: req.user.ccmId || 'no-access' } : {};
-  const gmTeamScope = role === 'GM' ? { OR: [{ gmId: req.user?.id || 'no-access' }, { gmId: null }] } : {};
+  const ccmScopeIds = role === 'CCM'
+    ? (req.user?.workshopId ? await resolveCcmScopeIds(req.user, prisma) : (req.user.ccmId ? [req.user.ccmId] : []))
+    : [];
+  const teamScope = role === 'CCM'
+    ? (ccmScopeIds.length > 1
+      ? { ccmId: { in: ccmScopeIds } }
+      : { ccmId: ccmScopeIds[0] || req.user.ccmId || 'no-access' })
+    : {};
+  const gmTeamScope = role === 'GM' ? { gmId: req.user?.id || 'no-access' } : {};
   const ccmWhere = { role: 'CCM', status: 'active', ...teamScope, ...gmTeamScope };
   const ccms = await prisma.user.findMany({
     where: ccmWhere,
-    select: { id: true, name: true, username: true, ccmId: true, gmId: true, dealerCode: true },
+    select: { id: true, name: true, username: true, ccmId: true, gmId: true, workshopId: true, dealerCode: true },
     orderBy: { name: 'asc' },
   });
+  const gmAllowedCcmIds = ccms.map(({ ccmId }) => ccmId).filter(Boolean);
+
+  let franchises = [];
+  let workshops = [];
+  try {
+    if (role === 'ADMIN' && typeof prisma?.franchise?.findMany === 'function') {
+      franchises = await prisma.franchise.findMany({
+        select: { id: true, name: true, status: true },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      });
+    }
+    if (typeof prisma?.workshop?.findMany === 'function') {
+      if (role === 'ADMIN') {
+        workshops = await prisma.workshop.findMany({
+          select: { id: true, name: true, franchiseId: true, gmUserId: true, operationalCcmId: true, status: true },
+          orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        });
+      } else if (role === 'GM' && req.user?.id) {
+        workshops = await prisma.workshop.findMany({
+          where: { gmUserId: req.user.id },
+          select: { id: true, name: true, franchiseId: true, gmUserId: true, operationalCcmId: true, status: true },
+          orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        });
+      } else if (role === 'CCM' && req.user?.workshopId) {
+        workshops = await prisma.workshop.findMany({
+          where: { id: req.user.workshopId },
+          select: { id: true, name: true, franchiseId: true, gmUserId: true, operationalCcmId: true, status: true },
+        });
+      }
+    }
+  } catch (err) {
+    if (err?.code !== 'P1000' && err?.code !== 'P1001' && !String(err?.message || '').includes('Authentication failed')) {
+      throw err;
+    }
+  }
+
+  const gmWorkshopIds = role === 'GM' ? workshops.map((w) => w.id) : [];
+  const gmPartitionIds = role === 'GM'
+    ? [...new Set([...gmAllowedCcmIds, ...workshops.map((w) => w.operationalCcmId).filter(Boolean)])]
+    : [];
 
   const gms = await prisma.user.findMany({
-    where: { role: 'GM', status: 'active' },
-    select: { id: true, name: true, username: true, dealerCode: true },
+    where: {
+      role: 'GM',
+      status: 'active',
+      ...(role === 'GM' ? { id: req.user?.id || 'no-access' } : {}),
+    },
+    select: { id: true, name: true, username: true, franchiseId: true, dealerCode: true },
     orderBy: { name: 'asc' },
   });
 
-  const cres = await prisma.user.findMany({
-    where: {
-      role: 'CRE',
+  const creWhereForRole = (targetRole) => {
+    if (role === 'GM') {
+      if (gmWorkshopIds.length === 0) {
+        return { role: targetRole, status: 'active', ccmId: { in: gmAllowedCcmIds } };
+      }
+      return {
+        role: targetRole,
+        status: 'active',
+        OR: [
+          ...(gmPartitionIds.length
+            ? [{ ccmId: { in: gmPartitionIds }, OR: [{ workshopId: null }, { workshopId: { in: gmWorkshopIds } }] }]
+            : []),
+          { ccmId: null, workshopId: { in: gmWorkshopIds } },
+        ],
+      };
+    }
+    if (role === 'CCM' && req.user?.workshopId) {
+      return {
+        role: targetRole,
+        status: 'active',
+        OR: [
+          ...(ccmScopeIds.length
+            ? [{ ccmId: { in: ccmScopeIds }, OR: [{ workshopId: null }, { workshopId: req.user.workshopId }] }]
+            : []),
+          { ccmId: null, workshopId: req.user.workshopId },
+        ],
+      };
+    }
+    return {
+      role: targetRole,
       status: 'active',
       ...teamScope,
-      ...(role === 'GM' ? { ccmId: { in: ccms.map(({ ccmId }) => ccmId).filter(Boolean) } } : {}),
-    },
-    select: { id: true, name: true, username: true, ccmId: true, dealerCode: true },
+    };
+  };
+
+  const cres = await prisma.user.findMany({
+    where: creWhereForRole('CRE'),
+    select: { id: true, name: true, username: true, ccmId: true, workshopId: true, franchiseId: true, dealerCode: true },
     orderBy: { name: 'asc' },
   });
 
   const freeServiceCres = await prisma.user.findMany({
-    where: { role: 'FREE_SERVICE_CRE', status: 'active', ...teamScope },
-    select: { id: true, name: true, username: true, ccmId: true, dealerCode: true },
+    where: creWhereForRole('FREE_SERVICE_CRE'),
+    select: { id: true, name: true, username: true, ccmId: true, workshopId: true, franchiseId: true, dealerCode: true },
     orderBy: { name: 'asc' },
   });
 
-  return res.json({ gms, ccms, cres, freeServiceCres });
+  return res.json({ franchises, workshops, gms, ccms, cres, freeServiceCres });
 }
 
 // Every user write evicts the auth cache in the same tick as the response (and on failure, which is harmless),
@@ -760,6 +943,7 @@ function evictAuthCacheAfter(handler) {
       return await handler(req, res);
     } finally {
       evictAllAuthUsers();
+      clearWorkshopPerformanceCache();
     }
   };
 }

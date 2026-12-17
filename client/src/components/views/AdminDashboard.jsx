@@ -61,6 +61,80 @@ export default function AdminDashboard(props) {
                 <section className="content-grid">
                   <article className="panel">
                     <div className="panel-header">
+                      <h3>Franchise Overview</h3>
+                      <span>{(dashboardData?.admin?.franchiseSummaries || []).length} franchises</span>
+                    </div>
+                    <div className="table-scroll">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Franchise</th>
+                            <th>GMs</th>
+                            <th>Workshops</th>
+                            <th>Active Fleet</th>
+                            <th>Calls Today</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(dashboardData?.admin?.franchiseSummaries || []).map((f) => (
+                            <tr key={f.id}>
+                              <td><strong>{f.name}</strong></td>
+                              <td>{f.gmCount}</td>
+                              <td>{f.workshopCount}</td>
+                              <td>{f.vehiclesCount}</td>
+                              <td>{f.callsToday}</td>
+                            </tr>
+                          ))}
+                          {(!dashboardData?.admin?.franchiseSummaries || dashboardData.admin.franchiseSummaries.length === 0) && (
+                            <tr>
+                              <td colSpan="5" className="empty-state">No franchises configured yet.</td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </article>
+
+                  <article className="panel">
+                    <div className="panel-header">
+                      <h3>Workshop Overview</h3>
+                      <span>{(dashboardData?.admin?.workshopSummaries || []).length} workshops</span>
+                    </div>
+                    <div className="table-scroll">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Workshop</th>
+                            <th>GM</th>
+                            <th>CCMs</th>
+                            <th>CREs</th>
+                            <th>Active Fleet</th>
+                            <th>Calls Today</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(dashboardData?.admin?.workshopSummaries || []).map((w) => (
+                            <tr key={w.id}>
+                              <td><strong>{w.name}</strong></td>
+                              <td>{w.gmName || 'Unassigned'}</td>
+                              <td>{w.ccmCount}</td>
+                              <td>{w.creCount}</td>
+                              <td>{w.vehiclesCount}</td>
+                              <td>{w.callsToday}</td>
+                            </tr>
+                          ))}
+                          {(!dashboardData?.admin?.workshopSummaries || dashboardData.admin.workshopSummaries.length === 0) && (
+                            <tr>
+                              <td colSpan="6" className="empty-state">No workshops configured yet.</td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </article>
+
+                  <article className="panel">
+                    <div className="panel-header">
                       <h3>Recent Repair Order Imports</h3>
                       <button type="button" className="text-link" onClick={openImports}>View import workspace</button>
                     </div>
@@ -95,32 +169,6 @@ export default function AdminDashboard(props) {
                         </tbody>
                       </table>
                     </div>
-                  </article>
-
-                  <article className="panel">
-                    <div className="panel-header">
-                      <h3>Recent System Audit Logs</h3>
-                      <span>Latest activity</span>
-                    </div>
-                    <ul className="stack-list">
-                      {(dashboardData?.admin?.recentAuditLogs || []).map((log) => (
-                        <li key={log.id}>
-                          <div>
-                            <strong>{log.action?.replace('_', ' ')}</strong>
-                            <small>{log.actor} · {log.entityType}</small>
-                          </div>
-                          <div className="meta-block">
-                            <span>{new Date(log.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                            <span className="badge badge-neutral">{new Date(log.createdAt).toLocaleDateString()}</span>
-                          </div>
-                        </li>
-                      ))}
-                      {(!dashboardData?.admin?.recentAuditLogs || dashboardData.admin.recentAuditLogs.length === 0) && (
-                        <li className="empty-state" style={{ textAlign: 'center', display: 'block', padding: 'calc(var(--crm-density-scale, 1) * 24px) 0' }}>
-                          No audit logs recorded yet.
-                        </li>
-                      )}
-                    </ul>
                   </article>
                 </section>
               </section>

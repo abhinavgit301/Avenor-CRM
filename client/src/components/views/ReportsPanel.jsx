@@ -4,20 +4,28 @@ export default function ReportsPanel(props) {
   const {
     changeWorkshopFilter,
     masterListCcms,
+    masterListFranchises = [],
+    masterListWorkshops = [],
+    role = '',
     wpCcmId,
     wpCreId,
     wpCres,
     wpData,
     wpError,
+    wpFranchiseId = '',
     wpLoading,
     wpMaxBreakdown,
     wpMaxDaily,
     wpMaxOutcome,
     wpMonth,
     wpNow,
+    wpWorkshopId = '',
     wpYear,
     wpYears,
   } = props;
+  const normalizedRole = String(role || '').toUpperCase();
+  const visibleWorkshops = masterListWorkshops.filter((w) => !wpFranchiseId || w.franchiseId === wpFranchiseId);
+  const visibleCcms = masterListCcms.filter((ccm) => !wpWorkshopId || ccm.workshopId === wpWorkshopId);
   return (
     <>
           <section className="customer-workspace">
@@ -36,10 +44,26 @@ export default function ReportsPanel(props) {
                   {wpYears.map((year) => <option key={year} value={year}>{year}</option>)}
                 </select>
               </label>
+              {normalizedRole === 'ADMIN' && masterListFranchises.length > 0 && (
+                <label>Franchise
+                  <select value={wpFranchiseId} onChange={(event) => changeWorkshopFilter({ franchiseId: event.target.value, workshopId: '', ccmId: '', creId: '' })}>
+                    <option value="">All franchises</option>
+                    {masterListFranchises.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                  </select>
+                </label>
+              )}
+              {['ADMIN', 'GM'].includes(normalizedRole) && visibleWorkshops.length > 0 && (
+                <label>Workshop
+                  <select value={wpWorkshopId} onChange={(event) => changeWorkshopFilter({ workshopId: event.target.value, ccmId: '', creId: '' })}>
+                    <option value="">All workshops</option>
+                    {visibleWorkshops.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                  </select>
+                </label>
+              )}
               <label>Team (CCM + CREs)
                 <select value={wpCcmId} onChange={(event) => changeWorkshopFilter({ ccmId: event.target.value, creId: '' })}>
                   <option value="">All teams</option>
-                  {masterListCcms.map((ccm) => <option key={ccm.ccmId} value={ccm.ccmId}>{ccm.name}</option>)}
+                  {visibleCcms.map((ccm) => <option key={ccm.ccmId} value={ccm.ccmId}>{ccm.name}</option>)}
                 </select>
               </label>
               <label>Individual CRE

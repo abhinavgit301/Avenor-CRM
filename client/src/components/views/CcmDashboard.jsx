@@ -14,6 +14,7 @@ export default function CcmDashboard(props) {
     openCustomerProfile,
     openImports,
     openPerformanceBoard,
+    openReports,
     quotaNotices,
     setActiveView,
   } = props;
@@ -60,6 +61,11 @@ export default function CcmDashboard(props) {
                   <button type="button" className="quick-action-btn" onClick={() => setActiveView('Workshop Performance')}>
                     <Activity size={15} aria-hidden="true" /> Workshop Performance
                   </button>
+                  {openReports && (
+                    <button type="button" className="quick-action-btn" onClick={openReports}>
+                      <BarChart3 size={15} aria-hidden="true" /> Workshop CRM Reports
+                    </button>
+                  )}
                   <button type="button" className="quick-action-btn" onClick={openAppointments}>
                     <CalendarDays size={15} aria-hidden="true" /> Team Schedule
                   </button>

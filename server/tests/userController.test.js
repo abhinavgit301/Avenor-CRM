@@ -149,7 +149,7 @@ test('GM team picker returns only teams in that GM scope and CREs within those t
   assert.deepEqual(queries[0], {
     role: 'CCM',
     status: 'active',
-    OR: [{ gmId: 'gm-1' }, { gmId: null }],
+    gmId: 'gm-1',
   });
   assert.deepEqual(queries[2], {
     role: 'CRE',
@@ -162,6 +162,7 @@ test('GM team picker returns only teams in that GM scope and CREs within those t
 
 test('Admin can create an ADMIN account that can log in; response omits password hash', async (t) => {
   const users = setupUserStore(t);
+  replaceMethod(t, prisma.user, 'findMany', async () => []);
   replaceMethod(t, prisma, '$executeRaw', async () => 1);
   const newAdmin = {
     name: 'New Administrator',
@@ -263,6 +264,7 @@ test('username uniqueness race returns a conflict instead of a server error', as
 
 test('database-backed login and JWT authorization preserve every supported user role', async (t) => {
   const users = setupUserStore(t);
+  replaceMethod(t, prisma.user, 'findMany', async () => []);
   replaceMethod(t, prisma, '$executeRaw', async () => 1);
   replaceMethod(t, prisma, '$queryRaw', async () => [{ active: 1 }]);
   const password = 'a-strong-password';

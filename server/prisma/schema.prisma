@@ -81,6 +81,8 @@ model User {
   role               UserRole
   ccmId              String?
   gmId               String?
+  franchiseId        String?
+  workshopId         String?
   dealerCode         String?
   freeServiceEnabled Boolean  @default(false)
   warrantyEnabled    Boolean  @default(false)
@@ -101,10 +103,60 @@ model User {
   followUps              FollowUp[]                  @relation("FollowUpCre")
   gm                     User?                       @relation("GmCcmTeam", fields: [gmId], references: [id], onDelete: SetNull)
   managedCcms            User[]                      @relation("GmCcmTeam")
+  franchise              Franchise?                  @relation("FranchiseUsers", fields: [franchiseId], references: [id], onDelete: Restrict)
+  workshop               Workshop?                   @relation("WorkshopUsers", fields: [workshopId], references: [id], onDelete: Restrict)
+  ownedWorkshops         Workshop[]                  @relation("GmWorkshops")
   customerNavigationSequences CustomerNavigationSequence[]
   authSessions           AuthSession[]
 
+  @@index([role, gmId, status, ccmId], map: "users_role_gm_status_ccm_idx")
+  @@index([franchiseId], map: "users_franchise_idx")
+  @@index([workshopId], map: "users_workshop_idx")
   @@map("users")
+}
+
+model Franchise {
+  id           String   @id @default(cuid())
+  name         String
+  location     String?
+  address      String?
+  contactName  String?
+  contactPhone String?
+  contactEmail String?
+  status       String   @default("active")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  users     User[]     @relation("FranchiseUsers")
+  workshops Workshop[] @relation("FranchiseWorkshops")
+
+  @@index([status, name], map: "franchises_status_name_idx")
+  @@map("franchises")
+}
+
+model Workshop {
+  id           String   @id @default(cuid())
+  name         String
+  location     String?
+  address      String?
+  contactName  String?
+  contactPhone String?
+  contactEmail String?
+  franchiseId      String?
+  gmUserId         String?
+  operationalCcmId String?  @unique
+  status           String   @default("active")
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  franchise Franchise? @relation("FranchiseWorkshops", fields: [franchiseId], references: [id], onDelete: Restrict)
+  gm        User?      @relation("GmWorkshops", fields: [gmUserId], references: [id], onDelete: SetNull)
+  users     User[]     @relation("WorkshopUsers")
+
+  @@unique([id, gmUserId])
+  @@index([franchiseId, status, name], map: "workshops_franchise_status_name_idx")
+  @@index([gmUserId, status, name], map: "workshops_gm_status_name_idx")
+  @@map("workshops")
 }
 
 model AuthSession {
@@ -138,13 +190,18 @@ model CustomerNavigationSequence {
 }
 
 model DeletedUserIdentity {
-  id        String   @id
-  name      String
-  username  String?
-  role      UserRole
-  ccmId     String?
-  deletedAt DateTime @default(now())
+  id          String   @id
+  name        String
+  username    String?
+  role        UserRole
+  ccmId       String?
+  gmId        String?
+  workshopId  String?
+  franchiseId String?
+  deletedAt   DateTime @default(now())
 
+  @@index([workshopId, role], map: "deleted_user_identities_workshop_role_idx")
+  @@index([gmId, role], map: "deleted_user_identities_gm_role_idx")
   @@map("deleted_user_identities")
 }
 
@@ -208,11 +265,14 @@ model Vehicle {
   serviceStatusCohort String?
   profileServiceContactStatus String?
   profileServiceStatusCohort String?
-  status             VehicleStatus @default(ACTIVE)
+  status             VehicleStatus       @default(ACTIVE)
+  deactivatedAt      DateTime?
+  deactivatedReason  DeactivationReason?
+  transferStatus     TransferStatus      @default(NOT_APPLICABLE)
   customerId         String
   ccmId              String
-  createdAt          DateTime      @default(now())
-  updatedAt          DateTime      @updatedAt
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
 
   customer              Customer                   @relation(fields: [customerId], references: [id])
   physicalVehicle       PhysicalVehicle            @relation(fields: [physicalVehicleId], references: [id], onDelete: Restrict)
@@ -234,6 +294,8 @@ model Vehicle {
   @@index([saleDate])
   @@index([physicalVehicleId])
   @@index([ccmId, status, physicalVehicleId], map: "vehicles_ccm_status_physical_idx")
+  @@index([ccmId, status, deactivatedAt, transferStatus], map: "vehicles_ccm_lifecycle_idx")
+  @@index([deactivatedAt, transferStatus], map: "vehicles_deactivated_transfer_idx")
   @@index([status, physicalVehicleId], map: "vehicles_status_physical_idx")
   @@index([customerId, status], map: "vehicles_customer_status_idx")
   @@map("vehicles")
@@ -515,7 +577,7 @@ model CreAssignmentHistory {
 
 model CallLog {
   id                         String      @id @default(cuid())
-  customerId                 String
+  customerId                 String?
   vehicleId                  String?
   ccmId                      String?
   assignedToId               String?
@@ -526,6 +588,9 @@ model CallLog {
   createdByIdSnapshot        String?
   createdByNameSnapshot      String?
   createdByUsernameSnapshot  String?
+  customerNameSnapshot       String?
+  customerMobileSnapshot     String?
+  vehicleVinSnapshot         String?
   outcome                    CallOutcome
   callSource                 CallSource  @default(SERVICE)
   callOrigin                 String?
@@ -534,8 +599,8 @@ model CallLog {
   followUpAt                 DateTime?
   createdAt                  DateTime    @default(now())
 
-  customer  Customer              @relation(fields: [customerId], references: [id])
-  vehicle   Vehicle?              @relation(fields: [vehicleId], references: [id])
+  customer  Customer?             @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  vehicle   Vehicle?              @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
   milestone FreeServiceMilestone? @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
   creator   User?                 @relation("CreatedCallLogs", fields: [createdById], references: [id], onDelete: SetNull)
   assignee  User?                 @relation("AssignedCallLogs", fields: [assignedToId], references: [id], onDelete: SetNull)
@@ -548,14 +613,17 @@ model CallLog {
 
 model FollowUp {
   id                  String     @id @default(cuid())
-  customerId          String
+  customerId          String?
   vehicleId           String?
   ccmId               String?
   creId               String?
   creIdSnapshot       String?
-  creNameSnapshot     String?
-  creUsernameSnapshot String?
-  source              CallSource @default(SERVICE)
+  creNameSnapshot          String?
+  creUsernameSnapshot      String?
+  customerNameSnapshot     String?
+  customerMobileSnapshot   String?
+  vehicleVinSnapshot       String?
+  source                   CallSource @default(SERVICE)
   milestoneId         String?
   followUpAt          DateTime
   category            String
@@ -564,7 +632,7 @@ model FollowUp {
   createdAt           DateTime   @default(now())
   updatedAt           DateTime   @updatedAt
 
-  customer  Customer              @relation(fields: [customerId], references: [id])
+  customer  Customer?             @relation(fields: [customerId], references: [id], onDelete: SetNull)
   vehicle   Vehicle?              @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
   cre       User?                 @relation("FollowUpCre", fields: [creId], references: [id], onDelete: SetNull)
   milestone FreeServiceMilestone? @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
@@ -599,8 +667,8 @@ model Appointment {
 
   creator  User?     @relation("CreatedAppointments", fields: [createdById], references: [id], onDelete: SetNull)
   assignee User?     @relation("AssignedAppointments", fields: [assigneeId], references: [id], onDelete: SetNull)
-  customer Customer? @relation(fields: [customerId], references: [id])
-  vehicle  Vehicle?  @relation(fields: [vehicleId], references: [id])
+  customer Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  vehicle  Vehicle?  @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
 
   events AppointmentEvent[]
 
@@ -699,6 +767,13 @@ model ImportBatch {
   importType              String    @default("repair_order")
   importedByUserId        String?
   ccmId                   String?
+  franchiseId             String?
+  workshopId              String?
+  gmIdSnapshot            String?
+  franchiseNameSnapshot   String?
+  workshopNameSnapshot    String?
+  gmNameSnapshot          String?
+  ccmNameSnapshot         String?
   idempotencyKey          String?   @unique
   contentHash             String?
   processingStartedAt     DateTime?
@@ -732,6 +807,8 @@ model ImportBatch {
   monthlyImport MonthlyCustomerDataImport?
 
   @@index([ccmId, createdAt])
+  @@index([workshopId, createdAt])
+  @@index([franchiseId, createdAt])
   @@map("import_batches")
 }
 

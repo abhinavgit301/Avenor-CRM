@@ -12,9 +12,9 @@ import {
 import { classifyServiceDue, getYearlyDueDate } from '../src/utils/serviceDue.js';
 
 test.beforeEach((t) => {
-  const original = prisma.physicalVehicle.findMany;
-  prisma.physicalVehicle.findMany = async () => [];
-  t.after(() => { prisma.physicalVehicle.findMany = original; });
+  const original = prisma.vehicle.findMany;
+  prisma.vehicle.findMany = async () => [];
+  t.after(() => { prisma.vehicle.findMany = original; });
 });
 
 test('due candidate narrowing defaults on; explicit false/0 or unrecognised values keep it off', () => {

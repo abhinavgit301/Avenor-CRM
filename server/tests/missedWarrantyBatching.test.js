@@ -9,9 +9,9 @@ test('historical warranty calculations retain vehicles deactivated after the rep
     scope: {}, year: 2026, month: 1, eligibilityAsOf: asOf,
     db: { vehicle: { findMany: async (query) => { where = query.where; return []; } } },
   });
-  assert.deepEqual(where.physicalVehicle, { is: { OR: [
+  assert.deepEqual(where.OR, [
     { deactivatedAt: null }, { deactivatedAt: { gt: asOf } },
-  ] } });
+  ]);
 });
 
 test('missed warranty reads bounded, scoped batches and keeps answered-call classification', async () => {

@@ -18,7 +18,16 @@ test('allows the approved migrations as newly pending migrations', () => {
   ));
   assert.doesNotThrow(() => assertApprovedPendingMigrations([navigationMigration], new Set([navigationMigration])));
   assert.doesNotThrow(() => assertApprovedPendingMigrations([authSessionsMigration], new Set([authSessionsMigration])));
-  for (const migration of [alreadyServicedMigration, vehicleDeactivationMigration, deactivationScrappedReasonMigration]) {
+  for (const migration of [
+    alreadyServicedMigration,
+    vehicleDeactivationMigration,
+    deactivationScrappedReasonMigration,
+    '20261216000000_per_gm_vehicle_lifecycle',
+    '20261217000000_organizational_hierarchy',
+    '20261217120000_org_lifecycle_deletion_reassignment',
+    '20261217130000_org_lifecycle_audit_remediation',
+    '20261217140000_workshop_import_system',
+  ]) {
     assert.doesNotThrow(() => assertApprovedPendingMigrations([migration], new Set([migration])));
     assert.throws(() => assertApprovedPendingMigrations([migration], new Set()), /pending migrations are not new in this release/);
   }

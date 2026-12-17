@@ -19,11 +19,11 @@ function mockResponse() {
 
 test('fleet counting helper excludes pending and deactivated vehicles from active fleet and prevents duplicate multi-CCM physical inflation', async () => {
   const sampleVehicles = [
-    { id: 'v1', physicalVehicleId: 'pv1', status: 'ACTIVE', physicalVehicle: { deactivatedAt: null, transferStatus: 'NOT_APPLICABLE' } },
-    { id: 'v1-ccm2', physicalVehicleId: 'pv1', status: 'ACTIVE', physicalVehicle: { deactivatedAt: null, transferStatus: 'NOT_APPLICABLE' } },
-    { id: 'v2-pending', physicalVehicleId: 'pv2', status: 'INACTIVE', physicalVehicle: { deactivatedAt: null, transferStatus: 'PENDING' } },
-    { id: 'v2-stale-active', physicalVehicleId: 'pv2', status: 'ACTIVE', physicalVehicle: { deactivatedAt: null, transferStatus: 'PENDING' } },
-    { id: 'v3-scrapped', physicalVehicleId: 'pv3', status: 'INACTIVE', physicalVehicle: { deactivatedAt: new Date(), transferStatus: 'NOT_APPLICABLE' } },
+    { id: 'v1', physicalVehicleId: 'pv1', status: 'ACTIVE', deactivatedAt: null, transferStatus: 'NOT_APPLICABLE' },
+    { id: 'v1-ccm2', physicalVehicleId: 'pv1', status: 'ACTIVE', deactivatedAt: null, transferStatus: 'NOT_APPLICABLE' },
+    { id: 'v2-pending', physicalVehicleId: 'pv2', status: 'INACTIVE', deactivatedAt: null, transferStatus: 'PENDING' },
+    { id: 'v2-stale-active', physicalVehicleId: 'pv2', status: 'ACTIVE', deactivatedAt: null, transferStatus: 'PENDING' },
+    { id: 'v3-scrapped', physicalVehicleId: 'pv3', status: 'INACTIVE', deactivatedAt: new Date(), transferStatus: 'NOT_APPLICABLE' },
   ];
 
   assert.equal(isConfirmedActiveVehicle(sampleVehicles[0]), true);
@@ -33,10 +33,10 @@ test('fleet counting helper excludes pending and deactivated vehicles from activ
   assert.equal(countActivePhysicalVehiclesInList(sampleVehicles), 1);
 
   const physicalCount = await countWorkshopPhysicalFleet({
-    physicalVehicle: {
-      count: async ({ where }) => {
+    vehicle: {
+      findMany: async ({ where }) => {
         assert.deepEqual(where, { deactivatedAt: null });
-        return 2; // pv1 + pv2 (ownership-pending retained in physical fleet)
+        return [{ physicalVehicleId: 'pv1' }, { physicalVehicleId: 'pv2' }]; // pv1 + pv2 (ownership-pending retained in physical fleet)
       },
     },
   });
@@ -90,7 +90,9 @@ test('vehicle lifecycle endpoint enforces role scoping and excludes pending/reje
   };
   prisma.vehicleOwnershipHistory.count = async () => 4; // 4 known-owner direct transfers
   prisma.physicalVehicle.count = async () => 10; // 10 new physical vehicles
-  prisma.vehicle.findMany = async () => [{ physicalVehicleId: 'pv-1' }];
+  prisma.vehicle.findMany = async () => Array.from({ length: 10 }, (_, idx) => ({ physicalVehicleId: `pv-${idx + 1}` }));
+  prisma.vehicle.groupBy = async () => [{ physicalVehicleId: 'pv-1' }];
+  prisma.vehicle.count = async () => 50;
   prisma.$queryRaw = async () => [{ count: 50 }];
   prisma.vehicleDeactivationTicket.findMany = async ({ where, select }) => {
     if (select && !select.ticketNumber) {

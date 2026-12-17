@@ -29,8 +29,26 @@ async function startServer() {
   console.log(`Workshop timezone: configured=${timezone.configured} process=${timezone.effective} (canonical ${timezone.canonical})`);
 
   // Listen first so cold starts do not wait on the repairs.
-  app.listen(port, () => {
+  const server = app.listen(port, () => {
     console.log(`AVENOR CRM API listening on http://localhost:${port}`);
+  });
+
+  const shutdown = (signal) => {
+    console.log(`Received ${signal}; shutting down gracefully.`);
+    server.close(async () => {
+      await prisma.$disconnect().catch(() => {});
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 15000).unref();
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
+  process.on('uncaughtException', (error) => {
+    console.error('Uncaught exception:', error);
+    process.exit(1);
+  });
+  process.on('unhandledRejection', (reason) => {
+    console.error('Unhandled rejection:', reason);
   });
 
   if (startPerformanceSnapshotScheduler()) {

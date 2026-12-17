@@ -62,12 +62,12 @@ const emptyReportDataMocks = {
   'workshopVisit.count': async () => 0,
 };
 
-test('exportReportsPdf rejects CCM users with 403 Forbidden', async () => {
-  const req = { user: { role: 'CCM', ccmId: 'ccm-1' }, query: {} };
+test('exportReportsPdf rejects CCM users without a CCM/Workshop assignment with 403 Forbidden', async () => {
+  const req = { user: { role: 'CCM' }, query: {} };
   const res = mockRes();
   await exportReportsPdf(req, res);
   assert.equal(res.statusCode, 403);
-  assert.match(res.jsonData?.message, /only admin and gm/i);
+  assert.match(res.jsonData?.message, /ccm assignment is required/i);
 });
 
 test('exportReportsPdf rejects CRE users with 403 Forbidden', async () => {

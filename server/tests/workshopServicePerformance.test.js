@@ -58,7 +58,7 @@ test('monthly and daily paid and other counts stay separate for all reporting ro
       json(body) { this.body = body; return this; },
     };
     await getWorkshopServicePerformance({
-      user: { role, ccmId },
+      user: role === 'GM' ? { id: 'gm-1', role, allowedCcmIds: ['team-b'] } : { role, ccmId },
       query: { startMonth: '2026-01', endMonth: '2026-02', ...query },
     }, res);
     return res;

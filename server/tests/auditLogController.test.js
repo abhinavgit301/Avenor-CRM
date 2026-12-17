@@ -32,7 +32,7 @@ test('audit log returns paginated database entries and uses saved actor snapshot
   prisma.auditLog.count = async () => 3;
   try {
     const response = mockResponse();
-    await listAuditLogs({ query: { limit: '1', offset: '1' } }, response);
+    await listAuditLogs({ user: { id: 'admin-1', role: 'Admin' }, query: { limit: '1', offset: '1' } }, response);
     assert.equal(response.statusCode, 200);
     assert.deepEqual(calls[0].orderBy, [{ createdAt: 'desc' }, { id: 'desc' }]);
     assert.equal(calls[0].skip, 1);
@@ -53,10 +53,16 @@ test('audit log rejects invalid pagination before querying the database', async 
   prisma.auditLog.findMany = async () => { queried = true; return []; };
   try {
     const response = mockResponse();
-    await listAuditLogs({ query: { limit: '1000' } }, response);
+    await listAuditLogs({ user: { id: 'admin-1', role: 'Admin' }, query: { limit: '1000' } }, response);
     assert.equal(response.statusCode, 400);
     assert.equal(queried, false);
   } finally {
     prisma.auditLog.findMany = originalFindMany;
   }
+});
+
+test('audit log denies GM access', async () => {
+  const response = mockResponse();
+  await listAuditLogs({ user: { id: 'gm-1', role: 'GM' }, query: {} }, response);
+  assert.equal(response.statusCode, 403);
 });

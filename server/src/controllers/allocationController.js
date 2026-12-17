@@ -10,6 +10,7 @@ import { recordCreAssignmentEvent, validateAssignmentReason } from '../utils/cre
 import { findCanonicalMasterCallListEntry } from '../utils/masterCallList.js';
 import { scopeCacheInvalidation } from '../utils/callListCache.js';
 import { noteCreCallEntityScopeChange, noteCreOwnershipChange } from '../utils/creCallAggregates.js';
+import { assertGmCcmAccess, ccmIdFilter, getAttachedGmCcmIds, getCcmPartitionIds, gmCcmWhere } from '../utils/gmScope.js';
 
 function roleName(role) {
   const value = String(role || '').toUpperCase();
@@ -22,14 +23,24 @@ function roleName(role) {
 
 function allocationVisibility(user) {
   const role = roleName(user?.role);
-  if (role === 'Admin' || role === 'GM') return {};
-  if (role === 'CCM') return { ccmId: user.ccmId || 'no-access' };
-  return { creId: user?.id || 'no-access', ccmId: user?.ccmId || 'no-access' };
+  if (role === 'Admin') return {};
+  if (role === 'GM') return gmCcmWhere(getAttachedGmCcmIds(user));
+  if (role === 'CCM') return { ccmId: ccmIdFilter(getCcmPartitionIds(user)) };
+  return { creId: user?.id || 'no-access', ...(user?.workshopId ? {} : { ccmId: user?.ccmId || 'no-access' }) };
 }
 
-async function findActiveCre(creId, ccmId) {
-  return prisma.user.findFirst({
-    where: { id: creId, role: 'CRE', status: 'active', ccmId },
+async function findActiveCreForTeam(creId, teamId, actorUser = null, database = prisma) {
+  const workshopId = actorUser?.workshopId ? String(actorUser.workshopId).trim() : null;
+  return database.user.findFirst({
+    where: {
+      id: creId,
+      role: 'CRE',
+      status: 'active',
+      OR: [
+        { ccmId: teamId },
+        ...(workshopId ? [{ workshopId }] : []),
+      ],
+    },
     select: { id: true },
   });
 }
@@ -156,6 +167,12 @@ export async function createAllocation(req, res) {
   if (req.body?.ccmId && String(req.body.ccmId).trim() !== ccmId) {
     return res.status(400).json({ message: 'CCM must match the vehicle team.' });
   }
+  if (role === 'GM') {
+    const gmAccess = await assertGmCcmAccess(req.user, ccmId);
+    if (!gmAccess.allowed) {
+      return res.status(403).json({ message: gmAccess.error });
+    }
+  }
   if (!await findActiveCcm(ccmId)) return res.status(400).json({ message: 'CCM assignment is invalid.' });
 
   const cre = await findActiveCre(creId, ccmId);
@@ -240,7 +257,7 @@ export async function updateAllocation(req, res) {
   if (!teamId || existing.vehicle.ccmId !== teamId) {
     return res.status(409).json({ message: 'Allocation ownership is inconsistent with its vehicle.' });
   }
-  if (roleName(req.user.role) === 'CCM' && req.user.ccmId !== teamId) {
+  if (roleName(req.user.role) === 'CCM' && !getCcmPartitionIds(req.user).includes(teamId)) {
     return res.status(404).json({ message: 'Allocation not found.' });
   }
 
@@ -253,7 +270,7 @@ export async function updateAllocation(req, res) {
     return res.status(403).json({ message: 'CCM users may only assign an eligible CRE to an unassigned vehicle.' });
   }
   if (update.creId) {
-    const cre = await findActiveCre(update.creId, teamId);
+    const cre = await findActiveCreForTeam(update.creId, teamId, req.user, prisma);
     if (!cre) return res.status(400).json({ message: 'CRE must be active and assigned to the vehicle team.' });
   }
 
@@ -268,10 +285,7 @@ export async function updateAllocation(req, res) {
       return 'assignment-conflict';
     }
     if (update.creId) {
-      const activeCre = await transaction.user.findFirst({
-        where: { id: update.creId, role: 'CRE', status: 'active', ccmId: teamId },
-        select: { id: true },
-      });
+      const activeCre = await findActiveCreForTeam(update.creId, teamId, req.user, transaction);
       if (!activeCre) return null;
     }
     const updated = isCcmReassignment

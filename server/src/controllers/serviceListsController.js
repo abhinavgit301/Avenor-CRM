@@ -1,4 +1,5 @@
 import { prisma } from '../config/prisma.js';
+import { ccmIdFilter, getCcmPartitionIds } from '../utils/gmScope.js';
 import {
   classifyWarrantyCase,
   classifyFreeServiceStatus,
@@ -76,11 +77,12 @@ export function workflowVisibilityWhere(user) {
   if (role === 'ADMIN' || role === 'GM') return {};
   const ccmId = user?.ccmId || 'no-access';
   if (role === 'CCM') {
+    const ccmFilter = ccmIdFilter(getCcmPartitionIds(user));
     return {
-      ccmId,
+      ccmId: ccmFilter,
       OR: [
-        { vehicleId: null, customer: { is: { ccmId } } },
-        { vehicle: { is: { ccmId } } },
+        { vehicleId: null, customer: { is: { ccmId: ccmFilter } } },
+        { vehicle: { is: { ccmId: ccmFilter } } },
       ],
     };
   }

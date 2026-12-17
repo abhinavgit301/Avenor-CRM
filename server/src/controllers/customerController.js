@@ -6,6 +6,7 @@ import { validateCustomerPayload } from '../utils/customerRules.js';
 import { creCustomerWhere } from '../utils/creAccess.js';
 import { findOrCreatePhysicalVehicle, lockPhysicalVehicleIdentities } from '../utils/physicalVehicle.js';
 import { normalizeVin } from '../utils/roleAccess.js';
+import { findGmVehicleLifecycleBlock, resolveGmCcmIds } from '../utils/gmScope.js';
 
 function normalizedRole(role) {
   return String(role || '').toUpperCase();
@@ -113,6 +114,13 @@ export async function createCustomer(req, res) {
   if (vehicleCcmIds.includes(null)) {
     return res.status(403).json({ message: 'CCM users may only create vehicles for their authenticated CCM.' });
   }
+  if (role === 'GM') {
+    const allowedCcmIds = await resolveGmCcmIds(req.user, prisma);
+    const targetCcmIds = [...new Set([ccmId, ...vehicleCcmIds])];
+    if (targetCcmIds.some((id) => !allowedCcmIds.includes(id))) {
+      return res.status(403).json({ message: 'You are not permitted to create customers or vehicles for this CCM team.' });
+    }
+  }
   const activeCcms = await prisma.user.findMany({
     where: { role: 'CCM', ccmId: { in: [...new Set([ccmId, ...vehicleCcmIds])] }, status: 'active' },
     select: { ccmId: true },
@@ -138,12 +146,16 @@ export async function createCustomer(req, res) {
       for (const vehicle of vehicles) {
         const vehicleCcmId = role === 'CCM' ? ccmId : vehicle.ccmId || ccmId;
         const physicalVehicle = await findOrCreatePhysicalVehicle(transaction, vehicle.vin);
+        const gmBlock = await findGmVehicleLifecycleBlock(transaction, physicalVehicle.id, vehicleCcmId);
         await transaction.vehicle.create({
           data: {
             ...vehicle,
             vin: normalizeVin(vehicle.vin),
             physicalVehicleId: physicalVehicle.id,
-            status: physicalVehicle.deactivatedAt ? 'INACTIVE' : 'ACTIVE',
+            status: gmBlock?.deactivatedAt ? 'INACTIVE' : 'ACTIVE',
+            deactivatedAt: gmBlock?.deactivatedAt || null,
+            deactivatedReason: gmBlock?.deactivatedReason || null,
+            transferStatus: gmBlock?.transferStatus || 'NOT_APPLICABLE',
             ccmId: vehicleCcmId,
             customerId: createdCustomer.id,
           },

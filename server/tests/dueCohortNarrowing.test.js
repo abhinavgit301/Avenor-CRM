@@ -13,9 +13,9 @@ import { classifyServiceDue, dueCohortServiceDateRanges } from '../src/utils/ser
 import { getServiceLifecycle } from '../src/utils/serviceCalendar.js';
 
 test.beforeEach((t) => {
-  const original = prisma.physicalVehicle.findMany;
-  prisma.physicalVehicle.findMany = async () => [];
-  t.after(() => { prisma.physicalVehicle.findMany = original; });
+  const original = prisma.vehicle.findMany;
+  prisma.vehicle.findMany = async () => [];
+  t.after(() => { prisma.vehicle.findMany = original; });
 });
 
 test('cohort date ranges contain every lastServiceDate classifyServiceDue accepts', () => {

@@ -1,6 +1,15 @@
 import PDFDocument from 'pdfkit';
 import { queryWorkshopServiceData, SERVICE_CATEGORIES } from './workshopServicePerformanceController.js';
 import { queryWorkshopReportsData } from './workshopPerformanceController.js';
+import {
+  assertGmCcmAccess,
+  assertGmCreAccess,
+  getCcmPartitionIds,
+  resolveCcmScopeIds,
+  resolveFranchiseScope,
+  resolveGmWorkshopIds,
+  resolveWorkshopScope,
+} from '../utils/gmScope.js';
 
 const PRIMARY_COLOR = '#145a62';
 const SECONDARY_COLOR = '#94a3b8';
@@ -119,11 +128,57 @@ export async function exportWorkshopPerformancePdf(req, res) {
     return res.status(403).json({ message: 'Access denied.' });
   }
 
+  const franchiseId = String(req.query.franchiseId || '').trim();
+  const workshopId = String(req.query.workshopId || '').trim();
+  let ccmPartitionIds = [];
+  if (role === 'CCM') {
+    ccmPartitionIds = getCcmPartitionIds(req.user);
+    if (!ccmPartitionIds.length) {
+      ccmPartitionIds = await resolveCcmScopeIds(req.user);
+    }
+    if (ccmPartitionIds.length === 0) {
+      return res.status(403).json({ message: 'A CCM assignment is required to export workshop performance.' });
+    }
+  }
+
+  let scopedPartitionIds = null;
+  let scopeLabel = '';
+  if (franchiseId) {
+    const fScope = await resolveFranchiseScope(franchiseId, req.user);
+    if (!fScope.allowed) return res.status(fScope.status || 403).json({ message: fScope.error });
+    scopedPartitionIds = fScope.partitionIds;
+    scopeLabel = fScope.franchise?.name ? `Franchise: ${fScope.franchise.name}` : '';
+  }
+  if (workshopId) {
+    const wScope = await resolveWorkshopScope(workshopId, req.user);
+    if (!wScope.allowed) return res.status(wScope.status || 403).json({ message: wScope.error });
+    scopedPartitionIds = scopedPartitionIds
+      ? scopedPartitionIds.filter((id) => wScope.partitionIds.includes(id))
+      : wScope.partitionIds;
+    scopeLabel = wScope.workshop?.name ? `Workshop: ${wScope.workshop.name}` : scopeLabel;
+  }
+
+  const requestedCcmId = String(req.query.ccmId || '').trim() || null;
+  if (scopedPartitionIds && requestedCcmId && !scopedPartitionIds.includes(requestedCcmId)) {
+    return res.status(403).json({ message: 'You are not permitted to access this CCM team.' });
+  }
+
   const ccmId = role === 'CCM'
-    ? String(req.user.ccmId || '').trim()
-    : String(req.query.ccmId || '').trim() || null;
-  if (role === 'CCM' && !ccmId) {
-    return res.status(403).json({ message: 'A CCM assignment is required to export workshop performance.' });
+    ? (requestedCcmId && ccmPartitionIds.includes(requestedCcmId)
+      ? requestedCcmId
+      : (ccmPartitionIds.length === 1 ? ccmPartitionIds[0] : null))
+    : requestedCcmId;
+  let gmCcmIds = role === 'CCM' && !ccmId ? ccmPartitionIds : scopedPartitionIds;
+  if (role === 'GM') {
+    const gmAccess = await assertGmCcmAccess(req.user, ccmId || '');
+    if (!gmAccess.allowed) {
+      return res.status(403).json({ message: gmAccess.error });
+    }
+    if (!ccmId) {
+      gmCcmIds = scopedPartitionIds
+        ? gmAccess.ccmIds.filter((id) => scopedPartitionIds.includes(id))
+        : gmAccess.ccmIds;
+    }
   }
   const now = new Date();
   const currentYear = now.getFullYear();
@@ -166,7 +221,7 @@ export async function exportWorkshopPerformancePdf(req, res) {
     { startMonth: periodKey(mtdComparisonYear, safeMtdMonth), endMonth: periodKey(mtdComparisonYear, safeMtdMonth) },
   ];
   const uniqueRanges = [...new Map(rangeSpecs.map((range) => [`${range.startMonth}|${range.endMonth}`, range])).values()];
-  const responses = await Promise.all(uniqueRanges.map((range) => queryWorkshopServiceData({ ...range, serviceType, ccmId })));
+  const responses = await Promise.all(uniqueRanges.map((range) => queryWorkshopServiceData({ ...range, serviceType, ccmId, ccmIds: gmCcmIds })));
   if (responses.some((response) => !response)) {
     return res.status(500).json({ message: 'Failed to retrieve workshop service data.' });
   }
@@ -187,7 +242,7 @@ export async function exportWorkshopPerformancePdf(req, res) {
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   doc.pipe(res);
 
-  const teamMeta = ccmId ? `CCM Team: ${ccmId}` : 'All Teams Combined';
+  const teamMeta = ccmId ? `CCM Team: ${ccmId}` : (scopeLabel || 'All Teams Combined');
   const metaText = `${teamMeta} | Service Type: ${serviceData.serviceType || 'All'}`;
 
   // =========================================================================
@@ -552,18 +607,85 @@ export async function exportWorkshopPerformancePdf(req, res) {
 // -----------------------------------------------------------------------------------
 export async function exportReportsPdf(req, res) {
   const role = String(req.user?.role || '').toUpperCase();
-  if (!['ADMIN', 'GM'].includes(role)) {
-    return res.status(403).json({ message: 'Only Admin and GM are authorized to export Reports.' });
+  if (!['ADMIN', 'GM', 'CCM'].includes(role)) {
+    return res.status(403).json({ message: 'Only Admin, GM, and CCM are authorized to export Reports.' });
   }
 
   const now = new Date();
   const year = Number(req.query.year) || now.getFullYear();
   const month = Number(req.query.month) || (now.getMonth() + 1);
   const tzOffset = Number(req.query.tzOffset || 0);
-  const ccmId = req.query.ccmId ? String(req.query.ccmId) : '';
-  const creId = req.query.creId ? String(req.query.creId) : '';
+  const franchiseId = req.query.franchiseId ? String(req.query.franchiseId).trim() : '';
+  const workshopId = req.query.workshopId ? String(req.query.workshopId).trim() : '';
+  const ccmId = req.query.ccmId ? String(req.query.ccmId).trim() : '';
+  const creId = req.query.creId ? String(req.query.creId).trim() : '';
 
-  const reportData = await queryWorkshopReportsData({ year, month, tzOffset, ccmId, creId });
+  let allowedCcmIds = null;
+  let allowedWorkshopIds = null;
+  let scopeName = '';
+
+  if (franchiseId) {
+    const fScope = await resolveFranchiseScope(franchiseId, req.user);
+    if (!fScope.allowed) return res.status(fScope.status || 403).json({ message: fScope.error });
+    allowedCcmIds = fScope.partitionIds;
+    allowedWorkshopIds = fScope.workshopIds;
+    scopeName = fScope.franchise?.name || '';
+  }
+
+  if (workshopId) {
+    const wScope = await resolveWorkshopScope(workshopId, req.user);
+    if (!wScope.allowed) return res.status(wScope.status || 403).json({ message: wScope.error });
+    allowedCcmIds = allowedCcmIds
+      ? allowedCcmIds.filter((id) => wScope.partitionIds.includes(id))
+      : wScope.partitionIds;
+    allowedWorkshopIds = [wScope.workshop.id];
+    scopeName = wScope.workshop.name;
+  }
+
+  if (role === 'GM') {
+    const gmAccess = await assertGmCcmAccess(req.user, ccmId);
+    if (!gmAccess.allowed) {
+      return res.status(403).json({ message: gmAccess.error });
+    }
+    const gmWorkshops = await resolveGmWorkshopIds(req.user);
+    allowedCcmIds = allowedCcmIds
+      ? gmAccess.ccmIds.filter((id) => allowedCcmIds.includes(id))
+      : gmAccess.ccmIds;
+    allowedWorkshopIds = allowedWorkshopIds
+      ? allowedWorkshopIds.filter((id) => gmWorkshops.includes(id))
+      : gmWorkshops;
+    if (creId) {
+      const creAccess = await assertGmCreAccess(req.user, creId, allowedCcmIds, undefined, allowedWorkshopIds);
+      if (!creAccess.allowed) {
+        return res.status(403).json({ message: creAccess.error });
+      }
+    }
+  } else if (role === 'CCM') {
+    const ccmScope = await resolveCcmScopeIds(req.user);
+    if (!ccmScope.length) {
+      return res.status(403).json({ message: 'A CCM assignment is required to export Reports.' });
+    }
+    if (ccmId && !ccmScope.includes(ccmId)) {
+      return res.status(403).json({ message: 'You are not permitted to access this CCM team.' });
+    }
+    allowedCcmIds = allowedCcmIds
+      ? ccmScope.filter((id) => allowedCcmIds.includes(id))
+      : ccmScope;
+    allowedWorkshopIds = req.user?.workshopId ? [String(req.user.workshopId).trim()] : [];
+  }
+
+  const reportData = await queryWorkshopReportsData({
+    year,
+    month,
+    tzOffset,
+    franchiseId,
+    workshopId,
+    ccmId,
+    creId,
+    allowedCcmIds,
+    allowedWorkshopIds,
+    scopeName,
+  });
   if (!reportData || reportData.error) {
     return res.status(404).json({ message: reportData?.error || 'Report data not found.' });
   }

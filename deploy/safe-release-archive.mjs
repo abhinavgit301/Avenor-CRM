@@ -55,6 +55,11 @@ const allowedMigrationDirectories = [
   '20261208010000_profile_call_origin',
   '20261213000000_ownership_transfer_and_fleet_lifecycle',
   '20261213010000_ro_import_ownership_pending_queue',
+  '20261216000000_per_gm_vehicle_lifecycle',
+  '20261217000000_organizational_hierarchy',
+  '20261217120000_org_lifecycle_deletion_reassignment',
+  '20261217130000_org_lifecycle_audit_remediation',
+  '20261217140000_workshop_import_system',
 ];
 const nullableHistoryMigration = '20261121000000_nullable_unlinked_assignment_history';
 const navigationMigration = '20261205000000_customer_navigation_sequences';
@@ -66,6 +71,11 @@ const deactivationScrappedReasonMigration = '20261208000000_deactivation_scrappe
 const profileCallOriginMigration = '20261208010000_profile_call_origin';
 const ownershipTransferMigration = '20261213000000_ownership_transfer_and_fleet_lifecycle';
 const roImportPendingQueueMigration = '20261213010000_ro_import_ownership_pending_queue';
+const perGmVehicleLifecycleMigration = '20261216000000_per_gm_vehicle_lifecycle';
+const organizationalHierarchyMigration = '20261217000000_organizational_hierarchy';
+const orgLifecycleDeletionReassignmentMigration = '20261217120000_org_lifecycle_deletion_reassignment';
+const orgLifecycleAuditRemediationMigration = '20261217130000_org_lifecycle_audit_remediation';
+const workshopImportSystemMigration = '20261217140000_workshop_import_system';
 
 function fail(message) {
   throw new Error(message);
@@ -156,7 +166,7 @@ function allowedMember(name, kind) {
     if (!allowedMigrationDirectories.includes(migration)) return false;
     if (!remaining.length) return kind === 'directory';
     if (remaining.length !== 1 || kind !== 'file') return false;
-    if ([nullableHistoryMigration, navigationMigration, authSessionsMigration, navigationFollowUpMigration, alreadyServicedMigration, vehicleDeactivationMigration, deactivationScrappedReasonMigration, profileCallOriginMigration, ownershipTransferMigration, roImportPendingQueueMigration].includes(migration)) return remaining[0] === 'migration.sql';
+    if ([nullableHistoryMigration, navigationMigration, authSessionsMigration, navigationFollowUpMigration, alreadyServicedMigration, vehicleDeactivationMigration, deactivationScrappedReasonMigration, profileCallOriginMigration, ownershipTransferMigration, roImportPendingQueueMigration, perGmVehicleLifecycleMigration, organizationalHierarchyMigration, orgLifecycleDeletionReassignmentMigration, orgLifecycleAuditRemediationMigration, workshopImportSystemMigration].includes(migration)) return remaining[0] === 'migration.sql';
     return ['migration.sql', 'rollback.sql'].includes(remaining[0]);
   }
   if (name === '') return kind === 'directory';
@@ -335,6 +345,11 @@ export async function extractReleaseArchive(archive, stage) {
     `server/prisma/migrations/${profileCallOriginMigration}/migration.sql`,
     `server/prisma/migrations/${ownershipTransferMigration}/migration.sql`,
     `server/prisma/migrations/${roImportPendingQueueMigration}/migration.sql`,
+    `server/prisma/migrations/${perGmVehicleLifecycleMigration}/migration.sql`,
+    `server/prisma/migrations/${organizationalHierarchyMigration}/migration.sql`,
+    `server/prisma/migrations/${orgLifecycleDeletionReassignmentMigration}/migration.sql`,
+    `server/prisma/migrations/${orgLifecycleAuditRemediationMigration}/migration.sql`,
+    `server/prisma/migrations/${workshopImportSystemMigration}/migration.sql`,
     'client/index.html',
     'client/package.json',
     'client/package-lock.json',
@@ -367,7 +382,15 @@ export async function extractReleaseArchive(archive, stage) {
       if (!match) fail('Malformed RELEASE_MIGRATION_SHA256 manifest entry.');
       expected.set(match[2], match[1]);
     }
-    for (const reqMig of [ownershipTransferMigration, roImportPendingQueueMigration]) {
+    for (const reqMig of [
+      ownershipTransferMigration,
+      roImportPendingQueueMigration,
+      perGmVehicleLifecycleMigration,
+      organizationalHierarchyMigration,
+      orgLifecycleDeletionReassignmentMigration,
+      orgLifecycleAuditRemediationMigration,
+      workshopImportSystemMigration,
+    ]) {
       const rel = `server/prisma/migrations/${reqMig}/migration.sql`;
       if (!expected.has(rel)) fail(`RELEASE_MIGRATION_SHA256 is missing required migration: ${rel}.`);
     }

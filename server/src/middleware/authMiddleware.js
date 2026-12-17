@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import { prisma } from '../config/prisma.js';
 import { loadAuthUser } from '../utils/authUserCache.js';
 import { isAuthSessionActive, requestAuthToken } from '../utils/authSessions.js';
+import { resolveCcmScopeIds, resolveGmCcmIds } from '../utils/gmScope.js';
 import { getJwtSecret } from './securityMiddleware.js';
 
 function normalizeRole(role) {
@@ -51,9 +52,17 @@ export async function authMiddleware(req, res, next) {
       return res.status(401).json({ message: 'Account is inactive.' });
     }
 
+    const normalizedRole = normalizeRole(user.role);
+    const allowedCcmIds = normalizedRole === 'GM'
+      ? await resolveGmCcmIds({ ...user, role: normalizedRole }, prisma)
+      : normalizedRole === 'CCM'
+        ? await resolveCcmScopeIds({ ...user, role: normalizedRole }, prisma)
+        : undefined;
+
     req.user = {
       ...user,
-      role: normalizeRole(user.role),
+      role: normalizedRole,
+      ...(allowedCcmIds ? { allowedCcmIds } : {}),
     };
     req.authClaims = { sub: decoded.sub, jti: decoded.jti, exp: decoded.exp };
 

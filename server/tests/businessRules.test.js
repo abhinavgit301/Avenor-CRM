@@ -34,9 +34,11 @@ test('VIN validation rejects invalid values', () => {
   assert.equal(isValidVin('ABC'), false);
 });
 
-test('Admin and GM can access any record', () => {
+test('Admin can access any record and GM is scoped to allowedCcmIds', () => {
   assert.equal(canAccessRecord({ role: 'Admin' }, { ccmId: 'ccm-2' }), true);
-  assert.equal(canAccessRecord({ role: 'GM' }, { ccmId: 'ccm-2' }), true);
+  assert.equal(canAccessRecord({ role: 'GM', allowedCcmIds: ['ccm-1'] }, { ccmId: 'ccm-1' }), true);
+  assert.equal(canAccessRecord({ role: 'GM', allowedCcmIds: ['ccm-1'] }, { ccmId: 'ccm-2' }), false);
+  assert.equal(canAccessRecord({ role: 'GM' }, { ccmId: 'ccm-2' }), false);
 });
 
 test('CCM access is limited to their own team', () => {

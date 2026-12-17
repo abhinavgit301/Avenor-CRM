@@ -1,7 +1,15 @@
 import { prisma } from '../config/prisma.js';
 import { parsePagination } from '../utils/pagination.js';
 import { getWorkshopTimezone, zonedDateKey, zonedStartOfDay } from '../utils/workshopTime.js';
-import { countActiveCcmFleet, countActiveWorkshopFleet, countWorkshopPhysicalFleet } from '../utils/fleetCounts.js';
+import { countActiveCcmFleet, countActiveFleetByCcmIds, countActiveWorkshopFleet, countWorkshopPhysicalFleet } from '../utils/fleetCounts.js';
+import {
+  assertGmCcmAccess,
+  assertGmCreAccess,
+  resolveCcmScopeIds,
+  resolveFranchiseScope,
+  resolveGmWorkshopIds,
+  resolveWorkshopScope,
+} from '../utils/gmScope.js';
 
 const roleOf = (user) => String(user?.role || '').toUpperCase();
 const DISPOSITIONS = new Set(['ALL', 'CAR_SCRAPPED', 'CAR_SOLD', 'OTHER']);
@@ -84,9 +92,29 @@ export function resolvePeriodBounds({ yearRaw, monthRaw }) {
 export async function computeVehicleLifecycleMetrics({
   prismaClient = prisma,
   ccmId = null,
+  ccmIds = null,
   creId = null,
   period,
 }) {
+  const scopedCcmIds = !ccmId && Array.isArray(ccmIds) ? ccmIds : null;
+  if (scopedCcmIds && scopedCcmIds.length === 0) {
+    return {
+      summary: {
+        scrappedVehicles: 0,
+        soldVehicles: 0,
+        otherInactiveVehicles: 0,
+        totalPermanentFleetRemovals: 0,
+        newPhysicalVehiclesAdded: 0,
+        netPhysicalFleetChange: 0,
+        ownershipTransfersConfirmed: 0,
+        ownershipTransfersPending: 0,
+        physicalFleetCount: 0,
+        activeFleetCount: 0,
+      },
+      permanentDeactivationSeries: buildPermanentDeactivationSeries([], period, getWorkshopTimezone()),
+    };
+  }
+  const ccmFilter = ccmId || (scopedCcmIds ? { in: scopedCcmIds } : undefined);
   const dateRange = period.start && period.end ? { gte: period.start, lt: period.end } : null;
 
   // Summary metrics always reflect actual ACCEPTED un-reversed outcomes and confirmed transfers only;
@@ -94,7 +122,7 @@ export async function computeVehicleLifecycleMetrics({
   const actualTicketBaseWhere = {
     status: 'ACCEPTED',
     reversedAt: null,
-    ...(ccmId ? { submittedCcmId: ccmId } : {}),
+    ...(ccmFilter ? { submittedCcmId: ccmFilter } : {}),
     ...(creId ? { createdById: creId } : {}),
   };
   const acceptedPeriodWhere = {
@@ -106,7 +134,7 @@ export async function computeVehicleLifecycleMetrics({
     transferType: 'KNOWN_DIRECT',
     ...(dateRange ? { effectiveDate: dateRange } : {}),
     ...(creId ? { changedById: creId } : {}),
-    ...(ccmId ? { vehicle: { is: { ccmId } } } : {}),
+    ...(ccmFilter ? { vehicle: { is: { ccmId: ccmFilter } } } : {}),
   };
 
   const pendingConfirmedWhere = {
@@ -116,10 +144,10 @@ export async function computeVehicleLifecycleMetrics({
     ...(dateRange ? { confirmedAt: dateRange } : {}),
   };
 
-  const newPhysicalPromise = ccmId
+  const newPhysicalPromise = ccmFilter
     ? prismaClient.vehicle.findMany({
       where: {
-        ccmId,
+        ccmId: ccmFilter,
         ...(dateRange ? { createdAt: dateRange } : {}),
       },
       distinct: ['physicalVehicleId'],
@@ -163,8 +191,19 @@ export async function computeVehicleLifecycleMetrics({
     prismaClient.vehicleDeactivationTicket.count({ where: pendingConfirmedWhere }),
     prismaClient.vehicleOwnershipHistory.count({ where: directTransferWhere }),
     newPhysicalPromise,
-    ccmId ? countActiveCcmFleet(prismaClient, ccmId) : countWorkshopPhysicalFleet(prismaClient),
-    ccmId ? countActiveCcmFleet(prismaClient, ccmId) : countActiveWorkshopFleet(prismaClient),
+    ccmId
+      ? countActiveCcmFleet(prismaClient, ccmId)
+      : scopedCcmIds
+        ? prismaClient.vehicle.groupBy({
+          by: ['physicalVehicleId'],
+          where: { status: 'ACTIVE', ccmId: { in: scopedCcmIds } },
+        }).then((rows) => rows.length)
+        : countWorkshopPhysicalFleet(prismaClient),
+    ccmId
+      ? countActiveCcmFleet(prismaClient, ccmId)
+      : scopedCcmIds
+        ? countActiveFleetByCcmIds(prismaClient, scopedCcmIds).then((map) => [...map.values()].reduce((sum, count) => sum + count, 0))
+        : countActiveWorkshopFleet(prismaClient),
   ]);
 
   const reasonCounts = new Map(acceptedByReason.map((entry) => [entry.reason, Number(entry._count?._all || 0)]));
@@ -203,8 +242,13 @@ export async function getVehicleLifecycle(req, res) {
   if (!['ADMIN', 'GM', 'CCM'].includes(role)) {
     return res.status(403).json({ message: 'You do not have permission to access vehicle lifecycle analytics.' });
   }
-  if (role === 'CCM' && !req.user?.ccmId) {
-    return res.status(403).json({ message: 'A CCM assignment is required to access vehicle lifecycle analytics.' });
+
+  let ccmScopeIds = [];
+  if (role === 'CCM') {
+    ccmScopeIds = await resolveCcmScopeIds(req.user);
+    if (!ccmScopeIds.length) {
+      return res.status(403).json({ message: 'A CCM assignment is required to access vehicle lifecycle analytics.' });
+    }
   }
 
   const pagination = parsePagination(req.query, 20);
@@ -216,9 +260,53 @@ export async function getVehicleLifecycle(req, res) {
   });
   if (period.error) return res.status(400).json({ message: period.error });
 
+  const franchiseId = String(req.query?.franchiseId || '').trim();
+  const workshopId = String(req.query?.workshopId || '').trim();
   const requestedCcmId = String(req.query?.ccmId || req.query?.CCM || '').trim();
-  const ccmId = role === 'CCM' ? String(req.user.ccmId).trim() : (requestedCcmId || null);
   const creId = String(req.query?.creId || req.query?.CRE || '').trim() || null;
+
+  let scopedPartitionIds = null;
+  if (franchiseId) {
+    const fScope = await resolveFranchiseScope(franchiseId, req.user);
+    if (!fScope.allowed) return res.status(fScope.status || 403).json({ message: fScope.error });
+    scopedPartitionIds = fScope.partitionIds;
+  }
+  if (workshopId) {
+    const wScope = await resolveWorkshopScope(workshopId, req.user);
+    if (!wScope.allowed) return res.status(wScope.status || 403).json({ message: wScope.error });
+    scopedPartitionIds = scopedPartitionIds
+      ? scopedPartitionIds.filter((id) => wScope.partitionIds.includes(id))
+      : wScope.partitionIds;
+  }
+
+  if (scopedPartitionIds && requestedCcmId && !scopedPartitionIds.includes(requestedCcmId)) {
+    return res.status(403).json({ message: 'You are not permitted to access this CCM team.' });
+  }
+
+  const ccmId = role === 'CCM'
+    ? (requestedCcmId && ccmScopeIds.includes(requestedCcmId)
+      ? requestedCcmId
+      : (ccmScopeIds.length === 1 ? ccmScopeIds[0] : null))
+    : (requestedCcmId || null);
+  let gmCcmIds = role === 'CCM' && !ccmId ? ccmScopeIds : scopedPartitionIds;
+  if (role === 'GM') {
+    const gmAccess = await assertGmCcmAccess(req.user, requestedCcmId);
+    if (!gmAccess.allowed) {
+      return res.status(403).json({ message: gmAccess.error });
+    }
+    if (!ccmId) {
+      gmCcmIds = scopedPartitionIds
+        ? gmAccess.ccmIds.filter((id) => scopedPartitionIds.includes(id))
+        : gmAccess.ccmIds;
+    }
+    if (creId) {
+      const gmWorkshops = await resolveGmWorkshopIds(req.user);
+      const creAccess = await assertGmCreAccess(req.user, creId, gmAccess.ccmIds, prisma, gmWorkshops);
+      if (!creAccess.allowed) {
+        return res.status(403).json({ message: creAccess.error });
+      }
+    }
+  }
   const disposition = String(req.query?.disposition || 'ALL').trim().toUpperCase();
   const transferStatus = String(req.query?.transferStatus || 'ALL').trim().toUpperCase();
   const ticketStatus = String(req.query?.ticketStatus || 'ACCEPTED').trim().toUpperCase();
@@ -238,7 +326,7 @@ export async function getVehicleLifecycle(req, res) {
       where: {
         id: creId,
         role: 'CRE',
-        ...(ccmId ? { ccmId } : {}),
+        ...(ccmId ? { OR: [{ ccmId }, { ccmId: null, workshopId: { not: null } }] } : {}),
       },
       select: { id: true },
     });
@@ -254,7 +342,11 @@ export async function getVehicleLifecycle(req, res) {
   const tableDateField = ticketStatus === 'ACCEPTED' ? 'decisionAt' : 'createdAt';
   const tableWhere = {
     ...tableStatusFilter,
-    ...(ccmId ? { submittedCcmId: ccmId } : {}),
+    ...(ccmId
+      ? { submittedCcmId: ccmId }
+      : gmCcmIds
+        ? { submittedCcmId: gmCcmIds.length ? { in: gmCcmIds } : '__no_access__' }
+        : {}),
     ...(creId ? { createdById: creId } : {}),
     ...(disposition !== 'ALL' ? { reason: disposition } : {}),
     ...(transferStatus !== 'ALL' ? { transferStatus } : {}),
@@ -266,7 +358,7 @@ export async function getVehicleLifecycle(req, res) {
     rows,
     total,
   ] = await Promise.all([
-    computeVehicleLifecycleMetrics({ prismaClient: prisma, ccmId, creId, period }),
+    computeVehicleLifecycleMetrics({ prismaClient: prisma, ccmId, ccmIds: gmCcmIds, creId, period }),
     prisma.vehicleDeactivationTicket.findMany({
       where: tableWhere,
       orderBy: [{ decisionAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }, { id: 'desc' }],
@@ -301,21 +393,43 @@ export async function getVehicleLifecycle(req, res) {
         correctionReason: true,
         createdAt: true,
         newCustomer: { select: { id: true, fullName: true, mobileNumber: true } },
-        vehicle: { select: { status: true, ccmId: true } },
-        physicalVehicle: { select: { deactivatedAt: true, deactivatedReason: true, transferStatus: true } },
+        vehicle: { select: { status: true, ccmId: true, deactivatedAt: true, deactivatedReason: true, transferStatus: true } },
       },
     }),
     prisma.vehicleDeactivationTicket.count({ where: tableWhere }),
   ]);
 
   const ccmIds = [...new Set(rows.map((row) => row.submittedCcmId).filter(Boolean))];
-  const ccmUsers = ccmIds.length
-    ? await prisma.user.findMany({
-      where: { role: 'CCM', ccmId: { in: ccmIds } },
-      select: { ccmId: true, name: true, dealerCode: true },
-    })
-    : [];
-  const ccmByTeamId = new Map(ccmUsers.map((ccm) => [ccm.ccmId, ccm]));
+  const [ccmUsers, deletedCcms, operationalWorkshops] = ccmIds.length
+    ? await Promise.all([
+      prisma.user.findMany({
+        where: { role: 'CCM', ccmId: { in: ccmIds } },
+        select: { ccmId: true, name: true, dealerCode: true },
+      }),
+      typeof prisma?.deletedUserIdentity?.findMany === 'function'
+        ? prisma.deletedUserIdentity.findMany({
+          where: { role: 'CCM', ccmId: { in: ccmIds } },
+          select: { ccmId: true, name: true },
+        }).catch(() => [])
+        : Promise.resolve([]),
+      typeof prisma?.workshop?.findMany === 'function'
+        ? prisma.workshop.findMany({
+          where: { operationalCcmId: { in: ccmIds } },
+          select: { operationalCcmId: true, name: true },
+        }).catch(() => [])
+        : Promise.resolve([]),
+    ])
+    : [[], [], []];
+  const ccmByTeamId = new Map();
+  for (const ws of operationalWorkshops) {
+    if (ws.operationalCcmId) ccmByTeamId.set(ws.operationalCcmId, { ccmId: ws.operationalCcmId, name: ws.name, dealerCode: null });
+  }
+  for (const del of deletedCcms) {
+    if (del.ccmId) ccmByTeamId.set(del.ccmId, { ccmId: del.ccmId, name: `${del.name} (Archived)`, dealerCode: null });
+  }
+  for (const ccm of ccmUsers) {
+    if (ccm.ccmId) ccmByTeamId.set(ccm.ccmId, ccm);
+  }
 
   return res.json({
     period: { year: period.year, month: period.month },
@@ -324,9 +438,9 @@ export async function getVehicleLifecycle(req, res) {
     permanentDeactivationSeries,
     records: rows.map((row) => {
       const ccm = ccmByTeamId.get(row.submittedCcmId);
-      const currentStatus = row.physicalVehicle?.deactivatedAt
-        ? (row.physicalVehicle.deactivatedReason === 'CAR_SCRAPPED' ? 'SCRAPPED' : 'DEACTIVATED')
-        : row.physicalVehicle?.transferStatus === 'PENDING'
+      const currentStatus = row.vehicle?.deactivatedAt
+        ? (row.vehicle.deactivatedReason === 'CAR_SCRAPPED' ? 'SCRAPPED' : 'DEACTIVATED')
+        : row.vehicle?.transferStatus === 'PENDING'
           ? 'OWNERSHIP_PENDING'
           : row.vehicle?.status || 'UNKNOWN';
       return {

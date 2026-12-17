@@ -42,7 +42,7 @@ AVENOR is an internal customer and workshop management application. It supports 
 ### Master Call List and allocations
 
 - Review workshop customers and their due-service information.
-- Filter by team, CRE, due category, repair type, and text search.
+- Filter by team, CRE, due category, repair type, contact status (`Not contacted`, `Follow-up`, `Appointment`, `Contacted`, `Already serviced`), and text search (all in the primary search row), plus independent due-date year/month/day filters.
 - Assign records and allocate vehicle workload to CREs.
 - Open customer profiles and initiate calls where permitted.
 - Browse large lists using pagination and virtualized rows.
@@ -62,6 +62,12 @@ The local profile-call synchronization candidate keeps one Service call log and 
 The candidate requires the `20261208010000_profile_call_origin` migration before the new application is activated. The migration is included in release packages and permitted by the migration policy when new to the release; production migration and deployment still require the protected approval process. Server cache invalidation is process-local, so other instances can retain cached results until expiry. See the [deployment guide](docs/GITHUB-ACTIONS-DEPLOYMENT.md#profile-call-origin-candidate) for rollout and rollback limitations.
 
 The Master Call List and the Service, Free Service, and Warranty follow-up queues support independent year, month, and date filters. Master filters use the displayed lifecycle-derived Due Date; follow-up filters use the scheduled Call On timestamp. Dates are matched and displayed in the workshop timezone. A specific year must be from 100 through 9998. An impossible combination returns no records. With all components unset, records without a due date remain visible.
+
+The Master Call List, One-Year Due, Six-Month Due, Free Service, Warranty, and Service/Free Service/Warranty follow-up lists all include a **Contact status** filter (`Not contacted`, `Follow-up`, `Appointment`, `Contacted`, `Already serviced`). In the Master Call List it sits in the primary search row; in the other lists it sits beside the date filters.
+
+In the follow-up lists (`Follow-up Service`, `Follow-up Free Service`, `Follow-up Warranty`), a `pending` follow-up displays **`Not contacted`** (while the originating list continues to show `Follow-up`). When a CRE logs a call from a follow-up and schedules another follow-up:
+- **Same workshop day** (e.g. 11:00 AM → 3:00 PM on the same date): the existing follow-up's `followUpAt` time is updated in place and its contact status remains **`Not contacted`**.
+- **Different workshop day** (e.g. 16th → 17th): the earlier follow-up remains on its original date with status `rescheduled` (displaying **`Follow-up`**), and a new `pending` follow-up (`Not contacted`) is created for the new date.
 
 The `GET /call-list` and `GET /follow-ups` endpoints accept optional `dateYear`, `dateMonth`, and `dateDay` integer parameters, combined with AND. Filtered follow-up reads use bounded batches in a read-only repeatable-read transaction; broad recurring filters can take longer and may return 503 on read timeout. Filtered Master reads use the lifecycle-aware selection path. The standalone Free Service and Warranty customer lists do not use these date filters.
 

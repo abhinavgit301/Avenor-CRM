@@ -8,9 +8,9 @@ import { workshopDayRange } from '../src/utils/workshopTime.js';
 import { latestWorkshopVisitOrderBy } from '../src/utils/workshopVisitOrdering.js';
 
 test.beforeEach((t) => {
-  const original = prisma.physicalVehicle.findMany;
-  prisma.physicalVehicle.findMany = async () => [];
-  t.after(() => { prisma.physicalVehicle.findMany = original; });
+  const original = prisma.vehicle.findMany;
+  prisma.vehicle.findMany = async () => [];
+  t.after(() => { prisma.vehicle.findMany = original; });
 });
 
 async function getLegacyCallList(req, res) {
@@ -57,20 +57,24 @@ test('legacy page helper restores the SQL flag after success and failure', async
   }
 });
 
-test('Master Call List loader scopes nested workshop history by role and preserves Admin/GM cross-CCM access', async () => {
-  for (const role of ['ADMIN', 'GM']) {
-    const query = await captureCallListQuery({ role });
-    assert.deepEqual(query.where, {});
-    assert.deepEqual(query.orderBy, [{ createdAt: 'desc' }, { id: 'desc' }]);
-    assert.equal(query.take, 100);
-    const visits = query.select.vehicle.select.physicalVehicle.select.workshopVisits;
-    assert.deepEqual(visits.where, {});
-    assert.deepEqual(visits.orderBy, latestWorkshopVisitOrderBy);
-    assert.equal(visits.take, undefined);
-    assert.deepEqual(Object.keys(query.select.vehicle.select.customer.select), ['appointments']);
-    assert.equal(query.select.vehicle.select.customer.select.appointments.take, 1);
-    assert.equal(query.include, undefined);
-  }
+test('Master Call List loader scopes nested workshop history by role and preserves Admin cross-CCM access', async () => {
+  const query = await captureCallListQuery({ role: 'ADMIN' });
+  assert.deepEqual(query.where, {});
+  assert.deepEqual(query.orderBy, [{ createdAt: 'desc' }, { id: 'desc' }]);
+  assert.equal(query.take, 100);
+  const visits = query.select.vehicle.select.physicalVehicle.select.workshopVisits;
+  assert.deepEqual(visits.where, {});
+  assert.deepEqual(visits.orderBy, latestWorkshopVisitOrderBy);
+  assert.equal(visits.take, undefined);
+  assert.deepEqual(Object.keys(query.select.vehicle.select.customer.select), ['appointments']);
+  assert.equal(query.select.vehicle.select.customer.select.appointments.take, 1);
+  assert.equal(query.include, undefined);
+
+  const gmQuery = await captureCallListQuery({ role: 'GM', allowedCcmIds: ['ccm-a'] });
+  assert.deepEqual(gmQuery.where.ccmId, { in: ['ccm-a'] });
+  assert.deepEqual(gmQuery.select.vehicle.select.physicalVehicle.select.workshopVisits.where, {
+    physicalVehicle: { is: { vehicles: { some: { ccmId: { in: ['ccm-a'] } } } } },
+  });
 
   const ccmQuery = await captureCallListQuery({ role: 'CCM', ccmId: 'ccm-a' });
   assert.deepEqual(ccmQuery.where, getVisibilityWhere({ role: 'CCM', ccmId: 'ccm-a' }));
@@ -590,12 +594,20 @@ async function captureCustomerQuery(user) {
 }
 
 test('Customer endpoint scopes nested vehicles and related records by role', async () => {
-  for (const role of ['ADMIN', 'GM']) {
-    const unrestricted = await captureCustomerQuery({ role });
-    assert.deepEqual(unrestricted.query.where, {});
-    assert.deepEqual(unrestricted.query.include.vehicles.where, {});
-    assert.deepEqual(unrestricted.query.include.vehicles.include.allocations.where, {});
-  }
+  const unrestricted = await captureCustomerQuery({ role: 'ADMIN' });
+  assert.deepEqual(unrestricted.query.where, {});
+  assert.deepEqual(unrestricted.query.include.vehicles.where, {});
+  assert.deepEqual(unrestricted.query.include.vehicles.include.allocations.where, {});
+
+  const gmScoped = await captureCustomerQuery({ role: 'GM', allowedCcmIds: ['ccm-a'] });
+  assert.deepEqual(gmScoped.query.where, {
+    OR: [
+      { ccmId: { in: ['ccm-a'] } },
+      { vehicles: { some: { ccmId: { in: ['ccm-a'] } } } },
+    ],
+  });
+  assert.deepEqual(gmScoped.query.include.vehicles.where, { ccmId: { in: ['ccm-a'] } });
+  assert.deepEqual(gmScoped.query.include.vehicles.include.allocations.where, { ccmId: { in: ['ccm-a'] } });
 
   const ccm = await captureCustomerQuery({ role: 'CCM', ccmId: 'ccm-a' });
   assert.deepEqual(ccm.query.where, {
@@ -906,12 +918,15 @@ test('CCM and CRE operational dashboard scopes exclude cross-CCM and null-owned 
   assert.deepEqual(followUps.filter((item) => item.ccmId === ccmScope.followUp.ccmId).map(({ id }) => id), ['a']);
   assert.deepEqual(followUps.filter((item) => item.ccmId === creScope.followUp.ccmId).map(({ id }) => id), ['a']);
 
-  for (const role of ['ADMIN', 'GM']) {
-    const scope = operationalReadScope({ role });
-    assert.deepEqual(scope.call, {});
-    assert.deepEqual(scope.followUp, {});
-    assert.deepEqual(followUps.map(({ id }) => id), ['a', 'b', 'legacy']);
-  }
+  const adminScope = operationalReadScope({ role: 'ADMIN' });
+  assert.deepEqual(adminScope.call, {});
+  assert.deepEqual(adminScope.followUp, {});
+  assert.deepEqual(followUps.map(({ id }) => id), ['a', 'b', 'legacy']);
+
+  const gmScope = operationalReadScope({ role: 'GM', allowedCcmIds: ['ccm-a'] });
+  assert.deepEqual(gmScope.call.ccmId, { in: ['ccm-a'] });
+  assert.deepEqual(gmScope.followUp.ccmId, { in: ['ccm-a'] });
+  assert.deepEqual(followUps.filter((item) => gmScope.followUp.ccmId.in.includes(item.ccmId)).map(({ id }) => id), ['a']);
 });
 
 test('CRE call metrics count only matching CCM-owned calls, excluding null ownership', async () => {

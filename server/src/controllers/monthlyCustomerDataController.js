@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { prisma } from '../config/prisma.js';
+import { resolveImportTarget } from '../utils/importScope.js';
 import { countActiveCcmFleet } from '../utils/fleetCounts.js';
 import {
   classifyMonthlyRows,
@@ -13,6 +14,7 @@ import { parseMonthlyCustomerDataFile } from '../utils/monthlyCustomerDataParser
 import { allocateUnassignedMasterCallListEntries, lockCcmAllocationTeam } from '../utils/customerAllocation.js';
 import { findCanonicalMasterCallListEntry, lockMasterCallListsByVin } from '../utils/masterCallList.js';
 import { findOrCreatePhysicalVehicle } from '../utils/physicalVehicle.js';
+import { findGmVehicleLifecycleBlock } from '../utils/gmScope.js';
 import { lockPhysicalVehicles } from '../utils/physicalVehicleMilestones.js';
 import { importSnapshot, recordImportChange } from '../utils/importChangeLog.js';
 import { collectImportBatchStats, importRollbackCompleteness } from '../utils/importBatchStats.js';
@@ -32,6 +34,13 @@ async function resolveCcm(ccmId) {
     select: { id: true, ccmId: true, name: true, username: true, phone: true, dealerCode: true, gmId: true },
   });
   if (ccm) return ccm;
+  const workshop = await prisma.workshop.findFirst({
+    where: { operationalCcmId: ccmId },
+    select: { id: true, name: true, gmUserId: true },
+  });
+  if (workshop) {
+    return { id: null, ccmId, name: workshop.name, username: '', phone: null, dealerCode: null, gmId: workshop.gmUserId };
+  }
   const historicalDataset = await prisma.monthlyCustomerDataset.findFirst({ where: { ccmId }, select: { id: true } });
   return historicalDataset ? { id: null, ccmId, name: 'Deleted CCM', username: '', phone: null, dealerCode: null, gmId: null } : null;
 }
@@ -51,7 +60,14 @@ async function attachDatasetToCcm(dataset, ccmId) {
   return result.dataset;
 }
 
-async function getDataset(ccmUserId, year, month) {
+async function getDataset(ccmUserId, year, month, fallbackCcmId = null) {
+  if (!ccmUserId && fallbackCcmId) {
+    let dataset = await prisma.monthlyCustomerDataset.findUnique({
+      where: { ccmId_year_month: { ccmId: fallbackCcmId, year, month } },
+    });
+    if (dataset) return dataset;
+    return prisma.monthlyCustomerDataset.create({ data: { ccmUserId: null, ccmId: fallbackCcmId, year, month } });
+  }
   const ccm = await prisma.user.findUnique({ where: { id: ccmUserId }, select: { id: true, ccmId: true } });
   if (!ccm?.ccmId || !ccm.id) throw new Error('CCM account is no longer available for new monthly data.');
 
@@ -160,11 +176,15 @@ async function persistLinkedEntities(transaction, ccmId, row, trackCreate, track
   }
 
   if (!vehicle && row.vin) {
+    const gmBlock = await findGmVehicleLifecycleBlock(transaction, physicalVehicle.id, ccmId);
     vehicle = await trackCreate({ entityType: 'Vehicle', ccmId }, () => transaction.vehicle.create({
       data: {
         vin: row.vin,
         physicalVehicleId: physicalVehicle.id,
-        status: physicalVehicle.deactivatedAt ? 'INACTIVE' : 'ACTIVE',
+        status: gmBlock?.deactivatedAt ? 'INACTIVE' : 'ACTIVE',
+        deactivatedAt: gmBlock?.deactivatedAt || null,
+        deactivatedReason: gmBlock?.deactivatedReason || null,
+        transferStatus: gmBlock?.transferStatus || 'NOT_APPLICABLE',
         registrationNumber,
         make: row.make,
         model: row.model,
@@ -390,7 +410,7 @@ export async function importMonthlyCustomerData(req, res) {
   const prepared = await prepareImport(req, res);
   if (!prepared) return;
 
-  const dataset = prepared.dataset || await getDataset(prepared.context.ccm.id, prepared.context.year, prepared.context.month);
+  const dataset = prepared.dataset || await getDataset(prepared.context.ccm.id, prepared.context.year, prepared.context.month, prepared.context.ccm.ccmId);
   const importBatchId = randomUUID();
   const importRowProgressIds = new Map(prepared.classification.rows.map(({ rowNumber }) => [rowNumber, randomUUID()]));
   const importRecord = await prisma.$transaction(async (transaction) => {
@@ -400,6 +420,13 @@ export async function importMonthlyCustomerData(req, res) {
         fileName: prepared.fileName,
         importedByUserId: req.user.id,
         ccmId: prepared.context.ccm.ccmId,
+        franchiseId: req.importAttribution?.franchiseId || null,
+        workshopId: req.importAttribution?.workshopId || null,
+        gmIdSnapshot: req.importAttribution?.gmIdSnapshot || null,
+        franchiseNameSnapshot: req.importAttribution?.franchiseNameSnapshot || null,
+        workshopNameSnapshot: req.importAttribution?.workshopNameSnapshot || null,
+        gmNameSnapshot: req.importAttribution?.gmNameSnapshot || null,
+        ccmNameSnapshot: req.importAttribution?.ccmNameSnapshot || null,
         importType: 'monthly_customer_data',
         processingStartedAt: new Date(),
         totalRows: prepared.classification.rows.length,
@@ -671,4 +698,47 @@ export async function getMonthlyCustomerImportHistory(req, res) {
         : null),
     })),
   });
+}
+
+export async function previewWorkshopMonthlyCustomerImport(req, res) {
+  const target = await resolveImportTarget(req.user, {
+    workshopId: req.body?.workshopId,
+    franchiseId: req.body?.franchiseId,
+    ccmId: req.body?.ccmId,
+  });
+  if (target.error) return res.status(target.status || 403).json({ message: target.error });
+  req.params = { ...req.params, ccmId: target.ccmId };
+  req.query = {
+    ...req.query,
+    ...(req.body?.year != null ? { year: String(req.body.year) } : {}),
+    ...(req.body?.month != null ? { month: String(req.body.month) } : {}),
+  };
+  req.user = {
+    ...req.user,
+    ...(String(req.user.role || '').toUpperCase() === 'GM' ? { allowedCcmIds: [...new Set([...(req.user.allowedCcmIds || []), target.ccmId])] } : {}),
+    ...(String(req.user.role || '').toUpperCase() === 'CCM' && !req.user.ccmId ? { ccmId: target.ccmId } : {}),
+  };
+  return previewMonthlyCustomerImport(req, res);
+}
+
+export async function importWorkshopMonthlyCustomerData(req, res) {
+  const target = await resolveImportTarget(req.user, {
+    workshopId: req.body?.workshopId,
+    franchiseId: req.body?.franchiseId,
+    ccmId: req.body?.ccmId,
+  });
+  if (target.error) return res.status(target.status || 403).json({ message: target.error });
+  req.params = { ...req.params, ccmId: target.ccmId };
+  req.query = {
+    ...req.query,
+    ...(req.body?.year != null ? { year: String(req.body.year) } : {}),
+    ...(req.body?.month != null ? { month: String(req.body.month) } : {}),
+  };
+  req.importAttribution = target.attribution;
+  req.user = {
+    ...req.user,
+    ...(String(req.user.role || '').toUpperCase() === 'GM' ? { allowedCcmIds: [...new Set([...(req.user.allowedCcmIds || []), target.ccmId])] } : {}),
+    ...(String(req.user.role || '').toUpperCase() === 'CCM' && !req.user.ccmId ? { ccmId: target.ccmId } : {}),
+  };
+  return importMonthlyCustomerData(req, res);
 }

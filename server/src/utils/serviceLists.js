@@ -292,9 +292,9 @@ export async function findMissedWarrantyCases({
     where: {
       ...vehicleScope,
       status: 'ACTIVE',
-      physicalVehicle: { is: eligibilityAsOf
+      ...(eligibilityAsOf
         ? { OR: [{ deactivatedAt: null }, { deactivatedAt: { gt: eligibilityAsOf } }] }
-        : { deactivatedAt: null, transferStatus: { not: 'PENDING' } } },
+        : { deactivatedAt: null, transferStatus: { not: 'PENDING' } }),
       saleDate: { gte: saleFrom, lt: saleTo },
       masterCallListEntries: { some: scope },
     },

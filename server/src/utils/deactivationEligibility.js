@@ -3,24 +3,32 @@ import { lockCcmAllocationTeam } from './customerAllocation.js';
 import { lockPhysicalVehicles } from './physicalVehicleMilestones.js';
 
 export async function activeMasterRows(rows, db, asOf = null) {
-  const vins = [...new Set(rows.filter((row) => !row.vehicle).map((row) => normalizeVin(row.vin)).filter(Boolean))];
-  const inactive = vins.length
-    ? await db.physicalVehicle.findMany({
-      where: { vin: { in: vins }, deactivatedAt: asOf ? { lte: asOf } : { not: null } },
-      select: { vin: true },
+  const unlinked = rows.filter((row) => !row.vehicle && normalizeVin(row.vin));
+  const vins = [...new Set(unlinked.map((row) => normalizeVin(row.vin)))];
+  const ccmIds = [...new Set(unlinked.map((row) => row.ccmId).filter(Boolean))];
+  const inactive = vins.length && typeof db?.vehicle?.findMany === 'function'
+    ? await db.vehicle.findMany({
+      where: {
+        ...(ccmIds.length ? { ccmId: { in: ccmIds } } : {}),
+        vin: { in: vins },
+        deactivatedAt: asOf ? { lte: asOf } : { not: null },
+      },
+      select: { ccmId: true, vin: true },
     })
     : [];
-  const inactiveVins = new Set(inactive.map(({ vin }) => normalizeVin(vin)));
+  const inactiveKeys = new Set(inactive.map(({ ccmId, vin }) => `${ccmId || ''}::${normalizeVin(vin)}`));
   return rows.filter((row) => {
     if (!asOf && row.vehicle?.status && row.vehicle.status !== 'ACTIVE') return false;
-    if (!asOf && row.vehicle?.physicalVehicle?.transferStatus === 'PENDING') return false;
-    const deactivated = row.vehicle?.physicalVehicle?.deactivatedAt;
+    if (!asOf && row.vehicle?.transferStatus === 'PENDING') return false;
+    const deactivated = row.vehicle?.deactivatedAt;
     const notDeactivated = !deactivated || (asOf && new Date(deactivated) > asOf);
-    return notDeactivated && (row.vehicle || !inactiveVins.has(normalizeVin(row.vin)));
+    if (row.vehicle) return notDeactivated;
+    const vin = normalizeVin(row.vin);
+    return !inactiveKeys.has(`${row.ccmId || ''}::${vin}`) && !inactiveKeys.has(`::${vin}`);
   });
 }
 
-export const activePhysicalVehicleWhere = { physicalVehicle: { is: { deactivatedAt: null } } };
+export const activePhysicalVehicleWhere = { deactivatedAt: null };
 
 export async function lockCallableVehicle(transaction, vehicle) {
   if (!vehicle?.id || !vehicle.ccmId || !vehicle.physicalVehicleId) return false;
@@ -34,7 +42,7 @@ export async function lockCallableVehicle(transaction, vehicle) {
       status: 'ACTIVE',
       ...activePhysicalVehicleWhere,
     },
-    select: { id: true, physicalVehicle: { select: { transferStatus: true } } },
+    select: { id: true, transferStatus: true },
   });
-  return Boolean(found && found.physicalVehicle?.transferStatus !== 'PENDING');
+  return Boolean(found && found.transferStatus !== 'PENDING');
 }

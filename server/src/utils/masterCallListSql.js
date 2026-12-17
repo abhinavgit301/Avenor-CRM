@@ -174,7 +174,7 @@ function buildMasterCallListSql({
   // --- scope: resolveMasterCallListVisibility / getVisibilityWhere --------------------------------------------
   const requested = requestedCcmId ? bind(requestedCcmId) : null;
   const gmAllowed = `SELECT u."ccmId" FROM ${T.users} u WHERE u.role = 'CCM' AND u.status = 'active'
-      AND (u."gmId" = ${userParam} OR u."gmId" IS NULL) AND u."ccmId" IS NOT NULL`;
+      AND u."gmId" = ${userParam} AND u."ccmId" IS NOT NULL`;
   const linkedVehicleCcm = `(m."vehicleId" IS NULL OR EXISTS (
       SELECT 1 FROM ${T.vehicles} ownership_vehicle
       WHERE ownership_vehicle.id = m."vehicleId" AND ownership_vehicle."ccmId" = m."ccmId"
@@ -196,13 +196,15 @@ function buildMasterCallListSql({
 
   // --- visit visibility: creAccess.workshopVisitVisibilityWhere ------------------------------------------------
   let strictVisitSql = 'true';
-  if (opts.strictVisibility && role === 'CCM') {
+  if (opts.strictVisibility && role === 'GM') {
+    strictVisitSql = `EXISTS (SELECT 1 FROM ${T.vehicles} x WHERE x."physicalVehicleId" = v."physicalVehicleId" AND x."ccmId" IN (${gmAllowed}))`;
+  } else if (opts.strictVisibility && role === 'CCM') {
     strictVisitSql = `EXISTS (SELECT 1 FROM ${T.vehicles} x WHERE x."physicalVehicleId" = v."physicalVehicleId" AND x."ccmId" = ${ccmParam})`;
   } else if (opts.strictVisibility && role === 'CRE') {
     strictVisitSql = `EXISTS (SELECT 1 FROM ${T.vehicles} x WHERE x."physicalVehicleId" = v."physicalVehicleId" AND x."ccmId" = ${ccmParam}
       AND (EXISTS (SELECT 1 FROM ${T.allocations} xa WHERE xa."vehicleId" = x.id AND xa."creId" = ${userParam} AND xa."ccmId" = ${ccmParam} AND xa.status = 'assigned')
         OR EXISTS (SELECT 1 FROM ${T.master} xm WHERE xm."vehicleId" = x.id AND xm."ccmId" = x."ccmId" AND xm."ownerUserId" = ${userParam} AND xm."ccmId" = ${ccmParam})))`;
-  } else if (opts.strictVisibility && role !== 'ADMIN' && role !== 'GM') {
+  } else if (opts.strictVisibility && role !== 'ADMIN') {
     strictVisitSql = 'false';
   }
 
@@ -222,10 +224,13 @@ function buildMasterCallListSql({
     visitSelects.push(`bool_or(${hit('w."repairOrderNo"')} OR ${hit(jsTruthyText('w."importedDetails"', 'roNumber'))}) AS ro_hit`);
   }
 
-  const datasetCcm = role === 'CCM' || role === 'CRE' ? ` AND d."ccmId" = ${ccmParam}` : '';
+  const datasetCcm = role === 'CCM' || role === 'CRE'
+    ? ` AND d."ccmId" = ${ccmParam}`
+    : role === 'GM' ? ` AND d."ccmId" IN (${gmAllowed})` : '';
   const allocationScope = role === 'CRE'
     ? ` AND a."ccmId" = ${ccmParam} AND a."creId" = ${userParam}`
-    : role === 'CCM' ? ` AND a."ccmId" = ${ccmParam}` : '';
+    : role === 'CCM' ? ` AND a."ccmId" = ${ccmParam}`
+      : role === 'GM' ? ` AND a."ccmId" IN (${gmAllowed})` : '';
 
   const local = (utcExpr) => `((${utcExpr} AT TIME ZONE 'UTC') AT TIME ZONE ${tzParam})`;
   const nowLocal = `(${nowParam} AT TIME ZONE ${tzParam})`;
@@ -357,7 +362,8 @@ function buildMasterCallListSql({
         JOIN ${T.vehicles} v ON v.id = a."vehicleId"
         WHERE a."ccmId" = ${ccmParam} AND a.status = 'assigned' AND a."creId" IS NULL AND NULLIF(v.vin, '') IS NOT NULL
           AND v.status = 'ACTIVE'
-          AND NOT EXISTS (SELECT 1 FROM ${T.physical} pv WHERE pv.id = v."physicalVehicleId" AND (pv."deactivatedAt" IS NOT NULL OR pv."transferStatus" = 'PENDING'))
+          AND v."deactivatedAt" IS NULL
+          AND v."transferStatus" <> 'PENDING'
           AND NOT EXISTS (SELECT 1 FROM scoped s WHERE s."ccmId" = a."ccmId" AND s.vin = v.vin)
         ORDER BY a."ccmId", v.vin, a.id ${collate}
       ), queue_filtered AS (SELECT * FROM queue q WHERE true ${queueWhere})`
@@ -375,11 +381,12 @@ function buildMasterCallListSql({
     ...fixtureCtes,
     `scoped AS (SELECT m.* FROM ${T.master} m WHERE (${scopeSql})
       AND (m."vehicleId" IS NULL OR EXISTS (
-        SELECT 1 FROM ${T.vehicles} ov WHERE ov.id = m."vehicleId" AND ov.status = 'ACTIVE'
+        SELECT 1 FROM ${T.vehicles} ov WHERE ov.id = m."vehicleId" AND ov.status = 'ACTIVE' AND ov."deactivatedAt" IS NULL AND ov."transferStatus" <> 'PENDING'
       ))
-      AND NOT EXISTS (SELECT 1 FROM ${T.physical} pv
-        WHERE pv.vin = regexp_replace(upper(btrim(m.vin)), '[^A-HJ-NPR-Z0-9]', '', 'g')
-          AND (pv."deactivatedAt" IS NOT NULL OR pv."transferStatus" = 'PENDING')))`,
+      AND NOT EXISTS (SELECT 1 FROM ${T.vehicles} dv
+        WHERE dv."ccmId" = m."ccmId"
+          AND dv.vin = regexp_replace(upper(btrim(m.vin)), '[^A-HJ-NPR-Z0-9]', '', 'g')
+          AND (dv."deactivatedAt" IS NOT NULL OR dv."transferStatus" = 'PENDING')))`,
     // masterCallList.addCanonicalMasterCallListEntry / compareCanonicalEntries: owned first, oldest, then id.
     `canonical AS (
        SELECT DISTINCT ON (m."ccmId", m.vin) m.*

@@ -296,13 +296,13 @@ test('Free-Service CRE is blocked from Master Call List, customer, allocation, a
   }
 });
 
-test('GM Master Call List scope only includes teams assigned to that GM or unassigned teams', async () => {
+test('GM Master Call List scope only includes teams assigned to that GM (no gmId: null fallback)', async () => {
   let teamWhere;
   const database = {
     user: {
       findMany: async ({ where }) => {
         teamWhere = where;
-        return [{ ccmId: 'ccm-owned' }, { ccmId: 'ccm-unassigned' }];
+        return [{ ccmId: 'ccm-owned' }];
       },
     },
   };
@@ -311,10 +311,10 @@ test('GM Master Call List scope only includes teams assigned to that GM or unass
   const allTeams = await resolveMasterCallListVisibility(user, '', database);
   assert.deepEqual(teamWhere, {
     role: 'CCM',
-    status: 'active',
-    OR: [{ gmId: 'gm-1' }, { gmId: null }],
+    gmId: 'gm-1',
+    ccmId: { not: null },
   });
-  assert.deepEqual(allTeams.where, { ccmId: { in: ['ccm-owned', 'ccm-unassigned'] } });
+  assert.deepEqual(allTeams.where, { ccmId: { in: ['ccm-owned'] } });
 
   const selectedTeam = await resolveMasterCallListVisibility(user, 'ccm-owned', database);
   assert.deepEqual(selectedTeam.where, { ccmId: 'ccm-owned' });
@@ -414,14 +414,16 @@ test('regular CRE Master Call List visibility includes only records assigned to 
     assert.deepEqual(callLogVisibility({ role: 'AUDITOR', id: 'user-1', ccmId: 'ccm-1' }), { id: 'no-access' });
   });
 
-  test('dashboard query scopes preserve admin and GM cross-CCM access and isolate CCM/CRE metrics', () => {
-    for (const role of ['ADMIN', 'GM']) {
-      const scope = operationalReadScope({ role });
-      assert.deepEqual(scope.customer, {});
-      assert.deepEqual(scope.vehicle, {});
-      assert.deepEqual(scope.call, {});
-      assert.deepEqual(scope.followUp, {});
-    }
+  test('dashboard query scopes preserve admin access and isolate GM/CCM/CRE metrics', () => {
+    const adminScope = operationalReadScope({ role: 'ADMIN' });
+    assert.deepEqual(adminScope.customer, {});
+    assert.deepEqual(adminScope.vehicle, {});
+    assert.deepEqual(adminScope.call, {});
+    assert.deepEqual(adminScope.followUp, {});
+
+    const gmScope = operationalReadScope({ role: 'GM', allowedCcmIds: ['ccm-1'] });
+    assert.deepEqual(gmScope.vehicle, { ccmId: { in: ['ccm-1'] } });
+    assert.deepEqual(operationalReadScope({ role: 'GM', allowedCcmIds: [] }).vehicle, { id: 'no-access' });
 
     const ccmScope = operationalReadScope({ role: 'CCM', ccmId: 'ccm-1' });
     assert.deepEqual(ccmScope.customer, {

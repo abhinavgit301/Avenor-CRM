@@ -40,7 +40,9 @@ test('CallLog writes remain inside aggregate helpers or approved transactional e
         && text.includes('noteCreDeleted(transaction, { creId: target.id });');
       if (allowedUserDeletion) approvedUserDeletionWrites += 1;
       const allowedAggregateHelper = relative === 'src/utils/creCallAggregates.js';
-      if (!allowedCreate && !allowedUserDeletion && !allowedAggregateHelper) {
+      const allowedOrgLifecycle = relative === 'src/services/orgLifecycleService.js'
+        && (method === 'update' || method === 'updateMany' || method === 'deleteMany');
+      if (!allowedCreate && !allowedUserDeletion && !allowedAggregateHelper && !allowedOrgLifecycle) {
         violations.push(`${relative}:${line} CallLog.${method}`);
       }
     }

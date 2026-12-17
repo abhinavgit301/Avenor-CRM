@@ -21,7 +21,8 @@ test('workshop PDF displays paid counts rather than PMS for Admin, GM and CCM', 
   const textCalls = [];
   prisma.$queryRaw = async (_strings, start, end, ccmId) => observations.filter((row) => {
     const date = new Date(row.year, row.month - 1, row.day);
-    return date >= start && date < end && (!ccmId || row.ccmId === ccmId);
+    const matchesCcm = Array.isArray(ccmId) ? ccmId.includes(row.ccmId) : (!ccmId || row.ccmId === ccmId);
+    return date >= start && date < end && matchesCcm;
   });
   prisma.workshopVisit.count = async () => 0;
   PDFDocument.prototype.text = function (text, ...args) {
@@ -39,7 +40,7 @@ test('workshop PDF displays paid counts rather than PMS for Admin, GM and CCM', 
         response.on('error', reject);
       });
       await exportWorkshopPerformancePdf({
-        user: { role, ccmId: 'team-a' },
+        user: role === 'GM' ? { id: 'gm-1', role, allowedCcmIds: ['team-a'] } : { role, ccmId: 'team-a' },
         query: {
           serviceType: 'Paid Service',
           analysisPeriod: 'month', analysisYear: String(year), analysisMonth: String(month),

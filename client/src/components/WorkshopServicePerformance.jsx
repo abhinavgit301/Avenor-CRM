@@ -95,14 +95,23 @@ export default function WorkshopServicePerformance({ role, ccmId: forcedCcmId, o
   const years = Array.from({ length: now.getFullYear() - FIRST_DATA_YEAR + 1 }, (_, index) => now.getFullYear() - index);
   const months = useMemo(() => monthOptions(), []);
   const isTeamScoped = role === 'CCM';
+  const [franchiseId, setFranchiseId] = useState('');
+  const [workshopId, setWorkshopId] = useState('');
   const [teamCcmId, setTeamCcmId] = useState('');
+  const [franchises, setFranchises] = useState([]);
+  const [workshops, setWorkshops] = useState([]);
   const [teams, setTeams] = useState([]);
-  const ccmId = isTeamScoped ? forcedCcmId : teamCcmId;
+  const ccmId = isTeamScoped ? '' : teamCcmId;
 
   useEffect(() => {
     if (isTeamScoped) return undefined;
     let isCurrent = true;
-    api.get('/teams').then((response) => { if (isCurrent) setTeams(response.data.ccms || []); }).catch(() => {});
+    api.get('/teams').then((response) => {
+      if (!isCurrent) return;
+      setFranchises(response.data.franchises || []);
+      setWorkshops(response.data.workshops || []);
+      setTeams(response.data.ccms || []);
+    }).catch(() => {});
     return () => { isCurrent = false; };
   }, [isTeamScoped]);
 
@@ -131,8 +140,11 @@ export default function WorkshopServicePerformance({ role, ccmId: forcedCcmId, o
       mtdPeriod,
       mtdComparisonYear,
       serviceType: activeTab === 'Load Trend' ? trendType : mtdType,
+      ...(franchiseId ? { franchiseId } : {}),
+      ...(workshopId ? { workshopId } : {}),
+      ...(ccmId ? { ccmId } : {}),
     });
-  }, [onExportFiltersChange, activeTab, analysisPeriod, analysisYear, baseYear, analysisMonth, baseMonth, mtdPeriod, mtdComparisonYear, mtdType, trendType]);
+  }, [onExportFiltersChange, activeTab, analysisPeriod, analysisYear, baseYear, analysisMonth, baseMonth, mtdPeriod, mtdComparisonYear, mtdType, trendType, franchiseId, workshopId, ccmId]);
 
   // Each compared side is its own request: the API caps a range at 122 months, including the comparison month.
   const requestRanges = useMemo(() => {
@@ -158,8 +170,13 @@ export default function WorkshopServicePerformance({ role, ccmId: forcedCcmId, o
   }, [activeTab, analysisPeriod, analysisYear, analysisMonth, baseYear, baseMonth, trendStart, trendEnd, trendType, mtdPeriod, mtdComparisonYear, mtdType]);
 
   const requestParams = useMemo(
-    () => requestRanges.map((range) => ({ ...range, ...(ccmId ? { ccmId } : {}) })),
-    [requestRanges, ccmId],
+    () => requestRanges.map((range) => ({
+      ...range,
+      ...(franchiseId ? { franchiseId } : {}),
+      ...(workshopId ? { workshopId } : {}),
+      ...(ccmId ? { ccmId } : {}),
+    })),
+    [requestRanges, franchiseId, workshopId, ccmId],
   );
   const requestKey = JSON.stringify(requestParams);
   const data = result?.key === requestKey ? result.data : null;
@@ -283,10 +300,30 @@ export default function WorkshopServicePerformance({ role, ccmId: forcedCcmId, o
     <section className="customer-workspace service-performance">
       {!isTeamScoped && (
         <section className="panel service-filters">
+          {role === 'ADMIN' && franchises.length > 0 && (
+            <label>Franchise
+              <select value={franchiseId} onChange={(event) => { setFranchiseId(event.target.value); setWorkshopId(''); setTeamCcmId(''); }}>
+                <option value="">All franchises</option>
+                {franchises.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+              </select>
+            </label>
+          )}
+          {workshops.length > 0 && (
+            <label>Workshop
+              <select value={workshopId} onChange={(event) => { setWorkshopId(event.target.value); setTeamCcmId(''); }}>
+                <option value="">All workshops</option>
+                {workshops.filter((w) => !franchiseId || w.franchiseId === franchiseId).map((w) => (
+                  <option key={w.id} value={w.id}>{w.name}</option>
+                ))}
+              </select>
+            </label>
+          )}
           <label>Team
             <select value={teamCcmId} onChange={(event) => setTeamCcmId(event.target.value)}>
               <option value="">All teams (combined)</option>
-              {teams.map((team) => <option key={team.ccmId} value={team.ccmId}>{team.name}{team.dealerCode ? ` · ${team.dealerCode}` : ''}</option>)}
+              {teams.filter((t) => !workshopId || t.workshopId === workshopId).map((team) => (
+                <option key={team.ccmId} value={team.ccmId}>{team.name}{team.dealerCode ? ` · ${team.dealerCode}` : ''}</option>
+              ))}
             </select>
           </label>
         </section>

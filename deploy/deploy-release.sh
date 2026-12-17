@@ -95,6 +95,11 @@ validate_release() {
      -d "$root/server/prisma/migrations" &&
      -s "$root/server/prisma/migrations/20261213000000_ownership_transfer_and_fleet_lifecycle/migration.sql" &&
      -s "$root/server/prisma/migrations/20261213010000_ro_import_ownership_pending_queue/migration.sql" &&
+     -s "$root/server/prisma/migrations/20261216000000_per_gm_vehicle_lifecycle/migration.sql" &&
+     -s "$root/server/prisma/migrations/20261217000000_organizational_hierarchy/migration.sql" &&
+     -s "$root/server/prisma/migrations/20261217120000_org_lifecycle_deletion_reassignment/migration.sql" &&
+     -s "$root/server/prisma/migrations/20261217130000_org_lifecycle_audit_remediation/migration.sql" &&
+     -s "$root/server/prisma/migrations/20261217140000_workshop_import_system/migration.sql" &&
      -s "$root/server/deploy/check-prisma-migrations.mjs" &&
      -s "$root/server/deploy/database-identity.mjs" &&
      -s "$root/server/deploy/migration-policy.mjs" &&

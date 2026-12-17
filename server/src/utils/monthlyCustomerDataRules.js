@@ -110,5 +110,9 @@ export function classifyMonthlyRows(rows, existingKeys = new Set()) {
 export function canAccessCcmMonthlyData(user, ccmId) {
   const role = String(user?.role || '').toUpperCase();
   if (role === 'ADMIN') return true;
+  if (role === 'GM') {
+    const allowed = Array.isArray(user?.allowedCcmIds) ? user.allowedCcmIds : [];
+    return Boolean(ccmId && allowed.includes(ccmId));
+  }
   return (role === 'CCM' || role === 'CRE') && Boolean(user.ccmId) && user.ccmId === ccmId;
 }

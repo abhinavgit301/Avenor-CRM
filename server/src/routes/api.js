@@ -16,18 +16,21 @@ import { getPerformanceBoard, getQuotaNotifications } from '../controllers/quota
 import { getFreeServiceList, getWarrantyList } from '../controllers/serviceListsController.js';
 import { createAppointment, deleteAppointment, updateAppointment } from '../controllers/appointmentController.js';
 import { getWorkshopPerformance } from '../controllers/workshopPerformanceController.js';
+import { getOpsHistory, getOpsOverview } from '../controllers/opsController.js';
 import { getWorkshopServicePerformance } from '../controllers/workshopServicePerformanceController.js';
 import { getVehicleLifecycle } from '../controllers/vehicleLifecycleController.js';
 import { exportWorkshopPerformancePdf, exportReportsPdf } from '../controllers/pdfExportController.js';
 import {
   cleanupLegacyImportHandler,
   deleteImport,
+  getImportDestinations,
   getImportHistory,
   getLegacyImportReconciliation,
   importRepairOrders,
   permanentlyDeleteImport,
   previewLegacyImportCleanupHandler,
   previewPermanentDeletion,
+  previewRepairOrdersImport,
   recoverImport,
 } from '../controllers/importController.js';
 import {
@@ -43,7 +46,9 @@ import {
   getMonthlyCustomerData,
   getMonthlyCustomerImportHistory,
   importMonthlyCustomerData,
+  importWorkshopMonthlyCustomerData,
   previewMonthlyCustomerImport,
+  previewWorkshopMonthlyCustomerImport,
 } from '../controllers/monthlyCustomerDataController.js';
 import {
   getAppointments,
@@ -67,6 +72,29 @@ import {
 } from '../controllers/userController.js';
 import { authMiddleware, requireRole } from '../middleware/authMiddleware.js';
 import { listAuditLogs } from '../controllers/auditLogController.js';
+import {
+  createFranchise,
+  createGmTeamMember,
+  createGmWorkshop,
+  createWorkshop,
+  deleteFranchise,
+  deleteWorkshop,
+  executeReassignment,
+  getAdminOrganizationHierarchy,
+  getGmFranchise,
+  listFranchises,
+  listGmTeamsHierarchy,
+  listGmWorkshops,
+  listWorkshops,
+  previewDeleteFranchise,
+  previewDeleteWorkshop,
+  previewReassignment,
+  updateFranchise,
+  updateGmTeamMember,
+  updateGmTeamMemberStatus,
+  updateGmWorkshop,
+  updateWorkshop,
+} from '../controllers/organizationController.js';
 import { createCustomerNavigation, invalidateCustomerNavigation, navigateCustomer } from '../controllers/customerNavigationController.js';
 import {
   createDeactivationTicket, decideDeactivationTicket, deleteDeactivationTicket, getDeactivationTicket, getDeactivationUnread,
@@ -108,12 +136,33 @@ router.patch('/users/:id', authMiddleware, requireRole('Admin'), updateManagedUs
 router.patch('/users/:id/status', authMiddleware, requireRole('Admin'), updateUserStatus);
 router.delete('/users/:id', authMiddleware, requireRole('Admin'), deleteManagedUser);
 router.patch('/users/:id/ccm', authMiddleware, requireRole('Admin'), assignUserToCcm);
+router.get('/organization/hierarchy', authMiddleware, requireRole('Admin'), getAdminOrganizationHierarchy);
+router.post('/organization/reassignments/preview', authMiddleware, requireRole('Admin'), previewReassignment);
+router.post('/organization/reassignments/execute', authMiddleware, requireRole('Admin'), executeReassignment);
+router.get('/franchises', authMiddleware, requireRole('Admin'), listFranchises);
+router.post('/franchises', authMiddleware, requireRole('Admin'), createFranchise);
+router.patch('/franchises/:id', authMiddleware, requireRole('Admin'), updateFranchise);
+router.get('/franchises/:id/deletion-preview', authMiddleware, requireRole('Admin'), previewDeleteFranchise);
+router.delete('/franchises/:id', authMiddleware, requireRole('Admin'), deleteFranchise);
+router.get('/workshops', authMiddleware, requireRole('Admin'), listWorkshops);
+router.post('/workshops', authMiddleware, requireRole('Admin'), createWorkshop);
+router.patch('/workshops/:id', authMiddleware, requireRole('Admin'), updateWorkshop);
+router.get('/workshops/:id/deletion-preview', authMiddleware, requireRole('Admin'), previewDeleteWorkshop);
+router.delete('/workshops/:id', authMiddleware, requireRole('Admin'), deleteWorkshop);
+router.get('/gm/franchise', authMiddleware, requireRole('GM'), getGmFranchise);
+router.get('/gm/workshops', authMiddleware, requireRole('GM'), listGmWorkshops);
+router.post('/gm/workshops', authMiddleware, requireRole('GM'), createGmWorkshop);
+router.patch('/gm/workshops/:id', authMiddleware, requireRole('GM'), updateGmWorkshop);
+router.get('/gm/teams', authMiddleware, requireRole('GM'), listGmTeamsHierarchy);
+router.post('/gm/teams/members', authMiddleware, requireRole('GM'), createGmTeamMember);
+router.patch('/gm/teams/members/:id', authMiddleware, requireRole('GM'), updateGmTeamMember);
+router.patch('/gm/teams/members/:id/status', authMiddleware, requireRole('GM'), updateGmTeamMemberStatus);
 router.get('/ccms/:ccmId/profile', authMiddleware, requireRole('Admin'), getCcmProfile);
 router.get('/ccms/:ccmId/monthly-customer-data', authMiddleware, requireRole('Admin', 'CCM', 'CRE'), getMonthlyCustomerData);
 router.post('/ccms/:ccmId/monthly-customer-data', authMiddleware, requireRole('Admin', 'CCM', 'CRE'), createMonthlyCustomerEntry);
-router.post('/ccms/:ccmId/monthly-customer-data/preview', authMiddleware, requireRole('Admin', 'CCM', 'CRE'), previewMonthlyCustomerImport);
-router.post('/ccms/:ccmId/monthly-customer-data/import', authMiddleware, requireRole('Admin', 'CCM', 'CRE'), importMonthlyCustomerData);
-router.get('/ccms/:ccmId/monthly-customer-data/history', authMiddleware, requireRole('Admin', 'CCM', 'CRE'), getMonthlyCustomerImportHistory);
+router.post('/ccms/:ccmId/monthly-customer-data/preview', authMiddleware, requireRole('Admin', 'GM', 'CCM'), previewMonthlyCustomerImport);
+router.post('/ccms/:ccmId/monthly-customer-data/import', authMiddleware, requireRole('Admin', 'GM', 'CCM'), importMonthlyCustomerData);
+router.get('/ccms/:ccmId/monthly-customer-data/history', authMiddleware, requireRole('Admin', 'GM', 'CCM'), getMonthlyCustomerImportHistory);
 router.get('/teams', authMiddleware, requireRole('Admin', 'GM', 'CCM'), listTeams);
 router.get('/allocations', authMiddleware, listAllocations);
 router.get('/allocations/pending-redistribution', authMiddleware, requireRole('CCM'), getPendingRedistribution);
@@ -158,26 +207,32 @@ router.post('/deactivation-tickets/:id/reverse', authMiddleware, requireRole('CC
 router.post('/ownership-transfers/direct', authMiddleware, requireRole('CRE', 'CCM'), directOwnershipTransferHandler);
 router.get('/free-service', authMiddleware, requireRole('CRE', 'CCM'), getFreeServiceList);
 router.get('/warranty', authMiddleware, requireRole('CRE', 'CCM'), getWarrantyList);
-router.get('/performance/workshop', authMiddleware, requireRole('Admin', 'GM'), getWorkshopPerformance);
+router.get('/performance/workshop', authMiddleware, requireRole('Admin', 'GM', 'CCM'), getWorkshopPerformance);
 router.get('/performance/workshop-services', authMiddleware, requireRole('Admin', 'GM', 'CCM'), getWorkshopServicePerformance);
 router.get('/performance/vehicle-lifecycle', authMiddleware, requireRole('Admin', 'GM', 'CCM'), getVehicleLifecycle);
 router.get('/export/workshop-performance/pdf', authMiddleware, requireRole('Admin', 'GM', 'CCM'), exportWorkshopPerformancePdf);
-router.get('/export/reports/pdf', authMiddleware, requireRole('Admin', 'GM'), exportReportsPdf);
+router.get('/export/reports/pdf', authMiddleware, requireRole('Admin', 'GM', 'CCM'), exportReportsPdf);
 router.post('/call-logs', authMiddleware, requireRole('CCM', 'CRE'), createCallLog);
 router.get('/follow-ups', authMiddleware, requireRole('CCM', 'CRE'), listFollowUps);
 router.post('/follow-ups', authMiddleware, requireRole('CCM', 'CRE'), createFollowUp);
 router.patch('/follow-ups/:id/status', authMiddleware, requireRole('CCM', 'CRE'), updateFollowUpStatus);
 
+router.get('/imports/destinations', authMiddleware, requireRole('Admin', 'GM', 'CCM'), getImportDestinations);
 router.get('/imports/history', authMiddleware, requireRole('Admin', 'GM', 'CCM'), getImportHistory);
 router.get('/imports/legacy-reconciliation', authMiddleware, requireRole('Admin'), getLegacyImportReconciliation);
 router.get('/imports/:id/legacy-cleanup/preview', authMiddleware, requireRole('Admin'), previewLegacyImportCleanupHandler);
 router.delete('/imports/:id/legacy-cleanup', authMiddleware, requireRole('Admin'), cleanupLegacyImportHandler);
+router.post('/imports/repair-orders/preview', authMiddleware, requireRole('Admin', 'GM', 'CCM'), previewRepairOrdersImport);
 router.post('/imports/repair-orders', authMiddleware, requireRole('Admin', 'GM', 'CCM'), importRepairOrders);
+router.post('/imports/monthly-customer-data/preview', authMiddleware, requireRole('Admin', 'GM', 'CCM'), previewWorkshopMonthlyCustomerImport);
+router.post('/imports/monthly-customer-data', authMiddleware, requireRole('Admin', 'GM', 'CCM'), importWorkshopMonthlyCustomerData);
 router.delete('/imports/:id', authMiddleware, requireRole('Admin'), deleteImport);
 router.get('/imports/:id/permanent-deletion/preview', authMiddleware, requireRole('Admin'), previewPermanentDeletion);
 router.delete('/imports/:id/permanent-deletion', authMiddleware, requireRole('Admin'), permanentlyDeleteImport);
 router.post('/imports/:id/recover', authMiddleware, requireRole('Admin'), recoverImport);
 
-router.get('/audit-log', authMiddleware, requireRole('Admin', 'GM'), listAuditLogs);
+router.get('/audit-log', authMiddleware, requireRole('Admin'), listAuditLogs);
+router.get('/ops/overview', authMiddleware, requireRole('Admin'), getOpsOverview);
+router.get('/ops/history', authMiddleware, requireRole('Admin'), getOpsHistory);
 
 export default router;

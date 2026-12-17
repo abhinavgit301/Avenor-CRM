@@ -10,9 +10,20 @@ test('normalizeAppointmentRole handles mixed case and standard roles', () => {
   assert.equal(normalizeAppointmentRole('free_service_cre'), 'FREE_SERVICE_CRE');
 });
 
-test('Admin and GM can see and manage all appointments', () => {
+test('Admin can see all appointments and GM is scoped to allowedCcmIds', () => {
   assert.deepEqual(appointmentVisibilityWhere({ role: 'ADMIN' }), {});
-  assert.deepEqual(appointmentVisibilityWhere({ role: 'GM' }), {});
+  assert.deepEqual(appointmentVisibilityWhere({ role: 'GM' }), { id: 'no-access' });
+  assert.deepEqual(appointmentVisibilityWhere({ role: 'GM', allowedCcmIds: [] }), { id: 'no-access' });
+  assert.deepEqual(appointmentVisibilityWhere({ role: 'GM', allowedCcmIds: ['ccm-1', 'ccm-2'] }), {
+    ccmId: { in: ['ccm-1', 'ccm-2'] },
+    OR: [
+      {
+        vehicleId: null,
+        OR: [{ customerId: null }, { customer: { is: { ccmId: { in: ['ccm-1', 'ccm-2'] } } } }],
+      },
+      { vehicle: { is: { ccmId: { in: ['ccm-1', 'ccm-2'] } } } },
+    ],
+  });
 });
 
 test('CCM access is limited to their own team', () => {

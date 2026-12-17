@@ -133,12 +133,8 @@ export async function allocateUnassignedMasterCallListEntries(
         vehicle: {
           is: {
             status: 'ACTIVE',
-            physicalVehicle: {
-              is: {
-                deactivatedAt: null,
-                transferStatus: { not: 'PENDING' },
-              },
-            },
+            deactivatedAt: null,
+            transferStatus: { not: 'PENDING' },
           },
         },
       },

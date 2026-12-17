@@ -25,18 +25,25 @@ function canUseRawSql(db) {
 
 export const confirmedActiveVehicleWhere = {
   status: 'ACTIVE',
-  physicalVehicle: {
-    is: {
-      deactivatedAt: null,
-      transferStatus: { not: 'PENDING' },
-    },
-  },
+  deactivatedAt: null,
+  transferStatus: { not: 'PENDING' },
 };
 
 export async function countWorkshopPhysicalFleet(db = prisma) {
-  return db.physicalVehicle.count({
+  if (canUseRawSql(db)) {
+    const [row] = await db.$queryRaw`
+      SELECT COUNT(DISTINCT v."physicalVehicleId")::int AS count
+      FROM "vehicles" v
+      WHERE v."deactivatedAt" IS NULL
+    `;
+    return Number(row?.count || 0);
+  }
+  const rows = await db.vehicle.findMany({
     where: { deactivatedAt: null },
+    distinct: ['physicalVehicleId'],
+    select: { physicalVehicleId: true },
   });
+  return rows.length;
 }
 
 export async function countActiveWorkshopFleet(db = prisma) {
@@ -44,10 +51,9 @@ export async function countActiveWorkshopFleet(db = prisma) {
     const [row] = await db.$queryRaw`
       SELECT COUNT(DISTINCT v."physicalVehicleId")::int AS count
       FROM "vehicles" v
-      JOIN "physical_vehicles" pv ON pv."id" = v."physicalVehicleId"
       WHERE v."status" = 'ACTIVE'
-        AND pv."deactivatedAt" IS NULL
-        AND pv."transferStatus" <> 'PENDING'
+        AND v."deactivatedAt" IS NULL
+        AND v."transferStatus" <> 'PENDING'
     `;
     return Number(row?.count || 0);
   }
@@ -65,11 +71,10 @@ export async function countActiveCcmFleet(db = prisma, ccmId) {
     const [row] = await db.$queryRaw`
       SELECT COUNT(DISTINCT v."physicalVehicleId")::int AS count
       FROM "vehicles" v
-      JOIN "physical_vehicles" pv ON pv."id" = v."physicalVehicleId"
       WHERE v."ccmId" = ${ccmId}
         AND v."status" = 'ACTIVE'
-        AND pv."deactivatedAt" IS NULL
-        AND pv."transferStatus" <> 'PENDING'
+        AND v."deactivatedAt" IS NULL
+        AND v."transferStatus" <> 'PENDING'
     `;
     return Number(row?.count || 0);
   }
@@ -87,11 +92,10 @@ export async function countActiveFleetByCcmIds(db = prisma, ccmIds = []) {
     const rows = await db.$queryRaw`
       SELECT v."ccmId", COUNT(DISTINCT v."physicalVehicleId")::int AS count
       FROM "vehicles" v
-      JOIN "physical_vehicles" pv ON pv."id" = v."physicalVehicleId"
       WHERE v."ccmId" = ANY(${uniqueIds}::text[])
         AND v."status" = 'ACTIVE'
-        AND pv."deactivatedAt" IS NULL
-        AND pv."transferStatus" <> 'PENDING'
+        AND v."deactivatedAt" IS NULL
+        AND v."transferStatus" <> 'PENDING'
       GROUP BY v."ccmId"
     `;
     for (const row of rows) counts.set(row.ccmId, Number(row.count || 0));
@@ -113,11 +117,10 @@ export async function countActiveCreFleet(db = prisma, creId, ccmId) {
     const [row] = await db.$queryRaw`
       SELECT COUNT(DISTINCT v."physicalVehicleId")::int AS count
       FROM "vehicles" v
-      JOIN "physical_vehicles" pv ON pv."id" = v."physicalVehicleId"
       WHERE v."ccmId" = ${ccmId}
         AND v."status" = 'ACTIVE'
-        AND pv."deactivatedAt" IS NULL
-        AND pv."transferStatus" <> 'PENDING'
+        AND v."deactivatedAt" IS NULL
+        AND v."transferStatus" <> 'PENDING'
         AND (
           EXISTS (
             SELECT 1 FROM "allocations" a
@@ -152,11 +155,10 @@ export async function countActiveFleetForCustomerIds(db = prisma, customerIds = 
     const rows = await db.$queryRaw`
       SELECT v."customerId", COUNT(DISTINCT v."physicalVehicleId")::int AS count
       FROM "vehicles" v
-      JOIN "physical_vehicles" pv ON pv."id" = v."physicalVehicleId"
       WHERE v."customerId" = ANY(${uniqueIds}::text[])
         AND v."status" = 'ACTIVE'
-        AND pv."deactivatedAt" IS NULL
-        AND pv."transferStatus" <> 'PENDING'
+        AND v."deactivatedAt" IS NULL
+        AND v."transferStatus" <> 'PENDING'
       GROUP BY v."customerId"
     `;
     for (const row of rows) counts.set(row.customerId, Number(row.count || 0));
@@ -177,8 +179,8 @@ export function isConfirmedActiveVehicle(vehicle) {
   return Boolean(
     vehicle
     && vehicle.status === 'ACTIVE'
-    && !vehicle.physicalVehicle?.deactivatedAt
-    && vehicle.physicalVehicle?.transferStatus !== 'PENDING',
+    && !vehicle.deactivatedAt
+    && vehicle.transferStatus !== 'PENDING',
   );
 }
 

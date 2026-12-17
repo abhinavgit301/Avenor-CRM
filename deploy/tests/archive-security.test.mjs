@@ -58,6 +58,11 @@ const requiredFiles = [
   ['server/prisma/migrations/20261208010000_profile_call_origin/migration.sql', 'SELECT 1;\n'],
   ['server/prisma/migrations/20261213000000_ownership_transfer_and_fleet_lifecycle/migration.sql', 'SELECT 1;\n'],
   ['server/prisma/migrations/20261213010000_ro_import_ownership_pending_queue/migration.sql', 'SELECT 1;\n'],
+  ['server/prisma/migrations/20261216000000_per_gm_vehicle_lifecycle/migration.sql', 'SELECT 1;\n'],
+  ['server/prisma/migrations/20261217000000_organizational_hierarchy/migration.sql', 'SELECT 1;\n'],
+  ['server/prisma/migrations/20261217120000_org_lifecycle_deletion_reassignment/migration.sql', 'SELECT 1;\n'],
+  ['server/prisma/migrations/20261217130000_org_lifecycle_audit_remediation/migration.sql', 'SELECT 1;\n'],
+  ['server/prisma/migrations/20261217140000_workshop_import_system/migration.sql', 'SELECT 1;\n'],
   ['client/index.html', '<html></html>\n'],
   ['client/package.json', '{}\n'],
   ['client/package-lock.json', '{}\n'],
@@ -99,6 +104,11 @@ test('CI and archive allow only the listed release migrations', () => {
   assert.equal(workflowAllowed.includes('20261208010000_profile_call_origin'), true);
   assert.equal(workflowAllowed.includes('20261213000000_ownership_transfer_and_fleet_lifecycle'), true);
   assert.equal(workflowAllowed.includes('20261213010000_ro_import_ownership_pending_queue'), true);
+  assert.equal(workflowAllowed.includes('20261216000000_per_gm_vehicle_lifecycle'), true);
+  assert.equal(workflowAllowed.includes('20261217000000_organizational_hierarchy'), true);
+  assert.equal(workflowAllowed.includes('20261217120000_org_lifecycle_deletion_reassignment'), true);
+  assert.equal(workflowAllowed.includes('20261217130000_org_lifecycle_audit_remediation'), true);
+  assert.equal(workflowAllowed.includes('20261217140000_workshop_import_system'), true);
   assert.equal(workflowAllowed.some((migration) => excluded.includes(migration)), false);
   assert.deepEqual(
     readdirSync(new URL('../../server/prisma/migrations', import.meta.url), { withFileTypes: true })
@@ -187,6 +197,11 @@ test('extracts the complete expected release tree using fixed safe modes', async
         'server/prisma/migrations/20261208010000_profile_call_origin/migration.sql',
         'server/prisma/migrations/20261213000000_ownership_transfer_and_fleet_lifecycle/migration.sql',
         'server/prisma/migrations/20261213010000_ro_import_ownership_pending_queue/migration.sql',
+        'server/prisma/migrations/20261216000000_per_gm_vehicle_lifecycle/migration.sql',
+        'server/prisma/migrations/20261217000000_organizational_hierarchy/migration.sql',
+        'server/prisma/migrations/20261217120000_org_lifecycle_deletion_reassignment/migration.sql',
+        'server/prisma/migrations/20261217130000_org_lifecycle_audit_remediation/migration.sql',
+        'server/prisma/migrations/20261217140000_workshop_import_system/migration.sql',
         'server/prisma/migrations/migration_lock.toml',
       ].sort(),
     );
@@ -217,6 +232,11 @@ test('rejects missing required migrations and unapproved candidate files', async
       '20261208010000_profile_call_origin',
       '20261213000000_ownership_transfer_and_fleet_lifecycle',
       '20261213010000_ro_import_ownership_pending_queue',
+      '20261216000000_per_gm_vehicle_lifecycle',
+      '20261217000000_organizational_hierarchy',
+      '20261217120000_org_lifecycle_deletion_reassignment',
+      '20261217130000_org_lifecycle_audit_remediation',
+      '20261217140000_workshop_import_system',
     ]) {
       const archive = path.join(root, `${migration}.tar.gz`);
       const stage = path.join(root, migration);
@@ -371,6 +391,11 @@ test('rejects modified migration contents against RELEASE_MIGRATION_SHA256', asy
     const badManifest = [
       `${'0'.repeat(64)}  server/prisma/migrations/20261213000000_ownership_transfer_and_fleet_lifecycle/migration.sql`,
       `${'0'.repeat(64)}  server/prisma/migrations/20261213010000_ro_import_ownership_pending_queue/migration.sql`,
+      `${'0'.repeat(64)}  server/prisma/migrations/20261216000000_per_gm_vehicle_lifecycle/migration.sql`,
+      `${'0'.repeat(64)}  server/prisma/migrations/20261217000000_organizational_hierarchy/migration.sql`,
+      `${'0'.repeat(64)}  server/prisma/migrations/20261217120000_org_lifecycle_deletion_reassignment/migration.sql`,
+      `${'0'.repeat(64)}  server/prisma/migrations/20261217130000_org_lifecycle_audit_remediation/migration.sql`,
+      `${'0'.repeat(64)}  server/prisma/migrations/20261217140000_workshop_import_system/migration.sql`,
     ].join('\n') + '\n';
     writeFileSync(archive, makeArchive([...requiredFiles, ['RELEASE_MIGRATION_SHA256', badManifest]]));
 

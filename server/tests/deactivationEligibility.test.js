@@ -33,20 +33,20 @@ test('approval remains unavailable pending database-level safety verification', 
 test('excludes linked and unlinked inactive VINs without rewriting historical eligibility', async () => {
   const deactivatedAt = new Date('2026-06-15T00:00:00.000Z');
   const rows = [
-    { id: 'linked', vehicle: { physicalVehicle: { deactivatedAt } } },
-    { id: 'unlinked', vin: ' vin-inactive ' },
-    { id: 'active', vin: 'VIN-ACTIVE' },
+    { id: 'linked', ccmId: 'ccm-a', vehicle: { deactivatedAt } },
+    { id: 'unlinked', ccmId: 'ccm-a', vin: ' vin-inactive ' },
+    { id: 'active', ccmId: 'ccm-a', vin: 'VIN-ACTIVE' },
   ];
-  const db = { physicalVehicle: { findMany: async ({ where }) => (
+  const db = { vehicle: { findMany: async ({ where }) => (
     !where.deactivatedAt.lte || where.deactivatedAt.lte >= deactivatedAt
-      ? [{ vin: 'VIN-INACTIVE' }] : []
+      ? [{ ccmId: 'ccm-a', vin: 'VIN-INACTIVE' }] : []
   ) } };
   assert.deepEqual((await activeMasterRows(rows, db)).map(({ id }) => id), ['active']);
   assert.deepEqual((await activeMasterRows(rows, db, new Date('2026-06-01T00:00:00.000Z'))).map(({ id }) => id), ['linked', 'unlinked', 'active']);
   assert.deepEqual((await activeMasterRows(rows, db, deactivatedAt)).map(({ id }) => id), ['active']);
 });
 
-test('callable-vehicle guard locks and rechecks the authoritative physical status', async () => {
+test('callable-vehicle guard locks and rechecks the authoritative GM vehicle status', async () => {
   const locks = [];
   let where;
   const transaction = {
@@ -57,7 +57,7 @@ test('callable-vehicle guard locks and rechecks the authoritative physical statu
   assert.equal(await lockCallableVehicle(transaction, { id: 'v', ccmId: 'team', physicalVehicleId: 'p' }), false);
   assert.deepEqual(locks, ['team', 'p']);
   assert.equal(where.status, 'ACTIVE');
-  assert.deepEqual(where.physicalVehicle, { is: { deactivatedAt: null } });
+  assert.equal(where.deactivatedAt, null);
 });
 
 test('ticket APIs deny administrator access and preserve role-scoped paginated search', async (t) => {

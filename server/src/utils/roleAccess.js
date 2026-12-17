@@ -1,3 +1,5 @@
+import { getAttachedGmCcmIds, getCcmPartitionIds } from './gmScope.js';
+
 export const ROLE_PRIORITY = {
   Admin: 4,
   GM: 3,
@@ -37,15 +39,21 @@ export function canAccessRecord(actor, record = {}) {
 
   const role = toRoleName(actor.role);
 
-  if (role === 'Admin' || role === 'GM') {
+  if (role === 'Admin' || role === 'ADMIN') {
     return true;
   }
 
-  if (role === 'CCM') {
-    const actorCcmId = String(actor.ccmId || '').trim();
-    const recordCcmId = record.ccmId || record.ownerCcmId;
+  if (role === 'GM') {
+    const ccmIds = getAttachedGmCcmIds(actor);
+    const recordCcmId = record.ccmId || record.ownerCcmId || record.submittedCcmId;
+    return Boolean(ccmIds?.length && recordCcmId && ccmIds.includes(String(recordCcmId)));
+  }
 
-    return Boolean(actorCcmId && recordCcmId && String(actorCcmId) === String(recordCcmId));
+  if (role === 'CCM') {
+    const ccmIds = getCcmPartitionIds(actor);
+    const recordCcmId = record.ccmId || record.ownerCcmId || record.submittedCcmId;
+
+    return Boolean(ccmIds.length && recordCcmId && ccmIds.includes(String(recordCcmId)));
   }
 
   if (role === 'CRE') {
@@ -63,8 +71,14 @@ export function canAccessRecord(actor, record = {}) {
 export function canViewMasterCallList(actor) {
   const role = toRoleName(actor?.role);
 
-  if (role === 'Admin' || role === 'GM') {
+  if (role === 'Admin' || role === 'ADMIN') {
     return true;
+  }
+
+  if (role === 'GM') {
+    const ccmIds = getAttachedGmCcmIds(actor);
+    const recordCcmId = record.ccmId || record.ownerCcmId || record.submittedCcmId;
+    return Boolean(ccmIds?.length && recordCcmId && ccmIds.includes(String(recordCcmId)));
   }
 
   if (role === 'CCM') {

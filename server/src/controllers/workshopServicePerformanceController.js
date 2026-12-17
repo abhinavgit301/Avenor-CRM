@@ -1,5 +1,6 @@
 import { prisma } from '../config/prisma.js';
 import { classifyMasterRepairType } from '../utils/repairTypes.js';
+import { assertGmCcmAccess, getCcmPartitionIds, resolveCcmScopeIds, resolveFranchiseScope, resolveWorkshopScope } from '../utils/gmScope.js';
 
 const SERVICE_CATEGORIES = ['Free Service', 'Paid Service', 'Accidental Repair', 'Running Repair', 'Others'];
 
@@ -18,7 +19,7 @@ function parseMonth(value) {
 
 export { SERVICE_CATEGORIES, getServiceCategory, parseMonth };
 
-export async function queryWorkshopServiceData({ startMonth, endMonth, serviceType = 'All', ccmId = null }) {
+export async function queryWorkshopServiceData({ startMonth, endMonth, serviceType = 'All', ccmId = null, ccmIds = null }) {
   const start = parseMonth(startMonth);
   const end = parseMonth(endMonth);
   if (!start || !end) return null;
@@ -28,35 +29,51 @@ export async function queryWorkshopServiceData({ startMonth, endMonth, serviceTy
   const monthCount = (end.year - start.year) * 12 + end.month - start.month + 1;
   if (endDateExclusive <= startDate || monthCount > 122) return null;
 
-  const [visits, historyCount, undatedHistoryCount] = await Promise.all([
-    ccmId
-      ? prisma.$queryRaw`
-        SELECT
-          EXTRACT(YEAR FROM "visitDate")::int AS "year",
-          EXTRACT(MONTH FROM "visitDate")::int AS "month",
-          EXTRACT(DAY FROM "visitDate")::int AS "day",
-          "importedDetails"->>'workType' AS "workType",
-          COUNT(*)::int AS "count"
-        FROM workshop_visits
-        WHERE "visitDate" >= ${startDate} AND "visitDate" < ${endDateExclusive} AND "ccmId" = ${ccmId}
-        GROUP BY 1, 2, 3, 4
-        ORDER BY 1, 2, 3
-      `
-      : prisma.$queryRaw`
-        SELECT
-          EXTRACT(YEAR FROM "visitDate")::int AS "year",
-          EXTRACT(MONTH FROM "visitDate")::int AS "month",
-          EXTRACT(DAY FROM "visitDate")::int AS "day",
-          "importedDetails"->>'workType' AS "workType",
-          COUNT(*)::int AS "count"
-        FROM workshop_visits
-        WHERE "visitDate" >= ${startDate} AND "visitDate" < ${endDateExclusive}
-        GROUP BY 1, 2, 3, 4
-        ORDER BY 1, 2, 3
-      `,
-    prisma.workshopVisit.count({ where: ccmId ? { ccmId } : {} }),
-    prisma.workshopVisit.count({ where: { visitDate: null, ...(ccmId ? { ccmId } : {}) } }),
-  ]);
+  const effectiveCcmIds = ccmId ? [ccmId] : (Array.isArray(ccmIds) ? ccmIds : null);
+  const [visits, historyCount, undatedHistoryCount] = effectiveCcmIds && effectiveCcmIds.length === 0
+    ? [[], 0, 0]
+    : await Promise.all([
+      ccmId
+        ? prisma.$queryRaw`
+          SELECT
+            EXTRACT(YEAR FROM "visitDate")::int AS "year",
+            EXTRACT(MONTH FROM "visitDate")::int AS "month",
+            EXTRACT(DAY FROM "visitDate")::int AS "day",
+            "importedDetails"->>'workType' AS "workType",
+            COUNT(*)::int AS "count"
+          FROM workshop_visits
+          WHERE "visitDate" >= ${startDate} AND "visitDate" < ${endDateExclusive} AND "ccmId" = ${ccmId}
+          GROUP BY 1, 2, 3, 4
+          ORDER BY 1, 2, 3
+        `
+        : effectiveCcmIds
+          ? prisma.$queryRaw`
+            SELECT
+              EXTRACT(YEAR FROM "visitDate")::int AS "year",
+              EXTRACT(MONTH FROM "visitDate")::int AS "month",
+              EXTRACT(DAY FROM "visitDate")::int AS "day",
+              "importedDetails"->>'workType' AS "workType",
+              COUNT(*)::int AS "count"
+            FROM workshop_visits
+            WHERE "visitDate" >= ${startDate} AND "visitDate" < ${endDateExclusive} AND "ccmId" = ANY(${effectiveCcmIds}::text[])
+            GROUP BY 1, 2, 3, 4
+            ORDER BY 1, 2, 3
+          `
+          : prisma.$queryRaw`
+            SELECT
+              EXTRACT(YEAR FROM "visitDate")::int AS "year",
+              EXTRACT(MONTH FROM "visitDate")::int AS "month",
+              EXTRACT(DAY FROM "visitDate")::int AS "day",
+              "importedDetails"->>'workType' AS "workType",
+              COUNT(*)::int AS "count"
+            FROM workshop_visits
+            WHERE "visitDate" >= ${startDate} AND "visitDate" < ${endDateExclusive}
+            GROUP BY 1, 2, 3, 4
+            ORDER BY 1, 2, 3
+          `,
+      prisma.workshopVisit.count({ where: effectiveCcmIds ? { ccmId: { in: effectiveCcmIds } } : {} }),
+      prisma.workshopVisit.count({ where: { visitDate: null, ...(effectiveCcmIds ? { ccmId: { in: effectiveCcmIds } } : {}) } }),
+    ]);
 
   const months = Array.from({ length: monthCount }, (_, index) => {
     const date = new Date(start.year, start.month - 1 + index, 1);
@@ -117,10 +134,59 @@ export async function getWorkshopServicePerformance(req, res) {
   }
 
   const role = String(req.user?.role || '').toUpperCase();
-  // A CCM only ever sees their own team's service volume; GM/Admin may optionally filter to one team.
-  const ccmId = role === 'CCM' ? String(req.user.ccmId || '').trim() : String(req.query.ccmId || '').trim() || null;
-  if (role === 'CCM' && !ccmId) {
-    return res.status(403).json({ message: 'A CCM assignment is required to view workshop performance.' });
+  const franchiseId = String(req.query.franchiseId || '').trim();
+  const workshopId = String(req.query.workshopId || '').trim();
+  let ccmPartitionIds = [];
+  if (role === 'CCM') {
+    ccmPartitionIds = getCcmPartitionIds(req.user);
+    if (!ccmPartitionIds.length) {
+      ccmPartitionIds = await resolveCcmScopeIds(req.user);
+    }
+    if (ccmPartitionIds.length === 0) {
+      return res.status(403).json({ message: 'A CCM assignment is required to view workshop performance.' });
+    }
+  }
+
+  let scopedPartitionIds = null;
+  if (franchiseId) {
+    const fScope = await resolveFranchiseScope(franchiseId, req.user);
+    if (!fScope.allowed) {
+      return res.status(fScope.status || 403).json({ message: fScope.error });
+    }
+    scopedPartitionIds = fScope.partitionIds;
+  }
+  if (workshopId) {
+    const wScope = await resolveWorkshopScope(workshopId, req.user);
+    if (!wScope.allowed) {
+      return res.status(wScope.status || 403).json({ message: wScope.error });
+    }
+    scopedPartitionIds = scopedPartitionIds
+      ? scopedPartitionIds.filter((id) => wScope.partitionIds.includes(id))
+      : wScope.partitionIds;
+  }
+
+  const requestedCcmId = String(req.query.ccmId || '').trim() || null;
+  if (scopedPartitionIds && requestedCcmId && !scopedPartitionIds.includes(requestedCcmId)) {
+    return res.status(403).json({ message: 'You are not permitted to access this CCM team.' });
+  }
+
+  // A CCM sees their own Workshop/team partitions; GM/Admin may optionally filter by franchise, workshop, or team.
+  const ccmId = role === 'CCM'
+    ? (requestedCcmId && ccmPartitionIds.includes(requestedCcmId)
+      ? requestedCcmId
+      : (ccmPartitionIds.length === 1 ? ccmPartitionIds[0] : null))
+    : requestedCcmId;
+  let gmCcmIds = role === 'CCM' && !ccmId ? ccmPartitionIds : scopedPartitionIds;
+  if (role === 'GM') {
+    const gmAccess = await assertGmCcmAccess(req.user, ccmId || '');
+    if (!gmAccess.allowed) {
+      return res.status(403).json({ message: gmAccess.error });
+    }
+    if (!ccmId) {
+      gmCcmIds = scopedPartitionIds
+        ? gmAccess.ccmIds.filter((id) => scopedPartitionIds.includes(id))
+        : gmAccess.ccmIds;
+    }
   }
 
   const result = await queryWorkshopServiceData({
@@ -128,6 +194,7 @@ export async function getWorkshopServicePerformance(req, res) {
     endMonth: req.query.endMonth,
     serviceType,
     ccmId,
+    ccmIds: gmCcmIds,
   });
 
   if (!result) {

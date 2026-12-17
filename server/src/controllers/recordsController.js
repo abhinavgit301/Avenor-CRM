@@ -6,6 +6,17 @@ import { appointmentVisibilityWhere } from '../utils/appointmentAccess.js';
 import { evaluateRepairOrderRow } from '../utils/businessRules.js';
 import { creCustomerWhere, creVehicleWhere, workshopVisitVisibilityWhere } from '../utils/creAccess.js';
 import { normalizeVin } from '../utils/roleAccess.js';
+import {
+  assertGmCcmAccess,
+  ccmIdFilter,
+  findGmVehicleLifecycleBlock,
+  getAttachedGmCcmIds,
+  getCcmPartitionIds,
+  gmCcmWhere,
+  resolveCcmScopeIds,
+  resolveGmCcmIds,
+  resolveGmWorkshopIds,
+} from '../utils/gmScope.js';
 import { addMonths, classifyServiceDue, dueCohortServiceDateRanges, getYearlyDueDate, parseStoredDate } from '../utils/serviceDue.js';
 import {
   normalizeSaleDate,
@@ -82,7 +93,7 @@ export async function attachLastCallsToRecords(records, user, db = prisma) {
   if (!vehicleIds.length) return records;
   const role = normalizeRole(user?.role);
   const visibility = role === 'CCM'
-    ? { ccmId: user?.ccmId || 'no-access' }
+    ? { ccmId: ccmIdFilter(getCcmPartitionIds(user)) }
     : role === 'CRE'
       ? { ccmId: user?.ccmId || 'no-access' }
       : ['Admin', 'GM'].includes(role)
@@ -245,21 +256,35 @@ function linkedVehicleCcmWhere(ccmId) {
 export function getVisibilityWhere(user) {
   const role = normalizeRole(user?.role);
 
-  if (role === 'ADMIN' || role === 'GM') {
+  if (role === 'ADMIN') {
     return {};
+  }
+
+  if (role === 'GM') {
+    const ccmIds = getAttachedGmCcmIds(user);
+    if (!ccmIds?.length) return { id: 'no-access' };
+    return {
+      ccmId: { in: ccmIds },
+      OR: [
+        { vehicleId: null },
+        { vehicle: { is: { ccmId: { in: ccmIds } } } },
+      ],
+    };
   }
 
   const ccmId = user?.ccmId || 'no-access';
 
   if (role === 'CCM') {
-    return { ccmId, ...linkedVehicleCcmWhere(ccmId) };
+    const ccmFilter = ccmIdFilter(getCcmPartitionIds(user));
+    return { ccmId: ccmFilter, ...linkedVehicleCcmWhere(ccmFilter) };
   }
 
   if (role === 'CRE') {
+    const hasWorkshop = Boolean(user?.workshopId);
     return {
-      ccmId,
+      ...(hasWorkshop ? {} : { ccmId }),
       ownerUserId: user?.id || 'no-access',
-      ...linkedVehicleCcmWhere(ccmId),
+      ...(hasWorkshop ? {} : linkedVehicleCcmWhere(ccmId)),
     };
   }
 
@@ -269,17 +294,17 @@ export function getVisibilityWhere(user) {
 export async function resolveMasterCallListVisibility(user, requestedCcmId = '', database = prisma) {
   const role = normalizeRole(user?.role);
   if (role === 'ADMIN') return { where: requestedCcmId ? { ccmId: requestedCcmId } : {} };
+  if (role === 'CCM') {
+    const ccmIds = getCcmPartitionIds(user);
+    if (requestedCcmId && !ccmIds.includes(requestedCcmId)) {
+      return { error: 'You are not permitted to view this CCM team.' };
+    }
+    if (requestedCcmId) return { where: { ccmId: requestedCcmId } };
+    return { where: ccmIds.length ? { ccmId: ccmIdFilter(ccmIds) } : { id: 'no-access' } };
+  }
   if (role !== 'GM') return { where: getVisibilityWhere(user) };
 
-  const teams = await database.user.findMany({
-    where: {
-      role: 'CCM',
-      status: 'active',
-      OR: [{ gmId: user?.id || 'no-access' }, { gmId: null }],
-    },
-    select: { ccmId: true },
-  });
-  const allowedCcmIds = teams.map(({ ccmId }) => ccmId).filter(Boolean);
+  const allowedCcmIds = await resolveGmCcmIds(user, database);
   if (requestedCcmId && !allowedCcmIds.includes(requestedCcmId)) {
     return { error: 'You are not permitted to view this CCM team.' };
   }
@@ -289,7 +314,7 @@ export async function resolveMasterCallListVisibility(user, requestedCcmId = '',
 
 export function operationalReadScope(user) {
   const role = normalizeRole(user?.role);
-  if (role === 'ADMIN' || role === 'GM') {
+  if (role === 'ADMIN') {
     return {
       customer: {},
       vehicle: {},
@@ -301,48 +326,75 @@ export function operationalReadScope(user) {
       allocation: {},
     };
   }
+  if (role === 'GM') {
+    const ccmIds = getAttachedGmCcmIds(user);
+    const hasTeams = Boolean(ccmIds?.length);
+    const ccmInScope = hasTeams ? { ccmId: { in: ccmIds } } : { id: 'no-access' };
+    const linkedScope = hasTeams
+      ? {
+        ccmId: { in: ccmIds },
+        OR: [
+          { vehicleId: null, customer: { is: { ccmId: { in: ccmIds } } } },
+          { vehicle: { is: { ccmId: { in: ccmIds } } } },
+        ],
+      }
+      : { id: 'no-access' };
+    return {
+      customer: hasTeams
+        ? { OR: [{ ccmId: { in: ccmIds } }, { vehicles: { some: { ccmId: { in: ccmIds } } } }] }
+        : { id: 'no-access' },
+      vehicle: ccmInScope,
+      call: linkedScope,
+      appointment: appointmentVisibilityWhere(user),
+      followUp: linkedScope,
+      importBatch: ccmInScope,
+      vinConflict: hasTeams ? { targetCcmId: { in: ccmIds } } : { id: 'no-access' },
+      allocation: ccmInScope,
+    };
+  }
   if (role === 'CCM') {
-    const ccmId = user?.ccmId || 'no-access';
+    const ccmFilter = ccmIdFilter(getCcmPartitionIds(user));
     const customer = {
-      OR: [{ ccmId }, { vehicles: { some: { ccmId } } }],
+      OR: [{ ccmId: ccmFilter }, { vehicles: { some: { ccmId: ccmFilter } } }],
     };
     return {
       customer,
-      vehicle: { ccmId },
+      vehicle: { ccmId: ccmFilter },
       call: {
-        ccmId,
+        ccmId: ccmFilter,
         OR: [
-          { vehicleId: null, customer: { is: { ccmId } } },
-          { vehicle: { is: { ccmId } } },
+          { vehicleId: null, customer: { is: { ccmId: ccmFilter } } },
+          { vehicle: { is: { ccmId: ccmFilter } } },
         ],
       },
       appointment: appointmentVisibilityWhere(user),
       followUp: {
-        ccmId,
+        ccmId: ccmFilter,
         OR: [
-          { vehicleId: null, customer: { is: { ccmId } } },
-          { vehicle: { is: { ccmId } } },
+          { vehicleId: null, customer: { is: { ccmId: ccmFilter } } },
+          { vehicle: { is: { ccmId: ccmFilter } } },
         ],
       },
-      importBatch: { ccmId },
-      vinConflict: { targetCcmId: ccmId },
-      allocation: { ccmId },
+      importBatch: { ccmId: ccmFilter },
+      vinConflict: { targetCcmId: ccmFilter },
+      allocation: { ccmId: ccmFilter },
     };
   }
   if (role === 'CRE') {
     const ccmId = user?.ccmId || 'no-access';
+    const hasWorkshop = Boolean(user?.workshopId);
     const customer = creCustomerWhere(user);
     const linkedVehicle = {
       OR: [
         { vehicleId: null },
-        { vehicle: { is: { ccmId, ...creVehicleWhere(user) } } },
+        { vehicle: { is: { ...(hasWorkshop ? {} : { ccmId }), ...creVehicleWhere(user) } } },
       ],
     };
     return {
       customer,
-      vehicle: { ccmId, ...creVehicleWhere(user) },
+      vehicle: { ...(hasWorkshop ? {} : { ccmId }), ...creVehicleWhere(user) },
       call: {
-        ccmId,
+        ...(hasWorkshop ? {} : { ccmId }),
         createdById: user?.id || 'no-access',
         callSource: { in: allowedServiceSources(user) },
         customer: { is: customer },
@@ -350,14 +402,14 @@ export function operationalReadScope(user) {
       },
       appointment: appointmentVisibilityWhere(user),
       followUp: {
-        ccmId,
+        ...(hasWorkshop ? {} : { ccmId }),
         source: { in: allowedServiceSources(user) },
         customer: { is: customer },
         AND: [linkedVehicle],
       },
       importBatch: { importedByUserId: user?.id || 'no-access' },
       vinConflict: { targetCcmId: ccmId },
-      allocation: { ccmId, creId: user?.id || 'no-access' },
+      allocation: { ...(hasWorkshop ? {} : { ccmId }), creId: user?.id || 'no-access' },
     };
   }
   const denied = { id: 'no-access' };
@@ -447,14 +499,31 @@ async function loadDashboardSummary(req, res) {
     ...scope.followUp,
     status: 'pending',
   }, user));
+  const gmCcmIds = role === 'GM' ? (getAttachedGmCcmIds(user) ?? await resolveGmCcmIds(user, prisma)) : null;
+  const ccmScopeIds = role === 'CCM'
+    ? (getAttachedGmCcmIds(user) ?? await resolveCcmScopeIds(user, prisma))
+    : null;
   const fleetCountPromise = role === 'CRE'
     ? countActiveCreFleet(prisma, user.id, user.ccmId)
     : role === 'CCM'
-      ? countActiveCcmFleet(prisma, user.ccmId)
-      : countActiveWorkshopFleet(prisma);
-  const physicalFleetCountPromise = ['GM', 'ADMIN'].includes(role)
+      ? (ccmScopeIds.length
+        ? countActiveFleetByCcmIds(prisma, ccmScopeIds).then((map) => [...map.values()].reduce((sum, count) => sum + count, 0))
+        : Promise.resolve(0))
+      : role === 'GM'
+        ? (gmCcmIds.length
+          ? countActiveFleetByCcmIds(prisma, gmCcmIds).then((map) => [...map.values()].reduce((sum, count) => sum + count, 0))
+          : Promise.resolve(0))
+        : countActiveWorkshopFleet(prisma);
+  const physicalFleetCountPromise = role === 'ADMIN'
     ? countWorkshopPhysicalFleet(prisma)
-    : Promise.resolve(null);
+    : role === 'GM'
+      ? (gmCcmIds.length
+        ? prisma.vehicle.groupBy({
+          by: ['physicalVehicleId'],
+          where: { status: 'ACTIVE', ccmId: { in: gmCcmIds } },
+        }).then((rows) => rows.length)
+        : Promise.resolve(0))
+      : Promise.resolve(null);
 
   const [
     totalCustomers,
@@ -650,20 +719,31 @@ async function loadDashboardSummary(req, res) {
   }
 
   if (role === 'CCM') {
-    const ccmId = user.ccmId || 'no-access';
+    const partitionIds = ccmScopeIds?.length ? ccmScopeIds : (user.ccmId ? [user.ccmId] : []);
+    const partitionFilter = ccmIdFilter(partitionIds);
+    const creWorkshopFilter = user.workshopId
+      ? {
+        OR: [
+          ...(partitionIds.length
+            ? [{ ccmId: partitionFilter, OR: [{ workshopId: null }, { workshopId: user.workshopId }] }]
+            : []),
+          { ccmId: null, workshopId: user.workshopId },
+        ],
+      }
+      : { ccmId: partitionFilter };
     const [cres, freeServiceCres, teamAppointments, pendingAllocationsCount, teamFollowUpsCount] = await Promise.all([
       prisma.user.findMany({
-        where: { role: 'CRE', status: 'active', ccmId },
-        select: { id: true, name: true },
+        where: { role: 'CRE', status: 'active', ...creWorkshopFilter },
+        select: { id: true, name: true, ccmId: true },
         orderBy: { name: 'asc' },
       }),
       prisma.user.findMany({
-        where: { role: 'FREE_SERVICE_CRE', status: 'active', ccmId },
-        select: { id: true, name: true },
+        where: { role: 'FREE_SERVICE_CRE', status: 'active', ...creWorkshopFilter },
+        select: { id: true, name: true, ccmId: true },
         orderBy: { name: 'asc' },
       }),
       prisma.appointment.findMany({
-        where: { ...scope.appointment, ccmId, scheduledAt: { gte: dayRange.start, lt: dayRange.end } },
+        where: { ...scope.appointment, ccmId: partitionFilter, scheduledAt: { gte: dayRange.start, lt: dayRange.end } },
         include: {
           customer: { select: { id: true, fullName: true, mobileNumber: true } },
           vehicle: { select: { id: true, vin: true, model: true, registrationNumber: true } },
@@ -673,12 +753,13 @@ async function loadDashboardSummary(req, res) {
       }),
       prisma.masterCallList.count({
         where: {
-          ccmId,
+          ccmId: partitionFilter,
           ownerUserId: null,
           vehicle: {
             is: {
               status: 'ACTIVE',
-              physicalVehicle: { is: { deactivatedAt: null, transferStatus: { not: 'PENDING' } } },
+              deactivatedAt: null,
+              transferStatus: { not: 'PENDING' },
             },
           },
         },
@@ -689,12 +770,15 @@ async function loadDashboardSummary(req, res) {
 
     const creIds = cres.map((c) => c.id);
     const prevDayRange = workshopDayRange(now, -1);
+    const singlePartitionCcmId = partitionIds.length === 1 && cres.every((c) => c.ccmId === partitionIds[0])
+      ? partitionIds[0]
+      : null;
     const [todayCounts, prevCounts] = await Promise.all([
       getCreCallCountsForScope({
         creIds,
         start: dayRange.start,
         end: dayRange.end,
-        ccmId,
+        ccmId: singlePartitionCcmId,
         kind: 'TEAM',
         scopeWhere: scope.call,
       }),
@@ -702,7 +786,7 @@ async function loadDashboardSummary(req, res) {
         creIds,
         start: prevDayRange.start,
         end: prevDayRange.end,
-        ccmId,
+        ccmId: singlePartitionCcmId,
         kind: 'TEAM',
         scopeWhere: scope.call,
       }),
@@ -741,13 +825,34 @@ async function loadDashboardSummary(req, res) {
   }
 
   if (role === 'GM') {
-    const ccms = await prisma.user.findMany({
-      where: { role: 'CCM', status: 'active', ...(user.id ? { OR: [{ gmId: user.id }, { gmId: null }] } : {}) },
-      select: { id: true, name: true, ccmId: true },
-      orderBy: { name: 'asc' },
-    });
+    const gmId = user.id || 'no-access';
+    const [ccms, gmWorkshops, deletedCcms] = await Promise.all([
+      prisma.user.findMany({
+        where: { role: 'CCM', status: 'active', gmId, ccmId: { not: null } },
+        select: { id: true, name: true, ccmId: true, workshopId: true },
+        orderBy: { name: 'asc' },
+      }),
+      typeof prisma?.workshop?.findMany === 'function'
+        ? prisma.workshop.findMany({
+          where: { gmUserId: gmId },
+          select: { id: true, name: true, operationalCcmId: true, status: true },
+          orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        }).catch(() => [])
+        : Promise.resolve([]),
+      typeof prisma?.deletedUserIdentity?.findMany === 'function'
+        ? prisma.deletedUserIdentity.findMany({
+          where: { role: 'CCM', gmId, ccmId: { not: null } },
+          select: { ccmId: true, workshopId: true },
+        }).catch(() => [])
+        : Promise.resolve([]),
+    ]);
 
-    const ccmIds = [...new Set(ccms.map((ccm) => ccm.ccmId).filter(Boolean))];
+    const gmWorkshopIds = gmWorkshops.map((w) => w.id);
+    const ccmIds = [...new Set([
+      ...(gmCcmIds || []),
+      ...ccms.map((ccm) => ccm.ccmId).filter(Boolean),
+      ...gmWorkshops.map((w) => w.operationalCcmId).filter(Boolean),
+    ])];
     const [
       todayCallsTotal,
       todayPickedUpTotal,
@@ -755,11 +860,14 @@ async function loadDashboardSummary(req, res) {
       activeCresAllTeams,
       activeFleetByTeam,
       apptsByTeam,
+      callsByTeam,
+      pickedUpByTeam,
       todayAppointments,
     ] = await Promise.all([
-      prisma.callLog.count({ where: { createdAt: { gte: dayRange.start, lt: dayRange.end }, callSource: { not: 'WARRANTY' } } }),
+      prisma.callLog.count({ where: { ...scope.call, createdAt: { gte: dayRange.start, lt: dayRange.end }, callSource: { not: 'WARRANTY' } } }),
       prisma.callLog.count({
         where: {
+          ...scope.call,
           createdAt: { gte: dayRange.start, lt: dayRange.end },
           callSource: { not: 'WARRANTY' },
           outcome: { in: ['CONTACTED', 'CALLBACK', 'NOT_INTERESTED', 'APPOINTMENT_SET', 'FOLLOW_UP_LATER', 'OTHER', 'ALREADY_SERVICED'] },
@@ -767,13 +875,24 @@ async function loadDashboardSummary(req, res) {
       }),
       prisma.appointment.groupBy({
         by: ['status'],
-        where: { scheduledAt: { gte: dayRange.start, lt: dayRange.end } },
+        where: { ...scope.appointment, scheduledAt: { gte: dayRange.start, lt: dayRange.end } },
         _count: { _all: true },
       }),
-      ccmIds.length
+      ccmIds.length || gmWorkshopIds.length
         ? prisma.user.findMany({
-          where: { role: 'CRE', status: 'active', ccmId: { in: ccmIds } },
-          select: { id: true, ccmId: true },
+          where: {
+            role: 'CRE',
+            status: 'active',
+            ...(gmWorkshopIds.length
+              ? {
+                OR: [
+                  ...(ccmIds.length ? [{ ccmId: { in: ccmIds }, OR: [{ workshopId: null }, { workshopId: { in: gmWorkshopIds } }] }] : []),
+                  { ccmId: null, workshopId: { in: gmWorkshopIds } },
+                ],
+              }
+              : { ccmId: { in: ccmIds } }),
+          },
+          select: { id: true, ccmId: true, workshopId: true },
         })
         : Promise.resolve([]),
       countActiveFleetByCcmIds(prisma, ccmIds),
@@ -784,8 +903,27 @@ async function loadDashboardSummary(req, res) {
           _count: { _all: true },
         })
         : Promise.resolve([]),
+      ccmIds.length
+        ? prisma.callLog.groupBy({
+          by: ['ccmId'],
+          where: { ccmId: { in: ccmIds }, createdAt: { gte: dayRange.start, lt: dayRange.end }, callSource: { not: 'WARRANTY' } },
+          _count: { _all: true },
+        })
+        : Promise.resolve([]),
+      ccmIds.length
+        ? prisma.callLog.groupBy({
+          by: ['ccmId'],
+          where: {
+            ccmId: { in: ccmIds },
+            createdAt: { gte: dayRange.start, lt: dayRange.end },
+            callSource: { not: 'WARRANTY' },
+            outcome: { in: ['CONTACTED', 'CALLBACK', 'NOT_INTERESTED', 'APPOINTMENT_SET', 'FOLLOW_UP_LATER', 'OTHER', 'ALREADY_SERVICED'] },
+          },
+          _count: { _all: true },
+        })
+        : Promise.resolve([]),
       prisma.appointment.findMany({
-        where: { scheduledAt: { gte: dayRange.start, lt: dayRange.end } },
+        where: { ...scope.appointment, scheduledAt: { gte: dayRange.start, lt: dayRange.end } },
         include: {
           customer: { select: { id: true, fullName: true } },
           vehicle: { select: { model: true, registrationNumber: true } },
@@ -797,13 +935,17 @@ async function loadDashboardSummary(req, res) {
     ]);
 
     const creIdsByTeam = new Map(ccmIds.map((id) => [id, []]));
-    for (const cre of activeCresAllTeams) creIdsByTeam.get(cre.ccmId)?.push(cre.id);
+    for (const cre of activeCresAllTeams) {
+      if (cre.ccmId) creIdsByTeam.get(cre.ccmId)?.push(cre.id);
+    }
     const countsByCreId = await getCreCallCounts({
       creIds: activeCresAllTeams.map((cre) => cre.id),
       start: dayRange.start,
       end: dayRange.end,
     });
     const apptsByTeamMap = new Map(apptsByTeam.map((row) => [row.ccmId, Number(row._count?._all || 0)]));
+    const callsByPartitionMap = new Map(callsByTeam.map((row) => [row.ccmId, Number(row._count?._all || 0)]));
+    const pickedUpByPartitionMap = new Map(pickedUpByTeam.map((row) => [row.ccmId, Number(row._count?._all || 0)]));
     const teamBreakdowns = ccms.map((ccm) => {
       const teamCcmId = ccm.ccmId || '';
       const teamCreIds = creIdsByTeam.get(teamCcmId) || [];
@@ -818,6 +960,7 @@ async function loadDashboardSummary(req, res) {
       return {
         id: ccm.id,
         ccmId: teamCcmId,
+        workshopId: ccm.workshopId || null,
         name: ccm.name,
         creCount: teamCreIds.length,
         vehiclesCount: activeFleetByTeam.get(teamCcmId) || 0,
@@ -827,12 +970,46 @@ async function loadDashboardSummary(req, res) {
       };
     });
 
+    const workshopBreakdowns = gmWorkshops.map((ws) => {
+      const wsPartitions = new Set();
+      if (ws.operationalCcmId) wsPartitions.add(ws.operationalCcmId);
+      for (const ccm of ccms) if (ccm.workshopId === ws.id && ccm.ccmId) wsPartitions.add(ccm.ccmId);
+      for (const del of deletedCcms) if (del.workshopId === ws.id && del.ccmId) wsPartitions.add(del.ccmId);
+      const wsCreIds = new Set(
+        activeCresAllTeams
+          .filter((cre) => (cre.workshopId === ws.id) || (cre.ccmId && wsPartitions.has(cre.ccmId)))
+          .map((cre) => cre.id),
+      );
+      let vehiclesCount = 0;
+      let appointmentsToday = 0;
+      let callsMade = 0;
+      let callsPickedUp = 0;
+      for (const pid of wsPartitions) {
+        vehiclesCount += activeFleetByTeam.get(pid) || 0;
+        appointmentsToday += apptsByTeamMap.get(pid) || 0;
+        callsMade += callsByPartitionMap.get(pid) || 0;
+        callsPickedUp += pickedUpByPartitionMap.get(pid) || 0;
+      }
+      return {
+        id: ws.id,
+        name: ws.name,
+        status: ws.status,
+        ccmCount: ccms.filter((c) => c.workshopId === ws.id).length,
+        creCount: wsCreIds.size,
+        vehiclesCount,
+        callsMade,
+        callsPickedUp,
+        appointmentsToday,
+      };
+    });
+
     summary.gm = {
       todayCallsTotal,
       todayPickedUpTotal,
       physicalFleetCount,
       appointmentStatusCounts: Object.fromEntries(appointmentStatusGroups.map((g) => [g.status, g._count._all])),
       teamBreakdowns,
+      workshopBreakdowns,
       todayAppointments: todayAppointments.map((a) => ({
         id: a.id,
         customer: a.customer?.fullName || a.customerName,
@@ -845,18 +1022,22 @@ async function loadDashboardSummary(req, res) {
   }
 
   if (role === 'ADMIN') {
-    const [allUsers, recentBatches, recentAuditLogs] = await Promise.all([
-      prisma.user.findMany({ select: { role: true, status: true } }),
+    const [allUsers, recentBatches, franchises, workshops, deletedCcms] = await Promise.all([
+      prisma.user.findMany({ select: { id: true, name: true, role: true, status: true, ccmId: true, workshopId: true, franchiseId: true } }),
       prisma.importBatch.findMany({
         orderBy: { createdAt: 'desc' },
         take: 5,
-        select: { id: true, fileName: true, totalRows: true, createdRows: true, appendedRows: true, skippedRows: true, rejectedRows: true, flaggedRows: true, status: true, createdAt: true },
+        select: { id: true, fileName: true, ccmId: true, totalRows: true, createdRows: true, appendedRows: true, skippedRows: true, rejectedRows: true, flaggedRows: true, status: true, createdAt: true },
       }),
-      prisma.auditLog.findMany({
-        orderBy: { createdAt: 'desc' },
-        take: 8,
-        include: { user: { select: { name: true, username: true } } },
-      }),
+      typeof prisma?.franchise?.findMany === 'function'
+        ? prisma.franchise.findMany({ select: { id: true, name: true, status: true }, orderBy: [{ name: 'asc' }, { id: 'asc' }] }).catch(() => [])
+        : Promise.resolve([]),
+      typeof prisma?.workshop?.findMany === 'function'
+        ? prisma.workshop.findMany({ select: { id: true, name: true, franchiseId: true, gmUserId: true, operationalCcmId: true, status: true }, orderBy: [{ name: 'asc' }, { id: 'asc' }] }).catch(() => [])
+        : Promise.resolve([]),
+      typeof prisma?.deletedUserIdentity?.findMany === 'function'
+        ? prisma.deletedUserIdentity.findMany({ where: { role: 'CCM', ccmId: { not: null } }, select: { ccmId: true, workshopId: true } }).catch(() => [])
+        : Promise.resolve([]),
     ]);
 
     const activeUsers = allUsers.filter((u) => String(u.status || '').toLowerCase() === 'active');
@@ -884,17 +1065,67 @@ async function loadDashboardSummary(req, res) {
       ...byRole,
     };
 
+    const allPartitionIds = [...new Set([
+      ...workshops.map((w) => w.operationalCcmId).filter(Boolean),
+      ...allUsers.filter((u) => u.role === 'CCM' && u.ccmId).map((u) => u.ccmId),
+      ...deletedCcms.map((d) => d.ccmId).filter(Boolean),
+    ])];
+    const [fleetByPartition, callsByPartition] = allPartitionIds.length
+      ? await Promise.all([
+        countActiveFleetByCcmIds(prisma, allPartitionIds),
+        prisma.callLog.groupBy({
+          by: ['ccmId'],
+          where: { ccmId: { in: allPartitionIds }, createdAt: { gte: dayRange.start, lt: dayRange.end }, callSource: { not: 'WARRANTY' } },
+          _count: { _all: true },
+        }),
+      ])
+      : [new Map(), []];
+    const callsMap = new Map(callsByPartition.map((r) => [r.ccmId, Number(r._count?._all || 0)]));
+    const userById = new Map(allUsers.map((u) => [u.id, u]));
+
+    const workshopSummaries = workshops.map((ws) => {
+      const wsPartitions = new Set();
+      if (ws.operationalCcmId) wsPartitions.add(ws.operationalCcmId);
+      for (const u of allUsers) if (u.role === 'CCM' && u.workshopId === ws.id && u.ccmId) wsPartitions.add(u.ccmId);
+      for (const d of deletedCcms) if (d.workshopId === ws.id && d.ccmId) wsPartitions.add(d.ccmId);
+      let vehiclesCount = 0;
+      let callsToday = 0;
+      for (const pid of wsPartitions) {
+        vehiclesCount += fleetByPartition.get(pid) || 0;
+        callsToday += callsMap.get(pid) || 0;
+      }
+      return {
+        id: ws.id,
+        name: ws.name,
+        franchiseId: ws.franchiseId || null,
+        gmUserId: ws.gmUserId || null,
+        gmName: ws.gmUserId ? (userById.get(ws.gmUserId)?.name || 'Assigned GM') : 'Unassigned',
+        status: ws.status,
+        ccmCount: allUsers.filter((u) => u.role === 'CCM' && u.workshopId === ws.id && u.status === 'active').length,
+        creCount: allUsers.filter((u) => u.role === 'CRE' && u.workshopId === ws.id && u.status === 'active').length,
+        vehiclesCount,
+        callsToday,
+      };
+    });
+
+    const franchiseSummaries = franchises.map((f) => {
+      const fWorkshops = workshopSummaries.filter((w) => w.franchiseId === f.id);
+      return {
+        id: f.id,
+        name: f.name,
+        status: f.status,
+        gmCount: allUsers.filter((u) => u.role === 'GM' && u.franchiseId === f.id && u.status === 'active').length,
+        workshopCount: fWorkshops.length,
+        vehiclesCount: fWorkshops.reduce((sum, w) => sum + w.vehiclesCount, 0),
+        callsToday: fWorkshops.reduce((sum, w) => sum + w.callsToday, 0),
+      };
+    });
+
     summary.admin = {
       userStats,
       recentBatches,
-      recentAuditLogs: recentAuditLogs.map((log) => ({
-        id: log.id,
-        actor: log.user?.name || log.user?.username || 'System',
-        action: log.action,
-        entityType: log.entityType,
-        details: log.details,
-        createdAt: log.createdAt,
-      })),
+      franchiseSummaries,
+      workshopSummaries,
     };
   }
 
@@ -996,11 +1227,11 @@ export async function loadCallListRecords(
         serviceStatusCohort: true,
         ...(includeProfileCallStatus ? { profileServiceContactStatus: true, profileServiceStatusCohort: true } : {}),
         registrationNumber: true,
+        deactivatedAt: true,
+        transferStatus: true,
         physicalVehicleId: true,
         physicalVehicle: {
           select: {
-            deactivatedAt: true,
-            transferStatus: true,
             workshopVisits: {
               where: visitWhere,
               orderBy: latestWorkshopVisitOrderBy,
@@ -1433,7 +1664,7 @@ export async function loadCallListPageTwoPhase({
           where: { AND: [getVisibilityWhere(user), { id: { in: ids } }] },
           select: {
             id: true, vin: true, ccmId: true,
-            vehicle: { select: { id: true, customerId: true, physicalVehicle: { select: { deactivatedAt: true } } } },
+            vehicle: { select: { id: true, customerId: true, deactivatedAt: true, transferStatus: true } },
           },
         });
         for (const row of await activeMasterRows(rows, db)) {
@@ -1952,7 +2183,8 @@ async function addDuePageAppointments(records, where, now, user, db) {
         select: {
           id: true,
           customerId: true,
-          physicalVehicle: { select: { deactivatedAt: true } },
+          deactivatedAt: true,
+          transferStatus: true,
           ...upcomingAppointmentSelection(now, user),
         },
       },
@@ -2040,7 +2272,7 @@ export async function updateCallListAssignee(req, res) {
   if (reasonValidation.error) return res.status(400).json({ message: reasonValidation.error });
   const reason = reasonValidation.value;
   const entry = await prisma.masterCallList.findFirst({
-    where: { id: req.params.id, ccmId: req.user.ccmId || 'no-access' },
+    where: { id: req.params.id, ccmId: ccmIdFilter(getCcmPartitionIds(req.user)) },
     select: { id: true, ccmId: true, ownerUserId: true, vin: true, vehicle: { select: { id: true, ccmId: true } } },
   });
   if (!entry) return res.status(404).json({ message: 'Allocated customer not found.' });
@@ -2062,7 +2294,15 @@ export async function updateCallListAssignee(req, res) {
     });
     if (!currentEntry?.vehicle || currentEntry.vehicle.ccmId !== entry.ccmId) return 'ownership-conflict';
     const assignee = await transaction.user.findFirst({
-      where: { id: assigneeId, role: 'CRE', status: 'active', ccmId: entry.ccmId },
+      where: {
+        id: assigneeId,
+        role: 'CRE',
+        status: 'active',
+        OR: [
+          { ccmId: entry.ccmId },
+          ...(req.user?.workshopId ? [{ workshopId: req.user.workshopId }] : []),
+        ],
+      },
       select: { id: true, name: true },
     });
     if (!assignee) return null;
@@ -2143,10 +2383,10 @@ export async function createManualCallListEntry(req, res) {
   if (!['ADMIN', 'GM', 'CCM'].includes(role)) {
     return res.status(403).json({ message: 'You are not permitted to create workshop records.' });
   }
-  if (role === 'CCM' && requestedCcmId && requestedCcmId !== req.user.ccmId) {
+  if (role === 'CCM' && requestedCcmId && !getCcmPartitionIds(req.user).includes(requestedCcmId)) {
     return res.status(403).json({ message: 'CCM users may only create records for their authenticated CCM.' });
   }
-  const ccmId = role === 'CCM' ? String(req.user.ccmId || '').trim() : requestedCcmId;
+  const ccmId = role === 'CCM' ? (requestedCcmId || String(req.user.ccmId || '').trim()) : requestedCcmId;
   const laborCost = row.totalLaborCost == null || String(row.totalLaborCost).trim() === ''
     ? null
     : Number(row.totalLaborCost);
@@ -2195,6 +2435,12 @@ export async function createManualCallListEntry(req, res) {
 
   if (!ccmId) {
     return res.status(400).json({ message: 'Select an active CCM assignment.' });
+  }
+  if (role === 'GM') {
+    const gmAccess = await assertGmCcmAccess(req.user, ccmId);
+    if (!gmAccess.allowed) {
+      return res.status(403).json({ message: gmAccess.error });
+    }
   }
   const activeCcm = await prisma.user.findFirst({
     where: { role: 'CCM', ccmId, status: 'active' },
@@ -2267,10 +2513,11 @@ export async function createManualCallListEntry(req, res) {
       await lockCcmAllocationTeam(transaction, ccmId);
       const physicalVehicle = await findOrCreatePhysicalVehicleLifecycle(transaction, vin);
       await lockPhysicalVehicles(transaction, [physicalVehicle.id]);
-      if (physicalVehicle.deactivatedAt) {
+      const gmBlock = await findGmVehicleLifecycleBlock(transaction, physicalVehicle.id, ccmId);
+      if (gmBlock?.deactivatedAt) {
         throw Object.assign(new Error('This vehicle has been permanently deactivated and cannot be added manually.'), { code: 'IDENTITY_CONFLICT' });
       }
-      if (physicalVehicle.transferStatus === 'PENDING') {
+      if (gmBlock?.transferStatus === 'PENDING') {
         throw Object.assign(new Error('This vehicle has a pending ownership transfer. Complete the transfer in Deactivation > Waiting List first.'), { code: 'IDENTITY_CONFLICT' });
       }
       await lockMasterCallListsByVin(transaction, ccmId, vin);
@@ -2294,7 +2541,10 @@ export async function createManualCallListEntry(req, res) {
           data: {
             vin,
             physicalVehicleId: physicalVehicle.id,
-            status: physicalVehicle.deactivatedAt ? 'INACTIVE' : 'ACTIVE',
+            status: gmBlock?.deactivatedAt ? 'INACTIVE' : 'ACTIVE',
+            deactivatedAt: gmBlock?.deactivatedAt || null,
+            deactivatedReason: gmBlock?.deactivatedReason || null,
+            transferStatus: gmBlock?.transferStatus || 'NOT_APPLICABLE',
             registrationNumber: String(row.registrationNumber || '').trim().toUpperCase() || null,
             make: String(row.make || '').trim() || null,
             model: String(row.model || '').trim() || null,
@@ -2410,25 +2660,37 @@ export async function createManualCallListEntry(req, res) {
 
 function customerReadScope(user) {
   const role = normalizeRole(user?.role);
-  const where = role === 'ADMIN' || role === 'GM'
+  const gmCcmIds = role === 'GM' ? getAttachedGmCcmIds(user) : null;
+  const where = role === 'ADMIN'
     ? {}
-    : role === 'CCM'
-      ? {
-        OR: [
-          { ccmId: user?.ccmId || 'no-access' },
-          { vehicles: { some: { ccmId: user?.ccmId || 'no-access' } } },
-        ],
-      }
-      : role === 'CRE'
-        ? creCustomerWhere(user)
-        : { id: 'no-access' };
-  const allocationWhere = role === 'ADMIN' || role === 'GM'
+    : role === 'GM'
+      ? (gmCcmIds?.length
+        ? {
+          OR: [
+            { ccmId: { in: gmCcmIds } },
+            { vehicles: { some: { ccmId: { in: gmCcmIds } } } },
+          ],
+        }
+        : { id: 'no-access' })
+      : role === 'CCM'
+        ? {
+          OR: [
+            { ccmId: user?.ccmId || 'no-access' },
+            { vehicles: { some: { ccmId: user?.ccmId || 'no-access' } } },
+          ],
+        }
+        : role === 'CRE'
+          ? creCustomerWhere(user)
+          : { id: 'no-access' };
+  const allocationWhere = role === 'ADMIN'
     ? {}
-    : role === 'CCM'
-      ? { ccmId: user?.ccmId || 'no-access' }
-      : role === 'CRE'
-        ? { ccmId: user?.ccmId || 'no-access', creId: user?.id || 'no-access', status: 'assigned' }
-        : { id: 'no-access' };
+    : role === 'GM'
+      ? gmCcmWhere(gmCcmIds)
+      : role === 'CCM'
+        ? { ccmId: user?.ccmId || 'no-access' }
+        : role === 'CRE'
+          ? { ccmId: user?.ccmId || 'no-access', creId: user?.id || 'no-access', status: 'assigned' }
+          : { id: 'no-access' };
   return { role, where, allocationWhere };
 }
 
@@ -2568,8 +2830,8 @@ async function serializeCustomerBatch(rows, { detail, database = prisma, dealerU
         vehicleCount: countActivePhysicalVehiclesInList(customer.vehicles),
         vehicles: (customer.vehicles || []).map(({ physicalVehicle, ...vehicle }) => ({
           ...vehicle,
-          status: physicalVehicle?.deactivatedAt ? 'INACTIVE' : vehicle.status,
-          transferStatus: physicalVehicle?.transferStatus || 'NOT_APPLICABLE',
+          status: vehicle.deactivatedAt ? 'INACTIVE' : vehicle.status,
+          transferStatus: vehicle.transferStatus || 'NOT_APPLICABLE',
           vehicleAgeMonths: getAgeInMonths(vehicle.saleDate, now),
           ...(detail ? {
             workshopVisits: (physicalVehicle?.workshopVisits || [])
@@ -2758,7 +3020,8 @@ const CUSTOMER_SEARCH_MAX_LENGTH = 200;
 
 function customerVehicleScope(user) {
   const role = normalizeRole(user?.role);
-  if (role === 'CCM') return { ccmId: user?.ccmId || 'no-access' };
+  if (role === 'GM') return gmCcmWhere(getAttachedGmCcmIds(user));
+  if (role === 'CCM') return { ccmId: ccmIdFilter(getCcmPartitionIds(user)) };
   if (role === 'CRE') return creVehicleWhere(user);
   return {};
 }
@@ -2826,8 +3089,9 @@ async function loadCustomerPickerPage(user, where, pagination) {
             registrationNumber: true,
             ccmId: true,
             status: true,
+            deactivatedAt: true,
+            transferStatus: true,
             physicalVehicleId: true,
-            physicalVehicle: { select: { deactivatedAt: true, transferStatus: true } },
           },
         },
       },

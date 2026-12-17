@@ -19,6 +19,7 @@ import { excludeIneligibleFreeServiceFollowUps, filterMilestoneCompletionByVisit
 import { getWorkshopTimezone, parseDateKey, workshopDayRange, workshopMonthOf, workshopMonthRange, workshopToday, zonedDateKey } from '../utils/workshopTime.js';
 import { allowedServiceSources, canAccessServiceSource } from '../utils/creServicePermissions.js';
 import { appointmentVisibilityWhere } from '../utils/appointmentAccess.js';
+import { ccmIdFilter, getAttachedGmCcmIds, getCcmPartitionIds, resolveCcmScopeIds } from '../utils/gmScope.js';
 import { scopeCacheInvalidation, withCachedResponse } from '../utils/callListCache.js';
 import { appointmentConversionRatePercent } from '../utils/performanceMetrics.js';
 import { addCallToAggregates } from '../utils/creCallAggregates.js';
@@ -97,19 +98,22 @@ async function findAccessibleCustomer(customerId, user, vehicleId = null, db = p
   if (!customer) return null;
   const role = normalizeRole(user?.role);
   if (role === 'Admin' || role === 'GM') return customer;
-  if (!user?.ccmId) return null;
   if (role === 'CCM') {
+    const ccmIds = getCcmPartitionIds(user);
+    if (!ccmIds.length) return null;
     if (vehicleId) {
-      return customer.vehicles.some((vehicle) => vehicle.id === vehicleId && vehicle.ccmId === user.ccmId)
+      return customer.vehicles.some((vehicle) => vehicle.id === vehicleId && ccmIds.includes(vehicle.ccmId))
         ? customer
         : null;
     }
-    return customer.ccmId === user.ccmId ? customer : null;
+    return ccmIds.includes(customer.ccmId) ? customer : null;
   }
   if (role !== 'CRE') return null;
+  const independentOrWorkshopCre = Boolean(user?.workshopId);
+  if (!independentOrWorkshopCre && !user?.ccmId) return null;
   if (!customer.vehicles.some((vehicle) => (
     (!vehicleId || vehicle.id === vehicleId)
-      && vehicle.ccmId === user.ccmId
+      && (independentOrWorkshopCre || vehicle.ccmId === user.ccmId)
       && isVehicleAssignedToCre(vehicle, user)
   ))) return null;
 
@@ -121,25 +125,26 @@ export function callLogVisibility(user, customerId = '') {
   let visibility;
   if (role === 'Admin' || role === 'GM') visibility = {};
   else if (role === 'CCM') {
-    const ccmId = user.ccmId || 'no-access';
+    const ccmFilter = ccmIdFilter(getCcmPartitionIds(user));
     visibility = {
-      ccmId,
+      ccmId: ccmFilter,
       OR: [
-        { vehicleId: null, customer: { is: { ccmId } } },
-        { vehicle: { is: { ccmId } } },
+        { vehicleId: null, customer: { is: { ccmId: ccmFilter } } },
+        { vehicle: { is: { ccmId: ccmFilter } } },
       ],
     };
   } else if (role === 'CRE') {
     const ccmId = user.ccmId || 'no-access';
+    const hasWorkshop = Boolean(user?.workshopId);
     visibility = {
-      ccmId,
+      ...(hasWorkshop ? {} : { ccmId }),
       assignedToId: user.id,
       customer: { is: creCustomerWhere(user) },
       callSource: { in: allowedServiceSources(user) },
       AND: [{
         OR: [
           { vehicleId: null },
-          { vehicle: { is: { ccmId, ...creVehicleWhere(user) } } },
+          { vehicle: { is: { ...(hasWorkshop ? {} : { ccmId }), ...creVehicleWhere(user) } } },
         ],
       }],
     };
@@ -152,28 +157,40 @@ export function callLogVisibility(user, customerId = '') {
 
 export function followUpVisibility(user) {
   const role = normalizeRole(user?.role);
-  if (role === 'Admin' || role === 'GM') return {};
-  if (role === 'CCM') {
-    const ccmId = user.ccmId || 'no-access';
+  if (role === 'Admin') return {};
+  if (role === 'GM') {
+    const ccmIds = getAttachedGmCcmIds(user);
+    if (!ccmIds?.length) return { id: 'no-access' };
     return {
-      ccmId,
+      ccmId: { in: ccmIds },
       OR: [
-        { vehicleId: null, customer: { is: { ccmId } } },
-        { vehicle: { is: { ccmId } } },
+        { vehicleId: null, customer: { is: { ccmId: { in: ccmIds } } } },
+        { vehicle: { is: { ccmId: { in: ccmIds } } } },
+      ],
+    };
+  }
+  if (role === 'CCM') {
+    const ccmFilter = ccmIdFilter(getCcmPartitionIds(user));
+    return {
+      ccmId: ccmFilter,
+      OR: [
+        { vehicleId: null, customer: { is: { ccmId: ccmFilter } } },
+        { vehicle: { is: { ccmId: ccmFilter } } },
       ],
     };
   }
 
   if (role !== 'CRE') return { id: 'no-access' };
   const ccmId = user.ccmId || 'no-access';
+  const hasWorkshop = Boolean(user?.workshopId);
   return {
-    ccmId,
+    ...(hasWorkshop ? {} : { ccmId }),
     customer: { is: creCustomerWhere(user) },
     source: { in: allowedServiceSources(user) },
     AND: [{
       OR: [
         { vehicleId: null },
-        { vehicle: { is: { ccmId, ...creVehicleWhere(user) } } },
+        { vehicle: { is: { ...(hasWorkshop ? {} : { ccmId }), ...creVehicleWhere(user) } } },
       ],
     }],
   };
@@ -329,16 +346,35 @@ export async function getFreeServicePerformanceSummary(req, res) {
   }
 
   let target;
+  let workshopPartitionIds = [];
   if (role === 'CCM') {
     const userId = String(req.query.creId || '').trim();
     if (!userId) return res.status(400).json({ message: 'creId is required for a CCM to view performance.' });
+    workshopPartitionIds = req.user.workshopId
+      ? await resolveCcmScopeIds(req.user)
+      : (req.user.ccmId ? [req.user.ccmId] : []);
+    const targetWhere = req.user.workshopId
+      ? {
+        id: userId,
+        role: 'FREE_SERVICE_CRE',
+        OR: [
+          ...(workshopPartitionIds.length
+            ? [{ ccmId: { in: workshopPartitionIds }, OR: [{ workshopId: null }, { workshopId: req.user.workshopId }] }]
+            : []),
+          { ccmId: null, workshopId: req.user.workshopId },
+        ],
+      }
+      : { id: userId, role: 'FREE_SERVICE_CRE', ccmId: req.user.ccmId };
     target = await prisma.user.findFirst({
-      where: { id: userId, role: 'FREE_SERVICE_CRE', ccmId: req.user.ccmId },
-      select: { id: true, name: true, ccmId: true },
+      where: targetWhere,
+      select: { id: true, name: true, ccmId: true, workshopId: true },
     });
     if (!target) return res.status(404).json({ message: 'Free-Service CRE not found in your team.' });
   } else {
-    target = { id: req.user.id, name: req.user.name, ccmId: req.user.ccmId };
+    target = { id: req.user.id, name: req.user.name, ccmId: req.user.ccmId, workshopId: req.user.workshopId || null };
+    if (!target.ccmId && target.workshopId) {
+      workshopPartitionIds = await resolveCcmScopeIds({ role: 'CCM', workshopId: target.workshopId });
+    }
   }
 
   const monthRange = workshopMonthRange(year, month);
@@ -360,7 +396,9 @@ export async function getFreeServicePerformanceSummary(req, res) {
     recentCalls,
     ...(snapshot ? { snapshot } : {}),
   });
-  const teamCallScope = freeServiceCallScope(target.ccmId);
+  const teamCallScope = target.ccmId
+    ? freeServiceCallScope(target.ccmId)
+    : freeServiceCallScope(ccmIdFilter(workshopPartitionIds));
   const recentCallsQuery = {
     where: {
       ...teamCallScope,
@@ -750,9 +788,24 @@ async function loadCrePerformanceSummary(req, res) {
   if (role === 'CCM') {
     const creId = String(req.query.creId || '').trim();
     if (!creId) return res.status(400).json({ message: 'creId is required for a CCM to view a CRE\'s performance.' });
+    const workshopPartitionIds = req.user.workshopId
+      ? await resolveCcmScopeIds(req.user)
+      : (req.user.ccmId ? [req.user.ccmId] : []);
+    const creWhere = req.user.workshopId
+      ? {
+        id: creId,
+        role: 'CRE',
+        OR: [
+          ...(workshopPartitionIds.length
+            ? [{ ccmId: { in: workshopPartitionIds }, OR: [{ workshopId: null }, { workshopId: req.user.workshopId }] }]
+            : []),
+          { ccmId: null, workshopId: req.user.workshopId },
+        ],
+      }
+      : { id: creId, role: 'CRE', ccmId: req.user.ccmId };
     targetCre = await prisma.user.findFirst({
-      where: { id: creId, role: 'CRE', ccmId: req.user.ccmId },
-      select: { id: true, name: true, ccmId: true },
+      where: creWhere,
+      select: { id: true, name: true, ccmId: true, workshopId: true },
     });
     if (!targetCre) return res.status(404).json({ message: 'CRE not found in your team.' });
   } else {
@@ -760,6 +813,7 @@ async function loadCrePerformanceSummary(req, res) {
       id: req.user.id,
       name: req.user.name,
       ccmId: req.user.ccmId,
+      workshopId: req.user.workshopId || null,
       freeServiceEnabled: req.user.freeServiceEnabled === true,
       warrantyEnabled: req.user.warrantyEnabled === true,
     };
@@ -770,6 +824,7 @@ async function loadCrePerformanceSummary(req, res) {
     id: targetCre.id,
     role: 'CRE',
     ccmId: targetCre.ccmId,
+    workshopId: targetCre.workshopId || req.user.workshopId || null,
     freeServiceEnabled: role === 'CCM' || targetCre.freeServiceEnabled === true,
     warrantyEnabled: role === 'CCM' || targetCre.warrantyEnabled === true,
   };
@@ -1546,7 +1601,7 @@ async function loadListFollowUps(req, res, db, { includeServiceRecords = true, n
   const extraConditions = [{
     OR: [
       { vehicleId: null },
-      { vehicle: { is: { physicalVehicle: { is: { deactivatedAt: null } } } } },
+      { vehicle: { is: { deactivatedAt: null } } },
     ],
   }];
   if (search) extraConditions.push({ OR: searchConditions });

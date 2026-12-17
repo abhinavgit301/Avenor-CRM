@@ -29,9 +29,9 @@ export default function GmDashboard(props) {
 
                 <section className="stats-grid">
                   <article className="stat-card">
-                    <p>Total Workshop Customers</p>
+                    <p>Total Team Customers</p>
                     <strong>{dashboardData?.totalCustomers ?? 0}</strong>
-                    <span>Registered in CRM</span>
+                    <span>Registered under your CCM teams</span>
                   </article>
 
                   <article className="stat-card">
@@ -56,6 +56,46 @@ export default function GmDashboard(props) {
                 </section>
 
                 <section className="content-grid">
+                  <article className="panel">
+                    <div className="panel-header">
+                      <h3>Workshop Productivity Today</h3>
+                      <span>{(dashboardData?.gm?.workshopBreakdowns || []).length} workshops</span>
+                    </div>
+                    <div className="table-scroll">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Workshop</th>
+                            <th>CCMs</th>
+                            <th>Active CREs</th>
+                            <th>Calls Today</th>
+                            <th>Connected</th>
+                            <th>Appointments</th>
+                            <th>Fleet Vehicles</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(dashboardData?.gm?.workshopBreakdowns || []).map((w) => (
+                            <tr key={w.id}>
+                              <td><strong>{w.name}</strong></td>
+                              <td>{w.ccmCount}</td>
+                              <td>{w.creCount}</td>
+                              <td>{w.callsMade}</td>
+                              <td>{w.callsPickedUp}</td>
+                              <td>{w.appointmentsToday}</td>
+                              <td>{w.vehiclesCount}</td>
+                            </tr>
+                          ))}
+                          {(!dashboardData?.gm?.workshopBreakdowns || dashboardData.gm.workshopBreakdowns.length === 0) && (
+                            <tr>
+                              <td colSpan="7" className="empty-state">No workshops assigned to your account yet.</td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </article>
+
                   <article className="panel">
                     <div className="panel-header">
                       <h3>CCM Team Productivity Today</h3>
@@ -86,7 +126,7 @@ export default function GmDashboard(props) {
                           ))}
                           {(!dashboardData?.gm?.teamBreakdowns || dashboardData.gm.teamBreakdowns.length === 0) && (
                             <tr>
-                              <td colSpan="6" className="empty-state">No CCM teams configured yet.</td>
+                              <td colSpan="6" className="empty-state">No CCM teams assigned to your account yet.</td>
                             </tr>
                           )}
                         </tbody>

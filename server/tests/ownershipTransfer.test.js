@@ -136,9 +136,10 @@ test('known-owner direct transfer updates vehicle owner without creating a ticke
   assert.equal(milestoneMutations.length, 0);
   assert.equal(vehicleUpdates[0].data.customerId, 'cust-new');
   assert.equal(vehicleUpdates[0].data.status, 'ACTIVE');
+  assert.equal(vehicleUpdates[0].data.deactivatedAt, undefined);
+  assert.equal(vehicleUpdates[0].data.transferStatus, 'CONFIRMED');
   assert.equal(vehicleUpdates[0].data.saleDate, undefined);
-  assert.equal(physicalUpdates[0].data.deactivatedAt, undefined);
-  assert.equal(physicalUpdates[0].data.transferStatus, 'CONFIRMED');
+  assert.equal(physicalUpdates.length, 0);
   assert.equal(masterUpdates[0].data.ownerUserId, undefined);
   assert.equal(masterUpdates[0].data.mobileNumber, '9876543210');
   assert.equal(followUpUpdates[0].where.customerId, 'cust-old');
@@ -298,7 +299,7 @@ test('unknown-owner CAR_SOLD deactivation keeps PhysicalVehicle active, removes 
     },
     vehicle: {
       findMany: async () => [{ id: 'veh-1', vin: 'VIN12345678901234', ccmId: 'ccm-a', customerId: 'cust-old' }],
-      updateMany: async () => ({ count: 1 }),
+      updateMany: async ({ data }) => { physicalUpdates.push(data); return { count: 1 }; },
     },
     physicalVehicle: {
       update: async ({ data }) => { physicalUpdates.push(data); return { id: 'pv-1', ...data }; },
@@ -452,7 +453,7 @@ test('scrapped deactivation sets physical deactivatedAt and requires authorized 
       }),
       updateMany: async () => ({ count: 1 }),
     },
-    vehicle: { findMany: async () => [{ id: 'veh-2', vin: 'VIN99999999999999', ccmId: 'ccm-a' }], updateMany: async () => ({ count: 1 }) },
+    vehicle: { findMany: async () => [{ id: 'veh-2', vin: 'VIN99999999999999', ccmId: 'ccm-a' }], updateMany: async ({ data }) => { physicalDeactivation = data; return { count: 1 }; } },
     physicalVehicle: { update: async ({ data }) => { physicalDeactivation = data; return data; } },
     allocation: { findMany: async () => [] },
     masterCallList: { findMany: async () => [] },
@@ -502,8 +503,7 @@ test('scrapped deactivation sets physical deactivatedAt and requires authorized 
       }),
       update: async ({ data }) => ({ id: 'ticket-scrap', ...data }),
     },
-    physicalVehicle: { update: async ({ data }) => { reversedPhysical = data; return data; } },
-    vehicle: { updateMany: async () => ({ count: 1 }) },
+    vehicle: { updateMany: async ({ data }) => { reversedPhysical = data; return { count: 1 }; } },
     workshopVisit: { updateMany: async () => ({ count: 0 }) },
     auditLog: { create: async () => ({}) },
     performanceSnapshotRevision: { upsert: async () => {}, update: async () => {} },
@@ -512,7 +512,7 @@ test('scrapped deactivation sets physical deactivatedAt and requires authorized 
 
   const reverseRes = mockResponse();
   await reverseDeactivationTicketHandler({
-    user: { id: 'gm-1', name: 'GM', role: 'GM' },
+    user: { id: 'gm-1', name: 'GM', role: 'GM', allowedCcmIds: ['ccm-a'] },
     params: { id: 'ticket-scrap' },
     body: { correctionReason: 'Entered against wrong VIN' },
   }, reverseRes);

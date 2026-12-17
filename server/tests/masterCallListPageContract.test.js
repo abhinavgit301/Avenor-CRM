@@ -62,14 +62,14 @@ async function requestCallList({ user, query = {}, rows = [], allocations = [], 
     master: prisma.masterCallList.findMany,
     user: prisma.user.findMany,
     allocation: prisma.allocation.findMany,
-    physical: prisma.physicalVehicle.findMany,
+    vehicle: prisma.vehicle.findMany,
     callLog: prisma.callLog.findMany,
   };
   const calls = { master: [], allocation: [] };
   prisma.masterCallList.findMany = async (args) => { calls.master.push(args); return rows.slice(0, args.take); };
   prisma.user.findMany = async (args) => (args?.where?.role === 'CCM' ? teams : []);
   prisma.allocation.findMany = async (args) => { calls.allocation.push(args); return allocations; };
-  prisma.physicalVehicle.findMany = async () => [];
+  prisma.vehicle.findMany = async () => [];
   prisma.callLog.findMany = async () => [];
   const res = {
     statusCode: 200,
@@ -84,7 +84,7 @@ async function requestCallList({ user, query = {}, rows = [], allocations = [], 
     prisma.masterCallList.findMany = original.master;
     prisma.user.findMany = original.user;
     prisma.allocation.findMany = original.allocation;
-    prisma.physicalVehicle.findMany = original.physical;
+    prisma.vehicle.findMany = original.vehicle;
     prisma.callLog.findMany = original.callLog;
     if (previousSqlFlag === undefined) delete process.env.MASTER_CALL_LIST_SQL_ENABLED;
     else process.env.MASTER_CALL_LIST_SQL_ENABLED = previousSqlFlag;
@@ -173,7 +173,7 @@ test('CCM allocation queue: entries follow master rows ordered by id, honour fil
   assert.equal(all.body.total, 4);
   assert.deepEqual(all.calls.allocation[0].where, {
     ccmId: 'ccm-a', status: 'assigned', creId: null,
-    vehicle: { is: { physicalVehicle: { is: { deactivatedAt: null } } } },
+    vehicle: { is: { deactivatedAt: null } },
   });
   assert.equal(all.body.records[0].allocationQueue, false);
   assert.equal(all.body.records[1].allocationQueue, true);

@@ -47,7 +47,7 @@ function row(id, { customerId = 'customer-shared', saleDate = null, visits = [],
 function installMocks(t, rows, milestones = []) {
   const calls = { master: [], events: [], milestones: [] };
   const replacements = [
-    [prisma.physicalVehicle, 'findMany', async () => []],
+    [prisma.vehicle, 'findMany', async () => []],
     [prisma.masterCallList, 'findMany', async ({ select, where }) => {
       calls.master.push({ select, where });
       if (!select.vehicle) return rows.map(({ id, vin }) => ({ id, vin }));

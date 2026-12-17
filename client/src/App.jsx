@@ -33,6 +33,8 @@ const FreeServiceCreDashboard = lazy(() => import('./components/views/FreeServic
 const CreDashboard = lazy(() => import('./components/views/CreDashboard.jsx'));
 const CcmDashboard = lazy(() => import('./components/views/CcmDashboard.jsx'));
 const GmDashboard = lazy(() => import('./components/views/GmDashboard.jsx'));
+const OperationsDashboard = lazy(() => import('./components/views/OperationsDashboard.jsx'));
+const GmTeamsPanel = lazy(() => import('./components/views/GmTeamsPanel.jsx'));
 const AdminDashboard = lazy(() => import('./components/views/AdminDashboard.jsx'));
 const DefaultDashboard = lazy(() => import('./components/views/DefaultDashboard.jsx'));
 const CustomerProfilePage = lazy(() => import('./components/views/CustomerProfilePage.jsx'));
@@ -63,6 +65,8 @@ const routeByView = {
   'Performance Board': '/performance-board',
   'Workshop Performance': '/workshop-performance',
   'User Management': '/user-management',
+  Operations: '/operations',
+  Teams: '/teams',
   'Due 1-Year': '/customers/due-1-year',
   'Due 6-Month': '/customers/due-6-month',
   'Free Service': '/customers/free-service',
@@ -150,11 +154,13 @@ function canAccessRoute(view, role, user, ccmId = '') {
   if (view === 'Appointments') return ['CCM', 'CRE', 'FREE_SERVICE_CRE'].includes(role);
   if (view === 'Allocations') return ['ADMIN', 'CCM'].includes(role);
   if (view === 'Imports') return ['ADMIN', 'GM', 'CCM'].includes(role);
-  if (view === 'Reports') return ['ADMIN', 'GM'].includes(role);
+  if (view === 'Reports') return ['ADMIN', 'GM', 'CCM'].includes(role);
   if (view === 'Workshop Performance') return ['ADMIN', 'GM', 'CCM'].includes(role);
   if (view === 'Performance') return ['CCM', 'CRE', 'FREE_SERVICE_CRE'].includes(role);
   if (view === 'Performance Board') return role === 'CCM';
   if (view === 'User Management') return role === 'ADMIN';
+  if (view === 'Operations') return role === 'ADMIN';
+  if (view === 'Teams') return role === 'GM';
   if (view in dueViews) {
     if (!teamRoles.includes(role)) return false;
     if (role !== 'CRE') return true;
@@ -193,6 +199,7 @@ const navIcons = {
   Performance: Activity,
   'Workshop Performance': Activity,
   'User Management': UserCog,
+  Teams: UsersRound,
   'Monthly Data': ClipboardList,
   Deactivation: ClipboardList,
 };
@@ -262,6 +269,8 @@ function App() {
   const [masterListMessage, setMasterListMessage] = useState('');
   const [masterListCres, setMasterListCres] = useState([]);
   const [masterListCcms, setMasterListCcms] = useState([]);
+  const [masterListFranchises, setMasterListFranchises] = useState([]);
+  const [masterListWorkshops, setMasterListWorkshops] = useState([]);
   const [masterListSearch, setMasterListSearch] = useState('');
   const [masterListCreFilter, setMasterListCreFilter] = useState('');
   const [masterListDueFilter, setMasterListDueFilter] = useState('');
@@ -383,6 +392,8 @@ function App() {
   const [initialDataError, setInitialDataError] = useState('');
   const [wpYear, setWpYear] = useState(new Date().getFullYear());
   const [wpMonth, setWpMonth] = useState(new Date().getMonth() + 1);
+  const [wpFranchiseId, setWpFranchiseId] = useState('');
+  const [wpWorkshopId, setWpWorkshopId] = useState('');
   const [wpCcmId, setWpCcmId] = useState('');
   const [workshopExportFilters, setWorkshopExportFilters] = useState(null);
   const [wpCreId, setWpCreId] = useState('');
@@ -483,6 +494,14 @@ function App() {
     email: '',
     ccmId: '',
     vehicles: [{ vin: '', registrationNumber: '', model: '', year: '' }],
+  });
+  const [franchises, setFranchises] = useState([]);
+  const [deletedOrgUsers, setDeletedOrgUsers] = useState([]);
+  const [workshops, setWorkshops] = useState([]);
+  const [unresolvedOrg, setUnresolvedOrg] = useState({
+    gmsWithoutFranchise: [],
+    ccmsWithoutWorkshop: [],
+    cresWithoutValidCcm: [],
   });
   const [managedUsers, setManagedUsers] = useState([]);
   const [managedTeams, setManagedTeams] = useState({ gms: [], ccms: [], cres: [] });
@@ -705,11 +724,13 @@ function App() {
     }
   }
 
-  async function loadReports(year, month, ccmId, creId) {
+  async function loadReports(year, month, ccmId, creId, franchiseId = '', workshopId = '') {
     setWpLoading(true);
     setWpError('');
     try {
       const params = new URLSearchParams({ year: String(year), month: String(month), tzOffset: String(new Date().getTimezoneOffset()) });
+      if (franchiseId) params.set('franchiseId', franchiseId);
+      if (workshopId) params.set('workshopId', workshopId);
       if (ccmId) params.set('ccmId', ccmId);
       if (creId) params.set('creId', creId);
       const response = await api.get(`/performance/workshop?${params}`);
@@ -727,17 +748,31 @@ function App() {
     setWpError('');
     try {
       const teamsResponse = await api.get('/teams');
+      const franchises = teamsResponse.data.franchises || [];
+      const workshops = teamsResponse.data.workshops || [];
       const ccms = teamsResponse.data.ccms || [];
       const cres = teamsResponse.data.cres || [];
-      const selectedCcmId = ccms.some((ccm) => ccm.ccmId === wpCcmId) ? wpCcmId : '';
-      const selectedCreId = cres.some((cre) => cre.id === wpCreId && (!selectedCcmId || cre.ccmId === selectedCcmId))
+      const selectedFranchiseId = franchises.some((f) => f.id === wpFranchiseId) ? wpFranchiseId : '';
+      const selectedWorkshopId = workshops.some((w) => w.id === wpWorkshopId && (!selectedFranchiseId || w.franchiseId === selectedFranchiseId))
+        ? wpWorkshopId
+        : '';
+      const selectedCcmId = ccms.some((ccm) => ccm.ccmId === wpCcmId && (!selectedWorkshopId || ccm.workshopId === selectedWorkshopId)) ? wpCcmId : '';
+      const selectedCreId = cres.some((cre) => (
+        cre.id === wpCreId
+        && (!selectedCcmId || cre.ccmId === selectedCcmId)
+        && (!selectedWorkshopId || cre.workshopId === selectedWorkshopId)
+      ))
         ? wpCreId
         : '';
+      setMasterListFranchises(franchises);
+      setMasterListWorkshops(workshops);
       setMasterListCres(cres);
       setMasterListCcms(ccms);
+      setWpFranchiseId(selectedFranchiseId);
+      setWpWorkshopId(selectedWorkshopId);
       setWpCcmId(selectedCcmId);
       setWpCreId(selectedCreId);
-      await loadReports(wpYear, wpMonth, selectedCcmId, selectedCreId);
+      await loadReports(wpYear, wpMonth, selectedCcmId, selectedCreId, selectedFranchiseId, selectedWorkshopId);
     } catch (error) {
       setWpError(error.response?.data?.message || 'Could not load teams.');
       setWpData(null);
@@ -746,21 +781,37 @@ function App() {
   }
 
   function changeWorkshopFilter(next) {
+    const franchiseChanged = Object.hasOwn(next, 'franchiseId') && next.franchiseId !== wpFranchiseId;
+    const workshopChanged = Object.hasOwn(next, 'workshopId') && next.workshopId !== wpWorkshopId;
     const ccmChanged = Object.hasOwn(next, 'ccmId') && next.ccmId !== wpCcmId;
     const filter = {
       year: wpYear,
       month: wpMonth,
+      franchiseId: wpFranchiseId,
+      workshopId: wpWorkshopId,
       ccmId: wpCcmId,
       creId: wpCreId,
       ...next,
     };
-    if (ccmChanged) filter.creId = '';
-    else if (!Object.hasOwn(next, 'creId')) filter.creId = wpCreId;
+    if (franchiseChanged) {
+      filter.workshopId = '';
+      filter.ccmId = '';
+      filter.creId = '';
+    } else if (workshopChanged) {
+      filter.ccmId = '';
+      filter.creId = '';
+    } else if (ccmChanged) {
+      filter.creId = '';
+    } else if (!Object.hasOwn(next, 'creId')) {
+      filter.creId = wpCreId;
+    }
     setWpYear(filter.year);
     setWpMonth(filter.month);
+    setWpFranchiseId(filter.franchiseId);
+    setWpWorkshopId(filter.workshopId);
     setWpCcmId(filter.ccmId);
     setWpCreId(filter.creId);
-    loadReports(filter.year, filter.month, filter.ccmId, filter.creId);
+    loadReports(filter.year, filter.month, filter.ccmId, filter.creId, filter.franchiseId, filter.workshopId);
   }
 
   const refreshMasterList = useCallback(async (filters, { offset = 0, append = false, throwOnError = false, fresh = false } = {}) => {
@@ -969,9 +1020,22 @@ function App() {
     setManagedUsersLoading(true);
     setManagedUsersError('');
     try {
-      const [response, teamsResponse] = await Promise.all([api.get('/users'), api.get('/teams')]);
-      setManagedUsers(response.data.users || []);
-      setManagedTeams(teamsResponse.data || { gms: [], ccms: [], cres: [] });
+      const response = await api.get('/organization/hierarchy');
+      const users = response.data.users || [];
+      setFranchises(response.data.franchises || []);
+      setWorkshops(response.data.workshops || []);
+      setDeletedOrgUsers(response.data.deletedUsers || []);
+      setUnresolvedOrg(response.data.unresolved || {
+        gmsWithoutFranchise: [],
+        ccmsWithoutWorkshop: [],
+        cresWithoutValidCcm: [],
+      });
+      setManagedUsers(users);
+      setManagedTeams({
+        gms: users.filter((u) => u.role === 'GM' && u.status === 'active'),
+        ccms: users.filter((u) => u.role === 'CCM' && u.status === 'active'),
+        cres: users.filter((u) => ['CRE', 'FREE_SERVICE_CRE'].includes(u.role) && u.status === 'active'),
+      });
     } catch (error) {
       setManagedUsersError(error.response?.data?.message || 'Could not load user accounts.');
     } finally {
@@ -1010,6 +1074,8 @@ function App() {
       role: account?.role || 'CRE',
       ccmId: account?.ccmId || '',
       gmId: account?.gmId || '',
+      franchiseId: account?.franchiseId || '',
+      workshopId: account?.workshopId || '',
       phone: account?.phone || '',
       dealerCode: account?.dealerCode || '',
       freeServiceEnabled: account?.freeServiceEnabled === true,
@@ -1045,6 +1111,8 @@ function App() {
       ...userForm,
       ccmId: userForm.ccmId || undefined,
       gmId: userForm.gmId || undefined,
+      franchiseId: userForm.role === 'GM' ? (userForm.franchiseId || null) : undefined,
+      workshopId: userForm.role === 'CCM' ? (userForm.workshopId || null) : undefined,
       phone: userForm.phone || null,
       dealerCode: userForm.dealerCode || null,
       password: userForm.password || undefined,
@@ -1070,6 +1138,7 @@ function App() {
         ? `CRE transferred to ${response.data.user.ccmId}. ${response.data.pendingCustomers || 0} customer${response.data.pendingCustomers === 1 ? '' : 's'} remain in ${previousUser.ccmId}'s pending allocation pool; no customer or operational data was transferred.`
         : editingUserId ? 'Account updated.' : 'Account created.');
       await refreshDashboardSummary();
+      await openUserManagement();
     } catch (error) {
       setManagedUsersError(error.response?.data?.message || 'Could not save user account.');
     } finally {
@@ -1090,6 +1159,7 @@ function App() {
           : 'Account deactivated.'
         : 'Account activated. Existing CRE-removal customers remain pending until the CCM explicitly allocates them.');
       await refreshDashboardSummary();
+      await openUserManagement();
     } catch (error) {
       setManagedUsersError(error.response?.data?.message || 'Could not update account status.');
     }
@@ -1120,6 +1190,7 @@ function App() {
         }
       }
       await refreshDashboardSummary();
+      await openUserManagement();
     } catch (error) {
       setManagedUsersError(error.response?.data?.message || 'Could not delete account.');
     }
@@ -1962,6 +2033,8 @@ function App() {
         year: String(wpYear),
         month: String(wpMonth),
         tzOffset: String(now.getTimezoneOffset()),
+        ...(wpFranchiseId ? { franchiseId: wpFranchiseId } : {}),
+        ...(wpWorkshopId ? { workshopId: wpWorkshopId } : {}),
         ...(wpCcmId ? { ccmId: wpCcmId } : {}),
         ...(wpCreId ? { creId: wpCreId } : {}),
       });
@@ -2431,6 +2504,7 @@ function App() {
       setCustomers(customersResponse.data.customers || []);
       setCustomersPageInfo({ total: customersResponse.data.total || 0, hasMore: customersResponse.data.hasMore === true });
       await refreshDashboardSummary();
+      await openUserManagement();
     } catch (error) {
       const message = error.response?.data?.message || 'Could not refresh data after rollback.';
       if (rollbackCommitted) {
@@ -2513,6 +2587,7 @@ function App() {
       setCustomers(customersResponse.data.customers || []);
       setCustomersPageInfo({ total: customersResponse.data.total || 0, hasMore: customersResponse.data.hasMore === true });
       await refreshDashboardSummary();
+      await openUserManagement();
     } catch (error) {
       const message = error.response?.data?.message || 'Could not complete permanent deletion.';
       if (deletionCommitted) {
@@ -2841,7 +2916,11 @@ function App() {
     return () => window.clearTimeout(timeout);
   }, [activeView, followUpSearch, serviceListFilters, followUpDateFilters, loadFollowUps, followUpAppliedFilters]);
   const masterRecords = calls;
-  const wpCres = masterListCres.filter((cre) => !wpCcmId || cre.ccmId === wpCcmId);
+  const wpCres = masterListCres.filter((cre) => {
+    if (wpCcmId) return cre.ccmId === wpCcmId;
+    if (wpWorkshopId) return cre.workshopId === wpWorkshopId;
+    return true;
+  });
   const wpMaxDaily = Math.max(1, ...(wpData?.daily || []).map((entry) => Math.max(entry.calls, entry.appointments)));
   const wpMaxOutcome = Math.max(1, ...(wpData?.outcomes || []).map((entry) => entry.count));
   const wpMaxBreakdown = Math.max(1, ...(wpData?.breakdown || []).map((entry) => entry.calls));
@@ -2854,11 +2933,12 @@ function App() {
       : currentRole === 'CRE'
       ? ['Dashboard', 'Master list', ...navItems.filter((item) => !['Dashboard', 'Allocations', 'Imports', 'Reports'].includes(item)), 'Performance']
       : currentRole === 'CCM'
-        ? ['Dashboard', 'Master list', ...navItems.filter((item) => !['Dashboard', 'Reports'].includes(item)), 'Performance', 'Workshop Performance']
+        ? ['Dashboard', 'Master list', ...navItems.filter((item) => !['Dashboard'].includes(item)), 'Performance', 'Workshop Performance']
         : ['ADMIN', 'GM'].includes(currentRole)
           ? [...(currentRole === 'GM' ? ['Master list'] : []), ...navItems.filter((item) => !['Customers', 'Follow-ups', 'Appointments', ...(currentRole === 'GM' ? ['Allocations'] : [])].includes(item)).flatMap((item) => item === 'Reports' ? [item, 'Workshop Performance'] : [item])]
           : navItems.filter((item) => item !== 'Reports')),
-    ...(currentRole === 'ADMIN' ? ['User Management'] : []),
+    ...(currentRole === 'ADMIN' ? ['User Management', 'Operations'] : []),
+    ...(currentRole === 'GM' ? ['Teams'] : []),
     ...(['CRE', 'CCM', 'GM'].includes(currentRole) ? ['Deactivation'] : []),
   ];
   const panelCustomer = customerProfile?.id === customerPanel.customerId
@@ -3604,7 +3684,7 @@ function App() {
                 {exportingPdf ? 'Generating PDF…' : 'Export PDF'}
               </button>
             </div>
-          ) : activeView === 'Reports' && ['ADMIN', 'GM'].includes(currentRole) ? (
+          ) : activeView === 'Reports' && ['ADMIN', 'GM', 'CCM'].includes(currentRole) ? (
             <div className="header-actions">
               <button
                 type="button"
@@ -3640,6 +3720,10 @@ function App() {
           <Suspense fallback={<SectionSkeleton />}><DeactivationPage
             role={currentRole} onChanged={refreshDeactivationUnread} openCustomerProfile={openCustomerProfile}
           /></Suspense>
+        ) : activeView === 'Teams' ? (
+          <Suspense fallback={<p className="panel service-empty">Loading…</p>}>
+            <GmTeamsPanel />
+          </Suspense>
         ) : activeView === 'User Management' ? (
           <Suspense fallback={<p className="panel service-empty">Loading…</p>}>
             <UserManagementPanel
@@ -3648,6 +3732,11 @@ function App() {
               currentUser={currentUser}
               deleteManagedAccount={deleteManagedAccount}
               editingUserId={editingUserId}
+              franchises={franchises}
+              workshops={workshops}
+              deletedOrgUsers={deletedOrgUsers}
+              unresolvedOrg={unresolvedOrg}
+              refreshHierarchy={openUserManagement}
               managedTeams={managedTeams}
               managedUsers={managedUsers}
               managedUsersError={managedUsersError}
@@ -3787,20 +3876,29 @@ function App() {
             <ReportsPanel
               changeWorkshopFilter={changeWorkshopFilter}
               masterListCcms={masterListCcms}
+              masterListFranchises={masterListFranchises}
+              masterListWorkshops={masterListWorkshops}
+              role={currentRole}
               wpCcmId={wpCcmId}
               wpCreId={wpCreId}
               wpCres={wpCres}
               wpData={wpData}
               wpError={wpError}
+              wpFranchiseId={wpFranchiseId}
               wpLoading={wpLoading}
               wpMaxBreakdown={wpMaxBreakdown}
               wpMaxDaily={wpMaxDaily}
               wpMaxOutcome={wpMaxOutcome}
               wpMonth={wpMonth}
               wpNow={wpNow}
+              wpWorkshopId={wpWorkshopId}
               wpYear={wpYear}
               wpYears={wpYears}
             />
+          </Suspense>
+        ) : activeView === 'Operations' && currentRole === 'ADMIN' ? (
+          <Suspense fallback={<SectionSkeleton />}>
+            <OperationsDashboard />
           </Suspense>
         ) : activeView === 'Workshop Performance' ? (
           <Suspense fallback={<p className="panel service-empty">Loading Workshop Performance…</p>}>
@@ -4031,6 +4129,7 @@ function App() {
                 openCustomerProfile={openCustomerProfile}
                 openImports={openImports}
                 openPerformanceBoard={openPerformanceBoard}
+                openReports={openReports}
                 quotaNotices={quotaNotices}
                 setActiveView={setActiveView}
               />

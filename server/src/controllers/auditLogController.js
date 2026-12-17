@@ -2,6 +2,9 @@ import { prisma } from '../config/prisma.js';
 import { parsePagination } from '../utils/pagination.js';
 
 export async function listAuditLogs(req, res) {
+  if (String(req.user?.role || '').toUpperCase() !== 'ADMIN') {
+    return res.status(403).json({ message: 'You do not have permission to access audit logs.' });
+  }
   const pagination = parsePagination(req.query);
   if (pagination.error) return res.status(400).json({ message: pagination.error });
 

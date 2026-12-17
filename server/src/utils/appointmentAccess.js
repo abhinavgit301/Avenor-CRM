@@ -1,4 +1,5 @@
 import { creCustomerWhere, creVehicleWhere } from './creAccess.js';
+import { ccmIdFilter, getAttachedGmCcmIds, getCcmPartitionIds } from './gmScope.js';
 
 function normalizeRole(role) {
   const value = String(role || '').toUpperCase();
@@ -12,14 +13,25 @@ function normalizeRole(role) {
 
 export function appointmentVisibilityWhere(user) {
   const role = normalizeRole(user?.role);
-  if (role === 'Admin' || role === 'GM') return {};
-  if (role === 'CCM') {
-    const ccmId = user.ccmId || 'no-access';
+  if (role === 'Admin') return {};
+  if (role === 'GM') {
+    const ccmIds = getAttachedGmCcmIds(user);
+    if (!ccmIds?.length) return { id: 'no-access' };
     return {
-      ccmId,
+      ccmId: { in: ccmIds },
       OR: [
-        { vehicleId: null, OR: [{ customerId: null }, { customer: { is: { ccmId } } }] },
-        { vehicle: { is: { ccmId } } },
+        { vehicleId: null, OR: [{ customerId: null }, { customer: { is: { ccmId: { in: ccmIds } } } }] },
+        { vehicle: { is: { ccmId: { in: ccmIds } } } },
+      ],
+    };
+  }
+  if (role === 'CCM') {
+    const ccmFilter = ccmIdFilter(getCcmPartitionIds(user));
+    return {
+      ccmId: ccmFilter,
+      OR: [
+        { vehicleId: null, OR: [{ customerId: null }, { customer: { is: { ccmId: ccmFilter } } }] },
+        { vehicle: { is: { ccmId: ccmFilter } } },
       ],
     };
   }
@@ -33,8 +45,10 @@ export function appointmentVisibilityWhere(user) {
     };
   }
   if (role !== 'CRE') return { id: 'no-access' };
+  const creCcmId = user?.ccmId ? String(user.ccmId).trim() : 'no-access';
+  const independentCre = Boolean(user?.workshopId);
   return {
-    ccmId: user?.ccmId || 'no-access',
+    ...(independentCre ? {} : { ccmId: creCcmId }),
     OR: [
       { assigneeId: user?.id || 'no-access' },
       { createdById: user?.id || 'no-access' },
@@ -44,7 +58,7 @@ export function appointmentVisibilityWhere(user) {
       {
         OR: [
           { vehicleId: null },
-          { vehicle: { is: { ccmId: user?.ccmId || 'no-access', ...creVehicleWhere(user) } } },
+          { vehicle: { is: { ...(independentCre ? {} : { ccmId: creCcmId }), ...creVehicleWhere(user) } } },
         ],
       },
     ],

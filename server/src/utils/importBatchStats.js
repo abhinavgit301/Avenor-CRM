@@ -30,14 +30,14 @@ const createSnapshotFields = {
 const createSnapshotOptionalFields = {
   Customer: ['address', 'city', 'pin'],
   MasterCallList: ['assignmentNeedsReview', 'vehicleId'],
-  Vehicle: ['physicalVehicleId', 'serviceContactStatus', 'serviceStatusCohort', 'profileServiceContactStatus', 'profileServiceStatusCohort'],
+  Vehicle: ['physicalVehicleId', 'deactivatedAt', 'deactivatedReason', 'transferStatus', 'serviceContactStatus', 'serviceStatusCohort', 'profileServiceContactStatus', 'profileServiceStatusCohort'],
   WorkshopVisit: ['normalizedRepairOrderNo', 'physicalVehicleId', 'ownershipPending'],
   MonthlyCustomerDataEntry: ['createdByIdSnapshot', 'createdByNameSnapshot', 'createdByUsernameSnapshot'],
 };
 
 const updateSnapshotFields = {
   Customer: new Set(['customerCode', 'fullName', 'mobileNumber', 'alternatePhone', 'email', 'address', 'city', 'pin', 'ccmId', 'updatedAt']),
-  Vehicle: new Set(['vin', 'registrationNumber', 'make', 'model', 'variant', 'year', 'saleDate', 'status', 'customerId', 'ccmId', 'updatedAt']),
+  Vehicle: new Set(['vin', 'registrationNumber', 'make', 'model', 'variant', 'year', 'saleDate', 'status', 'deactivatedAt', 'deactivatedReason', 'transferStatus', 'customerId', 'ccmId', 'updatedAt']),
   WorkshopVisit: new Set(['repairOrderNo', 'customerId', 'vehicleId', 'ccmId', 'totalLaborCost', 'totalPartsCost', 'totalAmount', 'visitDate', 'closingDate', 'gpDate', 'importedDetails', 'updatedAt']),
   MasterCallList: new Set(['customerName', 'mobileNumber', 'vin', 'registrationNumber', 'ccmId', 'vehicleId', 'ownerUserId', 'assignmentNeedsReview', 'status', 'updatedAt']),
   Allocation: new Set(['vehicleId', 'creId', 'ccmId', 'serviceType', 'category', 'status', 'notes', 'updatedAt']),

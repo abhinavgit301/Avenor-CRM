@@ -9,6 +9,8 @@ import { prisma } from '../config/prisma.js';
 import { allocateUnassignedMasterCallListEntries, lockCcmAllocationTeam } from '../utils/customerAllocation.js';
 import { findCanonicalMasterCallListEntry, lockMasterCallListsByVin } from '../utils/masterCallList.js';
 import { findOrCreatePhysicalVehicleLifecycle } from '../utils/physicalVehicle.js';
+import { assertGmCcmAccess, resolvePeerGmCcmIdsForCcm } from '../utils/gmScope.js';
+import { listImportDestinations, resolveImportTarget } from '../utils/importScope.js';
 import { lockPhysicalVehicles, reconcilePhysicalVehicleMilestones } from '../utils/physicalVehicleMilestones.js';
 import { clearWorkshopPerformanceCache } from './workshopPerformanceController.js';
 import { importSnapshot, recordImportChange } from '../utils/importChangeLog.js';
@@ -92,7 +94,12 @@ export async function resolveImportTargetCcm(user, requestedCcmIds, database = p
   }
 
   const ccm = await database.user.findFirst({
-    where: { role: 'CCM', ccmId, status: 'active' },
+    where: {
+      role: 'CCM',
+      ccmId,
+      status: 'active',
+      ...(role === 'GM' ? { gmId: user?.id || 'no-access' } : {}),
+    },
     select: { ccmId: true },
   });
   return ccm ? { ccmId: ccm.ccmId } : { error: 'The selected CCM assignment is invalid.' };
@@ -257,12 +264,115 @@ async function recordRowError(transaction, batchId, rowError) {
   await transaction.importRowError.create({ data: { importBatchId: batchId, ...rowError } });
 }
 
+export async function getImportDestinations(req, res) {
+  const result = await listImportDestinations(req.user, prisma);
+  if (result.error) return res.status(result.status || 403).json({ message: result.error });
+  return res.json(result);
+}
+
+export async function previewRepairOrdersImport(req, res) {
+  const content = req.body?.content ?? req.body?.csvContent;
+  const requestedCcmIds = [req.body?.ccmId, req.query?.ccmId, req.params?.ccmId].filter(Boolean);
+  const target = await resolveImportTarget(req.user, {
+    workshopId: req.body?.workshopId,
+    franchiseId: req.body?.franchiseId,
+    ccmId: requestedCcmIds[0] || '',
+  });
+  if (target.error) return res.status(target.status || 403).json({ message: target.error });
+  if (typeof content !== 'string' || content.length > 1_800_000) {
+    return res.status(400).json({ message: 'CSV content is required and must be smaller than 1.8 MB.' });
+  }
+  const parsed = parseRepairOrderCsv(content);
+  if (parsed.error) return res.status(400).json({ message: parsed.error });
+  if (parsed.rows.length === 0) return res.status(400).json({ message: 'CSV has no data rows.' });
+
+  const ccmId = target.ccmId;
+  const roNumbers = [...new Set(parsed.rows.map(({ row }) => normalizeRepairOrderNo(row.roNumber)).filter(Boolean))];
+  const vins = [...new Set(parsed.rows.map(({ row }) => normalizeVin(row.vin || '')).filter(Boolean))];
+  const [existingVisits, existingVehicles] = await Promise.all([
+    roNumbers.length
+      ? prisma.workshopVisit.findMany({
+        where: { ccmId, normalizedRepairOrderNo: { in: roNumbers } },
+        include: { physicalVehicle: { select: { vin: true } } },
+      })
+      : [],
+    vins.length
+      ? prisma.vehicle.findMany({
+        where: { ccmId, vin: { in: vins } },
+        include: { customer: { select: { fullName: true, mobileNumber: true } } },
+      })
+      : [],
+  ]);
+
+  const existingKeys = new Map(existingVisits.map((v) => [buildRepairOrderKey(v.ccmId, v.normalizedRepairOrderNo), normalizeVin(v.physicalVehicle.vin)]));
+  const vehicleByVin = new Map(existingVehicles.map((v) => [normalizeVin(v.vin), v]));
+
+  const summary = { total: parsed.rows.length, valid: 0, duplicate: 0, ownershipConflict: 0, rejected: 0 };
+  const previewRows = [];
+
+  for (const { row, rowNumber } of parsed.rows) {
+    const vin = normalizeVin(row.vin || '');
+    const roNumber = String(row.roNumber || '').trim();
+    const missingField = validateRepairOrderImportFields(row);
+    if (missingField) {
+      summary.rejected += 1;
+      previewRows.push({ rowNumber, vin, roNumber, status: 'rejected', reason: `${missingField.field} is required.` });
+      continue;
+    }
+    const evaluated = evaluateRepairOrderRow({ ...row, vin, roNumber, ccmId, ownerCcmId: ccmId }, existingKeys);
+    if (evaluated.status === 'skipped') {
+      summary.duplicate += 1;
+      previewRows.push({ rowNumber, vin, roNumber, status: 'duplicate', reason: evaluated.reason });
+      continue;
+    }
+    if (evaluated.status !== 'processed') {
+      summary.rejected += 1;
+      previewRows.push({ rowNumber, vin, roNumber, status: 'rejected', reason: evaluated.reason });
+      continue;
+    }
+    existingKeys.set(buildRepairOrderKey(ccmId, roNumber), vin);
+    const existingVeh = vehicleByVin.get(vin);
+    if (existingVeh?.customer && isDifferentImportedCustomer(row, existingVeh.customer)) {
+      summary.ownershipConflict += 1;
+      previewRows.push({
+        rowNumber,
+        vin,
+        roNumber,
+        status: 'ownership_conflict',
+        reason: 'Customer details differ from existing Workshop owner; will queue RO_IMPORT pending ownership review.',
+      });
+      continue;
+    }
+    summary.valid += 1;
+    previewRows.push({ rowNumber, vin, roNumber, status: 'valid', reason: existingVeh ? 'Append RO to existing vehicle' : 'Create customer, vehicle, and RO' });
+  }
+
+  return res.json({
+    destination: {
+      franchiseId: target.franchiseId,
+      workshopId: target.workshopId,
+      franchiseName: target.attribution?.franchiseNameSnapshot || null,
+      workshopName: target.attribution?.workshopNameSnapshot || null,
+      gmName: target.attribution?.gmNameSnapshot || null,
+    },
+    summary,
+    rows: previewRows.slice(0, 200),
+  });
+}
+
 export async function importRepairOrders(req, res) {
   const fileName = path.basename(String(req.body?.fileName || 'repair-orders.csv')).slice(0, 255);
   const content = req.body?.content ?? req.body?.csvContent;
-  const requestedCcmIds = [req.body?.ccmId, req.query?.ccmId, req.params?.ccmId];
-  const target = await resolveImportTargetCcm(req.user, requestedCcmIds);
-  if (target.error) return res.status(403).json({ message: target.error });
+  const requestedCcmIds = [req.body?.ccmId, req.query?.ccmId, req.params?.ccmId].filter(Boolean);
+  if (requestedCcmIds.length > 1 && new Set(requestedCcmIds.map((v) => String(v).trim())).size > 1) {
+    return res.status(403).json({ message: 'Only one target CCM may be selected.' });
+  }
+  const target = await resolveImportTarget(req.user, {
+    workshopId: req.body?.workshopId,
+    franchiseId: req.body?.franchiseId,
+    ccmId: requestedCcmIds[0] || '',
+  });
+  if (target.error) return res.status(target.status || 403).json({ message: target.error });
   const importedByUserId = req.user.id;
   const batchCcmId = target.ccmId;
   if (typeof content !== 'string' || content.length > 1_800_000) {
@@ -315,6 +425,13 @@ export async function importRepairOrders(req, res) {
           importType: 'repair_order',
           importedByUserId,
           ccmId: batchCcmId,
+          franchiseId: target.attribution?.franchiseId || null,
+          workshopId: target.attribution?.workshopId || null,
+          gmIdSnapshot: target.attribution?.gmIdSnapshot || null,
+          franchiseNameSnapshot: target.attribution?.franchiseNameSnapshot || null,
+          workshopNameSnapshot: target.attribution?.workshopNameSnapshot || null,
+          gmNameSnapshot: target.attribution?.gmNameSnapshot || null,
+          ccmNameSnapshot: target.attribution?.ccmNameSnapshot || null,
           idempotencyKey,
           contentHash,
           totalRows: parsed.rows.length,
@@ -612,8 +729,24 @@ export async function importRepairOrders(req, res) {
           await lockCcmAllocationTeam(transaction, ccmId);
           const physicalVehicle = await findOrCreatePhysicalVehicleLifecycle(transaction, vin);
           await lockPhysicalVehicles(transaction, [physicalVehicle.id]);
-          const isDeactivatedPhysical = Boolean(physicalVehicle.deactivatedAt);
-          const isOwnershipPending = !isDeactivatedPhysical && physicalVehicle.transferStatus === 'PENDING';
+          const targetGmCcmIds = await resolvePeerGmCcmIdsForCcm(transaction, ccmId);
+          const gmTicketState = await transaction.vehicleDeactivationTicket.findFirst({
+            where: {
+              physicalVehicleId: physicalVehicle.id,
+              submittedCcmId: { in: targetGmCcmIds },
+              reversedAt: null,
+              OR: [
+                { status: 'ACCEPTED', reason: { in: ['CAR_SCRAPPED', 'OTHER'] } },
+                { status: 'ACCEPTED', reason: 'CAR_SOLD', transferStatus: 'PENDING' },
+              ],
+            },
+            orderBy: [{ decisionAt: 'desc' }, { createdAt: 'desc' }],
+            select: { reason: true, transferStatus: true },
+          });
+          const isDeactivatedPhysical = Boolean(gmTicketState && gmTicketState.reason !== 'CAR_SOLD');
+          const isOwnershipPending = Boolean(
+            gmTicketState && gmTicketState.reason === 'CAR_SOLD' && gmTicketState.transferStatus === 'PENDING',
+          );
           const registrationOwner = registrationNumber
             ? await transaction.vehicle.findFirst({
               where: {
@@ -733,6 +866,8 @@ export async function importRepairOrders(req, res) {
             const existingPendingCandidate = await transaction.vehicleDeactivationTicket.findFirst({
               where: {
                 physicalVehicleId: physicalVehicle.id,
+                vehicleId: vehicle.id,
+                submittedCcmId: { in: targetGmCcmIds },
                 source: 'RO_IMPORT',
                 transferStatus: 'PENDING',
               },
@@ -981,17 +1116,41 @@ export async function importRepairOrders(req, res) {
 
 export async function getImportHistory(req, res) {
   const role = roleName(req.user.role);
-  const requestedCcmId = role === 'ADMIN' ? String(req.query?.ccmId || '').trim() : '';
+  const requestedCcmId = ['ADMIN', 'GM'].includes(role) ? String(req.query?.ccmId || '').trim() : '';
+  const requestedWorkshopId = ['ADMIN', 'GM'].includes(role) ? String(req.query?.workshopId || '').trim() : '';
+  const requestedFranchiseId = role === 'ADMIN' ? String(req.query?.franchiseId || '').trim() : '';
   if (requestedCcmId.length > 255) {
     return res.status(400).json({ message: 'ccmId must be 255 characters or fewer.' });
+  }
+  let gmCcmScope = null;
+  if (role === 'GM') {
+    const gmAccess = await assertGmCcmAccess(req.user, requestedCcmId);
+    if (!gmAccess.allowed) {
+      return res.status(403).json({ message: gmAccess.error });
+    }
+    gmCcmScope = gmAccess.ccmIds;
+    if (requestedWorkshopId) {
+      const ws = await prisma.workshop.findFirst({ where: { id: requestedWorkshopId, gmUserId: req.user.id }, select: { id: true } });
+      if (!ws) return res.status(403).json({ message: 'You are not permitted to view import history for this Workshop.' });
+    }
   }
   const cursor = decodeImportHistoryCursor(req.query?.cursor);
   if (cursor === undefined) {
     return res.status(400).json({ message: 'Import history cursor is invalid.' });
   }
   const where = {
-    ...(role === 'CCM' ? { importedByUserId: req.user.id } : {}),
-    ...(requestedCcmId ? { ccmId: requestedCcmId } : {}),
+    ...(role === 'CCM'
+      ? (req.user.workshopId
+        ? { OR: [{ workshopId: req.user.workshopId }, { importedByUserId: req.user.id }] }
+        : { importedByUserId: req.user.id })
+      : {}),
+    ...(requestedFranchiseId ? { franchiseId: requestedFranchiseId } : {}),
+    ...(requestedWorkshopId ? { workshopId: requestedWorkshopId } : {}),
+    ...(requestedCcmId
+      ? { ccmId: requestedCcmId }
+      : role === 'GM'
+        ? (gmCcmScope.length ? { ccmId: { in: gmCcmScope } } : { id: 'no-access' })
+        : {}),
     ...(cursor ? {
       OR: [
         { createdAt: { lt: cursor.createdAt } },
@@ -1006,6 +1165,13 @@ export async function getImportHistory(req, res) {
       fileName: true,
       importedByUserId: true,
       ccmId: true,
+      franchiseId: true,
+      workshopId: true,
+      gmIdSnapshot: true,
+      franchiseNameSnapshot: true,
+      workshopNameSnapshot: true,
+      gmNameSnapshot: true,
+      ccmNameSnapshot: true,
       totalRows: true,
       createdRows: true,
       appendedRows: true,

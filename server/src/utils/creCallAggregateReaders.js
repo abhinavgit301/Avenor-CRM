@@ -13,13 +13,14 @@ function dateRangeFilter(start, end) {
 
 // Sums the cre_call_daily rows per CRE for the workshop days in [start, end). start and end are workshop-day
 // boundary instants, so zonedDateKey maps them back to calendar days. Never touches the snapshot table.
-export async function readCreCallCountsByUser({ userIds, ccmId, kind, callSources, start, end, db = prisma }) {
+export async function readCreCallCountsByUser({ userIds, ccmId, ccmIds, kind, callSources, start, end, db = prisma }) {
   const counts = new Map(userIds.map((id) => [id, { callsMade: 0, callsPickedUp: 0 }]));
   if (!userIds.length) return counts;
+  const ccmFilter = Array.isArray(ccmIds) && ccmIds.length ? { in: ccmIds } : ccmId;
   const rows = await db.creCallDaily.findMany({
     where: {
       userId: { in: userIds },
-      ccmId,
+      ccmId: ccmFilter,
       scopeKind: kind,
       workshopDate: dateRangeFilter(start, end),
       callSource: callSources ? { in: callSources } : { not: 'WARRANTY' },
@@ -57,11 +58,12 @@ export async function readCreDailyRows({ userId, ccmId, kind, callSource, start,
 // Single entry point for the dashboard, quota board and performance endpoints. With the flag off it is the
 // original live groupBy; with it on it reads the transactional counters. `scopeWhere` is the live scope that the
 // counters' `kind` (OWNED or TEAM) reproduces. A counter read failure degrades to the live query.
-export async function getCreCallCountsForScope({ creIds, start, end, callSources, ccmId, kind, scopeWhere }) {
+export async function getCreCallCountsForScope({ creIds, start, end, callSources, ccmId, ccmIds, kind, scopeWhere }) {
   const live = () => getCreCallCounts({ creIds, start, end, callSources, ccmId, scopeWhere });
-  if (!isPerformanceAggregatesEnabled() || !ccmId || ccmId === 'no-access') return live();
+  const hasCcmScope = (Array.isArray(ccmIds) && ccmIds.length > 0) || (ccmId && ccmId !== 'no-access');
+  if (!isPerformanceAggregatesEnabled() || !hasCcmScope) return live();
   try {
-    return await readCreCallCountsByUser({ userIds: creIds, ccmId, kind, callSources, start, end });
+    return await readCreCallCountsByUser({ userIds: creIds, ccmId, ccmIds, kind, callSources, start, end });
   } catch (error) {
     console.error('Call counter read failed; falling back to live call counts:', error);
     return live();

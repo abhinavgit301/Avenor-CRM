@@ -16,6 +16,7 @@ import { scopeCacheInvalidation } from '../utils/callListCache.js';
 import { clearWorkshopPerformanceCache } from '../controllers/workshopPerformanceController.js';
 import { lockPhysicalVehicleIdentity } from '../utils/physicalVehicle.js';
 import { lockPhysicalVehicles } from '../utils/physicalVehicleMilestones.js';
+import { ccmIdFilter, getCcmPartitionIds, resolveGmCcmIds, resolvePeerGmCcmIdsForCcm } from '../utils/gmScope.js';
 
 const roleOf = (user) => String(user?.role || '').toUpperCase();
 
@@ -27,10 +28,12 @@ export function parseIsoDateOnly(value) {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === text ? date : false;
 }
 
-export async function findCustomersByNormalizedMobile(database, mobile, { ccmId = null, excludeCustomerId = null } = {}) {
+export async function findCustomersByNormalizedMobile(database, mobile, { ccmId = null, ccmIds = null, excludeCustomerId = null } = {}) {
   const digits = normalizeMobileDigits(mobile);
   if (digits.length < 7) return [];
   const lastTenDigits = digits.length >= 10 ? digits.slice(-10) : digits;
+  const normalizedCcmIds = Array.isArray(ccmIds) ? ccmIds.filter(Boolean) : null;
+  if (Array.isArray(ccmIds) && !normalizedCcmIds.length) return [];
   const rows = await database.$queryRaw`
     SELECT c."id", c."customerCode", c."fullName", c."mobileNumber", c."email", c."address", c."city", c."pin", c."ccmId"
     FROM "customers" c
@@ -42,6 +45,7 @@ export async function findCustomersByNormalizedMobile(database, mobile, { ccmId 
       )
     )
     AND (${ccmId}::text IS NULL OR c."ccmId" = ${ccmId})
+    AND (${normalizedCcmIds}::text[] IS NULL OR c."ccmId" = ANY(${normalizedCcmIds}::text[]))
     AND (${excludeCustomerId}::text IS NULL OR c."id" <> ${excludeCustomerId})
     ORDER BY c."updatedAt" DESC, c."id" ASC
     LIMIT 20
@@ -60,8 +64,12 @@ export async function lookupCustomersByMobileHandler(req, res) {
     return res.status(400).json({ message: 'Enter a valid mobile number (7 to 15 digits).' });
   }
   const ccmId = ['CRE', 'CCM'].includes(role) ? (req.user?.ccmId || 'no-access') : null;
+  const ccmIds = role === 'GM' ? await resolveGmCcmIds(req.user, prisma) : null;
+  if (role === 'GM' && !ccmIds.length) {
+    return res.json({ customers: [] });
+  }
   const excludeCustomerId = req.query?.excludeCustomerId ? String(req.query.excludeCustomerId).trim() : null;
-  const matches = await findCustomersByNormalizedMobile(prisma, mobile, { ccmId, excludeCustomerId });
+  const matches = await findCustomersByNormalizedMobile(prisma, mobile, { ccmId, ccmIds, excludeCustomerId });
   return res.json({
     customers: matches.map((customer) => ({
       id: customer.id,
@@ -339,15 +347,16 @@ export async function directOwnershipTransferHandler(req, res) {
     if (customerId && vehicle.customerId !== customerId) {
       return { conflict: 'The vehicle no longer belongs to this customer. Reload the profile and try again.' };
     }
-    if (vehicle.status !== 'ACTIVE' || vehicle.physicalVehicle.deactivatedAt) {
+    if (vehicle.status !== 'ACTIVE' || vehicle.deactivatedAt) {
       return { conflict: 'Inactive or scrapped vehicles cannot be directly transferred.' };
     }
-    if (vehicle.physicalVehicle.transferStatus === 'PENDING') {
+    if (vehicle.transferStatus === 'PENDING') {
       return { conflict: 'This vehicle has an ownership-pending deactivation. Complete the transfer from the waiting list.' };
     }
 
+    const gmCcmIds = await resolvePeerGmCcmIdsForCcm(transaction, vehicle.ccmId);
     const pendingTicket = await transaction.vehicleDeactivationTicket.findFirst({
-      where: { physicalVehicleId: vehicle.physicalVehicleId, status: 'PENDING' },
+      where: { physicalVehicleId: vehicle.physicalVehicleId, submittedCcmId: { in: gmCcmIds }, status: 'PENDING' },
       select: { id: true },
     });
     if (pendingTicket) {
@@ -377,16 +386,12 @@ export async function directOwnershipTransferHandler(req, res) {
       data: {
         customerId: newCustomer.id,
         status: 'ACTIVE',
+        transferStatus: 'CONFIRMED',
         serviceContactStatus: null,
         serviceStatusCohort: null,
         profileServiceContactStatus: null,
         profileServiceStatusCohort: null,
       },
-    });
-
-    await transaction.physicalVehicle.update({
-      where: { id: vehicle.physicalVehicleId },
-      data: { transferStatus: 'CONFIRMED' },
     });
 
     // Preserve CCM and CRE allocations; update MasterCallList buyer fields only without changing ownerUserId.
@@ -548,7 +553,7 @@ export async function completePendingOwnershipTransferHandler(req, res) {
       });
       return { transfer: existingHistory, ticket, idempotent: true };
     }
-    if (ticket.transferStatus !== 'PENDING' || ticket.physicalVehicle.deactivatedAt) {
+    if (ticket.transferStatus !== 'PENDING' || ticket.vehicle?.deactivatedAt) {
       return { conflict: 'This vehicle is not currently awaiting pending ownership confirmation.' };
     }
 
@@ -598,6 +603,9 @@ export async function completePendingOwnershipTransferHandler(req, res) {
         customerId: newCustomer.id,
         ccmId: targetCcmId,
         status: 'ACTIVE',
+        deactivatedAt: null,
+        deactivatedReason: null,
+        transferStatus: 'CONFIRMED',
         serviceContactStatus: null,
         serviceStatusCohort: null,
         profileServiceContactStatus: null,
@@ -605,14 +613,10 @@ export async function completePendingOwnershipTransferHandler(req, res) {
       },
     });
 
-    await transaction.physicalVehicle.update({
-      where: { id: ticket.physicalVehicleId },
-      data: { transferStatus: 'CONFIRMED' },
-    });
-
     // Associate any workshop visits flagged ownership-pending during the interim to the confirmed owner.
+    const gmCcmIds = await resolvePeerGmCcmIdsForCcm(transaction, targetCcmId);
     await transaction.workshopVisit.updateMany({
-      where: { physicalVehicleId: ticket.physicalVehicleId, ownershipPending: true },
+      where: { physicalVehicleId: ticket.physicalVehicleId, ccmId: { in: gmCcmIds }, ownershipPending: true },
       data: { customerId: newCustomer.id, ownershipPending: false },
     });
 
@@ -775,9 +779,12 @@ export async function reverseDeactivationTicketHandler(req, res) {
     return res.status(400).json({ message: 'A correction reason is required (2000 characters or fewer).' });
   }
 
+  const gmCcmIds = role === 'GM' ? await resolveGmCcmIds(req.user, prisma) : null;
   const scopeWhere = role === 'CCM'
     ? { id: ticketId, vehicle: { is: { ccmId: req.user.ccmId } } }
-    : { id: ticketId };
+    : gmCcmIds.length
+      ? { id: ticketId, submittedCcmId: { in: gmCcmIds }, vehicle: { is: { ccmId: { in: gmCcmIds } } } }
+      : { id: 'no-access' };
   const identity = await prisma.vehicleDeactivationTicket.findFirst({
     where: scopeWhere,
     select: { id: true, vehicleId: true, physicalVehicleId: true, vinSnapshot: true, submittedCcmId: true },
@@ -820,22 +827,19 @@ export async function reverseDeactivationTicketHandler(req, res) {
       },
     });
 
-    await transaction.physicalVehicle.update({
-      where: { id: ticket.physicalVehicleId },
+    const gmCcmIds = await resolvePeerGmCcmIdsForCcm(transaction, ticket.submittedCcmId);
+    await transaction.vehicle.updateMany({
+      where: { physicalVehicleId: ticket.physicalVehicleId, ccmId: { in: gmCcmIds }, status: 'INACTIVE' },
       data: {
+        status: 'ACTIVE',
         deactivatedAt: null,
         deactivatedReason: null,
         transferStatus: 'NOT_APPLICABLE',
       },
     });
 
-    await transaction.vehicle.updateMany({
-      where: { physicalVehicleId: ticket.physicalVehicleId, status: 'INACTIVE' },
-      data: { status: 'ACTIVE' },
-    });
-
     await transaction.workshopVisit.updateMany({
-      where: { physicalVehicleId: ticket.physicalVehicleId, ownershipPending: true },
+      where: { physicalVehicleId: ticket.physicalVehicleId, ccmId: { in: gmCcmIds }, ownershipPending: true },
       data: { ownershipPending: false },
     });
 
@@ -893,9 +897,13 @@ export async function confirmRoImportOwnershipHandler(req, res) {
     if (prior) return res.status(200).json({ transfer: prior, idempotent: true });
   }
 
+  const ccmPartitionFilter = role === 'CCM' ? ccmIdFilter(getCcmPartitionIds(req.user)) : null;
+  const gmCcmIds = role === 'GM' ? await resolveGmCcmIds(req.user, prisma) : null;
   const ticketScopeWhere = role === 'CCM'
-    ? { id: ticketId, source: 'RO_IMPORT', submittedCcmId: req.user.ccmId }
-    : { id: ticketId, source: 'RO_IMPORT' };
+    ? { id: ticketId, source: 'RO_IMPORT', submittedCcmId: ccmPartitionFilter }
+    : role === 'GM'
+      ? (gmCcmIds.length ? { id: ticketId, source: 'RO_IMPORT', submittedCcmId: { in: gmCcmIds } } : { id: 'no-access' })
+      : { id: ticketId, source: 'RO_IMPORT' };
   const identity = await prisma.vehicleDeactivationTicket.findFirst({
     where: ticketScopeWhere,
     select: { id: true, vehicleId: true, physicalVehicleId: true, vinSnapshot: true, submittedCcmId: true },
@@ -929,8 +937,8 @@ export async function confirmRoImportOwnershipHandler(req, res) {
     if (ticket.transferStatus !== 'PENDING') {
       return { conflict: 'Only pending RO-import ownership candidates can be confirmed.' };
     }
-    if (ticket.physicalVehicle.deactivatedAt) {
-      return { conflict: 'This physical vehicle is permanently deactivated and cannot be transferred.' };
+    if (ticket.vehicle?.deactivatedAt) {
+      return { conflict: 'This vehicle is permanently deactivated in this GM scope and cannot be transferred.' };
     }
     if (ticket.vehicle.customerId !== ticket.customerId) {
       return { conflict: 'Current vehicle owner has changed since this RO-import candidate was created. Reload and review before confirming.' };
@@ -966,16 +974,14 @@ export async function confirmRoImportOwnershipHandler(req, res) {
       data: {
         customerId: newCustomer.id,
         status: 'ACTIVE',
+        deactivatedAt: null,
+        deactivatedReason: null,
+        transferStatus: 'CONFIRMED',
         serviceContactStatus: null,
         serviceStatusCohort: null,
         profileServiceContactStatus: null,
         profileServiceStatusCohort: null,
       },
-    });
-
-    await transaction.physicalVehicle.update({
-      where: { id: ticket.physicalVehicleId },
-      data: { transferStatus: 'CONFIRMED' },
     });
 
     if (ticket.workshopVisitId) {
@@ -1090,9 +1096,13 @@ export async function rejectRoImportOwnershipHandler(req, res) {
   if (!reason) return res.status(400).json({ message: 'Rejection reason is required.' });
   if (reason.length > 2000) return res.status(400).json({ message: 'Rejection reason must be 2000 characters or fewer.' });
 
+  const ccmPartitionFilter = role === 'CCM' ? ccmIdFilter(getCcmPartitionIds(req.user)) : null;
+  const gmCcmIds = role === 'GM' ? await resolveGmCcmIds(req.user, prisma) : null;
   const ticketScopeWhere = role === 'CCM'
-    ? { id: ticketId, source: 'RO_IMPORT', submittedCcmId: req.user.ccmId }
-    : { id: ticketId, source: 'RO_IMPORT' };
+    ? { id: ticketId, source: 'RO_IMPORT', submittedCcmId: ccmPartitionFilter }
+    : role === 'GM'
+      ? (gmCcmIds.length ? { id: ticketId, source: 'RO_IMPORT', submittedCcmId: { in: gmCcmIds } } : { id: 'no-access' })
+      : { id: ticketId, source: 'RO_IMPORT' };
 
   const result = await prisma.$transaction(async (transaction) => {
     await transaction.$queryRaw`SELECT "id" FROM "vehicle_deactivation_tickets" WHERE "id" = ${ticketId} FOR UPDATE`;

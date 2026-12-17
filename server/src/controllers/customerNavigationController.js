@@ -221,7 +221,7 @@ async function discoverListAccess(transaction, user, list, entries) {
     ? await transaction.user.findMany({
       where: {
         role: 'CCM', status: 'active', ccmId: { in: vehicles.map(({ ccmId: id }) => id).filter(Boolean) },
-        OR: [{ gmId: user.id }, { gmId: null }],
+        gmId: user.id,
       },
       select: { id: true },
     })
@@ -250,12 +250,12 @@ async function revalidateListAccess(transaction, user, list, entries, plan) {
         source: list === 'follow_up_free_service' ? 'FREE_SERVICE' : 'WARRANTY',
         ...followUpVisibility(user),
       },
-      select: { id: true, customerId: true, vehicleId: true, vehicle: { select: { physicalVehicle: { select: { deactivatedAt: true } } } } },
+      select: { id: true, customerId: true, vehicleId: true, vehicle: { select: { deactivatedAt: true } } },
     });
     const byId = new Map(currentFollowUps.map((followUp) => [followUp.id, followUp]));
     return entries.every((entry) => {
       const followUp = byId.get(entry.rowId);
-      return followUp && !followUp.vehicle?.physicalVehicle?.deactivatedAt && followUp.customerId === entry.customerId
+      return followUp && !followUp.vehicle?.deactivatedAt && followUp.customerId === entry.customerId
         && (followUp.vehicleId || null) === entry.vehicleId;
     });
   }
@@ -269,7 +269,7 @@ async function revalidateListAccess(transaction, user, list, entries, plan) {
   });
   const currentVehicles = await transaction.vehicle.findMany({
     where: { id: { in: vehicleIds } },
-    select: { id: true, customerId: true, ccmId: true, physicalVehicleId: true, physicalVehicle: { select: { deactivatedAt: true } } },
+    select: { id: true, customerId: true, ccmId: true, physicalVehicleId: true, deactivatedAt: true },
   });
   const currentAllocations = await transaction.allocation.findMany({
     where: { id: { in: creAllocationIds }, ccmId, creId: user.id, status: 'assigned' },
@@ -278,14 +278,14 @@ async function revalidateListAccess(transaction, user, list, entries, plan) {
   const currentTeams = await transaction.user.findMany({
     where: {
       id: { in: teamIds },
-      role: 'CCM', status: 'active', OR: [{ gmId: user.id }, { gmId: null }],
+      role: 'CCM', status: 'active', gmId: user.id,
     },
     select: { ccmId: true },
   });
   const vehicleById = new Map(currentVehicles.map((row) => [row.id, row]));
   return entries.every((entry) => {
     const vehicle = vehicleById.get(entry.vehicleId);
-    if (!vehicle || vehicle.physicalVehicle?.deactivatedAt || vehicle.customerId !== entry.customerId || !vehicle.ccmId
+    if (!vehicle || vehicle.deactivatedAt || vehicle.customerId !== entry.customerId || !vehicle.ccmId
       || (vehicle.physicalVehicleId && !lockedPhysical.has(vehicle.physicalVehicleId))) return false;
     if (role === 'ADMIN') return true;
     if (role === 'GM') return currentTeams.some((team) => team.ccmId === vehicle.ccmId);

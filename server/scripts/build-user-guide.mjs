@@ -220,6 +220,7 @@ const guideSections = [
           title: 'Search and refine',
           copy: 'Use customer and vehicle details to find a record, then apply available date or status filters.',
           points: [
+            'All lists support a Contact status filter (Not contacted, Follow-up, Appointment, Contacted, Already serviced).',
             'Master Call List and follow-up date filters can use year, month, and day.',
             'Follow-up date filters use the scheduled Call On date.',
             'An empty result can mean no records match the full filter combination.',
@@ -458,7 +459,8 @@ const guideSections = [
           copy: 'Where the call action is available, open it from the follow-up row to log the contact.',
           points: [
             'Confirm the displayed customer before saving.',
-            'Record the actual outcome and schedule another follow-up only when needed.',
+            'Pending follow-ups appear as Not contacted in follow-up queues; same-day reschedules update the time in place and stay Not contacted.',
+            'Scheduling a follow-up on a different day marks the earlier day as Follow-up and creates a new Not contacted entry on the new date.',
           ],
         },
       ],
@@ -653,9 +655,8 @@ const guideSections = [
           title: 'Free Service call status',
           copy: 'This is a derived contact status for an individual milestone.',
           points: [
-            'No attempt or unanswered-only attempts: Not called.',
-            'At least one answered attempt: Called.',
-            'Latest attempt date and outcome still show the latest attempt.',
+            'No attempt or unanswered-only attempts: Not contacted.',
+            'Follow-up, Appointment, Contacted, or Already serviced reflect the latest qualifying outcome.',
             'The milestone remains pending until its service workflow records completion.',
           ],
         },
@@ -663,9 +664,9 @@ const guideSections = [
           title: 'Follow-up status',
           copy: 'This describes the planned contact task.',
           points: [
-            'Pending: still active in the queue.',
-            'Completed: follow-up task finished.',
-            'Cancelled: follow-up task no longer active.',
+            'Pending: active in queue (displays Not contacted); same-day reschedules update time in place.',
+            'Rescheduled: moved to another day (displays Follow-up on the original date).',
+            'Completed / Cancelled: follow-up task finished or no longer active.',
           ],
         },
       ],

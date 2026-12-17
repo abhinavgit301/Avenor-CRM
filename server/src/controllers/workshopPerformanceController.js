@@ -1,6 +1,15 @@
 import { prisma } from '../config/prisma.js';
 import { consolidateMasterCallListEntries } from '../utils/masterCallList.js';
 import { classifyServiceDue, getLatestServiceDate, getYearlyDueDate } from '../utils/serviceDue.js';
+import {
+  assertGmCcmAccess,
+  assertGmCreAccess,
+  isCreConsistentWithScope,
+  resolveCcmScopeIds,
+  resolveFranchiseScope,
+  resolveGmWorkshopIds,
+  resolveWorkshopScope,
+} from '../utils/gmScope.js';
 
 const OUTCOMES = ['CONTACTED', 'CALLBACK', 'NOT_INTERESTED', 'WRONG_NUMBER', 'APPOINTMENT_SET', 'FOLLOW_UP_LATER', 'NO_RESPONSE', 'OTHER', 'ALREADY_SERVICED'];
 
@@ -49,10 +58,10 @@ async function loadMasterCallListEntriesPaged(database, ccmIds, now) {
         vehicle: {
           select: {
             status: true,
+            deactivatedAt: true,
+            transferStatus: true,
             physicalVehicle: {
               select: {
-                deactivatedAt: true,
-                transferStatus: true,
                 workshopVisits: {
                   where: { visitDate: { lte: now } },
                   orderBy: { visitDate: 'desc' },
@@ -75,12 +84,22 @@ export async function queryWorkshopReportsData({
   year,
   month,
   tzOffset = 0,
+  franchiseId = '',
+  workshopId = '',
   ccmId = '',
   creId = '',
+  allowedCcmIds = null,
+  allowedWorkshopIds = null,
+  scopeName = '',
   now = new Date(),
 }, database = prisma) {
   if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12 || year < 2000 || year > 2100 || !Number.isFinite(tzOffset)) {
     return null;
+  }
+
+  const scopedCcmIds = Array.isArray(allowedCcmIds) ? allowedCcmIds : null;
+  if (scopedCcmIds && ccmId && !scopedCcmIds.includes(ccmId)) {
+    return { error: 'You are not permitted to view this CCM team.', status: 403 };
   }
 
   // Month boundaries in the viewer's local time.
@@ -88,25 +107,49 @@ export async function queryWorkshopReportsData({
   const monthEnd = new Date(Date.UTC(year, month, 1) + tzOffset * 60000);
   const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
 
-  const [users, archivedUsers] = await Promise.all([
-    database.user.findMany({
-    where: { role: { in: ['CCM', 'CRE'] }, ccmId: { not: null } },
-    select: { id: true, name: true, role: true, ccmId: true },
-    orderBy: { name: 'asc' },
-    }),
-    database.deletedUserIdentity.findMany({
-      where: { role: 'CRE', ccmId: { not: null } },
-      select: { id: true, name: true, role: true, ccmId: true },
-      orderBy: { name: 'asc' },
-    }),
-  ]);
+  const scopedWorkshopIds = Array.isArray(allowedWorkshopIds) ? allowedWorkshopIds : null;
+  const userScopeWhere = scopedCcmIds
+    ? (scopedWorkshopIds?.length
+      ? {
+        OR: [
+          ...(scopedCcmIds.length ? [{ ccmId: { in: scopedCcmIds } }] : []),
+          { ccmId: null, workshopId: { in: scopedWorkshopIds } },
+        ],
+      }
+      : { ccmId: { in: scopedCcmIds } })
+    : { OR: [{ ccmId: { not: null } }, { ccmId: null, workshopId: { not: null } }] };
+
+  const ccmScopeWhere = scopedCcmIds ? { ccmId: { in: scopedCcmIds } } : { ccmId: { not: null } };
+  const [users, archivedUsers] = scopedCcmIds && scopedCcmIds.length === 0 && !scopedWorkshopIds?.length
+    ? [[], []]
+    : await Promise.all([
+      database.user.findMany({
+        where: { role: { in: ['CCM', 'CRE'] }, ...userScopeWhere },
+        select: { id: true, name: true, role: true, ccmId: true, workshopId: true },
+        orderBy: { name: 'asc' },
+      }),
+      database.deletedUserIdentity.findMany({
+        where: { role: { in: ['CCM', 'CRE'] }, ...ccmScopeWhere },
+        select: { id: true, name: true, role: true, ccmId: true, workshopId: true },
+        orderBy: { name: 'asc' },
+      }),
+    ]);
   const reportUsers = [
-    ...users,
+    ...users.filter((user) => (
+      user.role !== 'CRE'
+      || !scopedCcmIds
+      || !scopedWorkshopIds?.length
+      || isCreConsistentWithScope(user, { allowedCcmIds: scopedCcmIds, allowedWorkshopIds: scopedWorkshopIds })
+    )),
     ...archivedUsers.map((user) => ({ ...user, archived: true })),
   ];
 
   let scopeUsers = reportUsers;
-  let scope = { type: 'all', id: null, name: 'All teams' };
+  let scope = {
+    type: 'all',
+    id: workshopId || franchiseId || null,
+    name: scopeName || 'All teams',
+  };
   if (creId) {
     const cre = reportUsers.find((user) => user.id === creId && user.role === 'CRE' && (!ccmId || user.ccmId === ccmId));
     if (!cre) return { error: ccmId ? 'CRE is not assigned to the selected CCM.' : 'CRE not found.' };
@@ -114,33 +157,77 @@ export async function queryWorkshopReportsData({
     scope = { type: 'cre', id: cre.id, name: cre.name };
   } else if (ccmId) {
     scopeUsers = reportUsers.filter((user) => user.ccmId === ccmId);
-    if (!scopeUsers.length) return { error: 'Team not found.' };
+    if (!scopeUsers.length && !scopedCcmIds?.includes(ccmId) && !workshopId) {
+      return { error: 'Team not found.' };
+    }
     const ccm = scopeUsers.find((user) => user.role === 'CCM');
-    scope = { type: 'ccm', id: ccmId, name: ccm?.name || 'Team' };
+    scope = { type: 'ccm', id: ccmId, name: ccm?.name || scopeName || ccmId || 'Team' };
   }
 
   const userIds = scopeUsers.map((user) => user.id);
+  const callWhere = ccmId && !creId
+    ? {
+      OR: [
+        { ccmId },
+        ...(userIds.length ? [{ ccmId: null, createdById: { in: userIds } }, { ccmId: null, createdByIdSnapshot: { in: userIds } }] : []),
+      ],
+      createdAt: { gte: monthStart, lt: monthEnd },
+    }
+    : (!creId && scopedCcmIds)
+      ? {
+        OR: [
+          ...(scopedCcmIds.length ? [{ ccmId: { in: scopedCcmIds } }] : []),
+          ...(userIds.length ? [{ createdById: { in: userIds } }, { createdByIdSnapshot: { in: userIds } }] : []),
+        ],
+        createdAt: { gte: monthStart, lt: monthEnd },
+      }
+      : {
+        OR: [{ createdById: { in: userIds } }, { createdByIdSnapshot: { in: userIds } }],
+        createdAt: { gte: monthStart, lt: monthEnd },
+      };
+  const appointmentWhere = ccmId && !creId
+    ? {
+      OR: [
+        { ccmId },
+        ...(userIds.length ? [{ ccmId: null, createdById: { in: userIds } }, { ccmId: null, createdByIdSnapshot: { in: userIds } }] : []),
+      ],
+      createdAt: { gte: monthStart, lt: monthEnd },
+    }
+    : (!creId && scopedCcmIds)
+      ? {
+        OR: [
+          ...(scopedCcmIds.length ? [{ ccmId: { in: scopedCcmIds } }] : []),
+          ...(userIds.length ? [{ createdById: { in: userIds } }, { createdByIdSnapshot: { in: userIds } }] : []),
+        ],
+        createdAt: { gte: monthStart, lt: monthEnd },
+      }
+      : {
+        OR: [{ createdById: { in: userIds } }, { createdByIdSnapshot: { in: userIds } }],
+        createdAt: { gte: monthStart, lt: monthEnd },
+      };
+
+  const masterListCcmIds = ccmId
+    ? [ccmId]
+    : [...new Set([...(scopedCcmIds || []), ...scopeUsers.map((user) => user.ccmId)].filter(Boolean))];
   const [calls, appointments, assigned, masterCallListEntries] = await Promise.all([
     database.callLog.findMany({
-      where: {
-        OR: [{ createdById: { in: userIds } }, { createdByIdSnapshot: { in: userIds } }],
-        createdAt: { gte: monthStart, lt: monthEnd },
-      },
-      select: { createdById: true, createdByIdSnapshot: true, customerId: true, outcome: true, createdAt: true },
+      where: callWhere,
+      select: { createdById: true, createdByIdSnapshot: true, customerId: true, ccmId: true, outcome: true, createdAt: true },
     }),
     database.appointment.findMany({
-      where: {
-        OR: [{ createdById: { in: userIds } }, { createdByIdSnapshot: { in: userIds } }],
-        createdAt: { gte: monthStart, lt: monthEnd },
-      },
-      select: { createdById: true, createdByIdSnapshot: true, createdAt: true },
+      where: appointmentWhere,
+      select: { createdById: true, createdByIdSnapshot: true, ccmId: true, createdAt: true },
     }),
-    database.masterCallList.groupBy({
-      by: ['ownerUserId'],
-      where: { ownerUserId: { in: userIds } },
-      _count: { _all: true },
-    }),
-    loadMasterCallListEntriesPaged(database, [...new Set(scopeUsers.map((user) => user.ccmId))], now),
+    userIds.length
+      ? database.masterCallList.groupBy({
+        by: ['ownerUserId'],
+        where: { ownerUserId: { in: userIds } },
+        _count: { _all: true },
+      })
+      : Promise.resolve([]),
+    masterListCcmIds.length
+      ? loadMasterCallListEntriesPaged(database, masterListCcmIds, now)
+      : Promise.resolve([]),
   ]);
 
   const dayKey = (date) => new Date(date.getTime() - tzOffset * 60000).toISOString().slice(0, 10);
@@ -168,8 +255,8 @@ export async function queryWorkshopReportsData({
   for (const entry of canonicalMasterCallListEntries) {
     if (entry.vehicle && (
       (entry.vehicle.status && entry.vehicle.status !== 'ACTIVE')
-      || entry.vehicle.physicalVehicle?.deactivatedAt
-      || entry.vehicle.physicalVehicle?.transferStatus === 'PENDING'
+      || entry.vehicle.deactivatedAt
+      || entry.vehicle.transferStatus === 'PENDING'
     )) continue;
     const isScopedCre = reportCreIds.has(entry.ownerUserId);
     if (scope.type === 'cre' && !isScopedCre) continue;
@@ -181,36 +268,87 @@ export async function queryWorkshopReportsData({
     }
   }
 
-  function summarize(members) {
+  function summarize(members, teamCcmId = null) {
     const ids = new Set(members.map((member) => member.id));
-    const memberCalls = calls.filter((call) => ids.has(call.createdById || call.createdByIdSnapshot));
-    const reached = new Set(memberCalls.map((call) => call.customerId)).size;
+    const memberCalls = calls.filter((call) => {
+      if (teamCcmId && call.ccmId) return call.ccmId === teamCcmId && (ids.has(call.createdById || call.createdByIdSnapshot) || scope.type === 'ccm' || scope.type === 'all');
+      return ids.has(call.createdById || call.createdByIdSnapshot);
+    });
+    const memberAppointments = appointments.filter((appointment) => {
+      if (teamCcmId && appointment.ccmId) return appointment.ccmId === teamCcmId && (ids.has(appointment.createdById || appointment.createdByIdSnapshot) || scope.type === 'ccm' || scope.type === 'all');
+      return ids.has(appointment.createdById || appointment.createdByIdSnapshot);
+    });
+    const reached = new Set(memberCalls.map((call) => call.customerId).filter(Boolean)).size;
     const assignedCount = members.reduce((sum, member) => sum + (assignedByUser.get(member.id) || 0), 0);
     const dueCustomers = members.reduce((sum, member) => sum + (dueCustomersByUser.get(member.id) || 0), 0);
     return {
       calls: memberCalls.length,
       customersReached: reached,
       appointmentsSet: memberCalls.filter((call) => call.outcome === 'APPOINTMENT_SET').length,
-      appointmentsBooked: appointments.filter((appointment) => ids.has(appointment.createdById || appointment.createdByIdSnapshot)).length,
+      appointmentsBooked: memberAppointments.length,
       assignedRecords: assignedCount,
       dueCustomers,
       reachPercent: percent(reached, assignedCount),
     };
   }
 
-  const totals = summarize(scopeUsers);
+  const totals = summarize(scopeUsers, ccmId || null);
   totals.conversionPercent = percent(totals.appointmentsBooked, totals.calls);
   totals.dueServices = dueServices;
 
   let breakdown;
   if (scope.type === 'all') {
-    const teamIds = [...new Set(scopeUsers.map((user) => user.ccmId))];
+    const teamIds = [...new Set([
+      ...scopeUsers.map((user) => user.ccmId),
+      ...calls.map((c) => c.ccmId),
+      ...appointments.map((a) => a.ccmId),
+    ].filter(Boolean))];
     breakdown = teamIds.map((id) => {
       const members = scopeUsers.filter((user) => user.ccmId === id);
-      return { id, name: members.find((user) => user.role === 'CCM')?.name || id, kind: 'Team', ...summarize(members) };
+      return { id, name: members.find((user) => user.role === 'CCM')?.name || id, kind: 'Team', ...summarize(members, id) };
     });
   } else if (scope.type === 'ccm') {
-    breakdown = scopeUsers.map((user) => ({ id: user.id, name: user.name, kind: user.role, ...summarize([user]) }));
+    const ccmMemberIds = new Set(scopeUsers.map((u) => u.id));
+    const missingActorIds = new Set();
+    const snapshotNames = new Map();
+    for (const call of calls) {
+      const actorId = call.createdById || call.createdByIdSnapshot;
+      if (actorId && !ccmMemberIds.has(actorId)) {
+        missingActorIds.add(actorId);
+        if (call.createdByNameSnapshot) snapshotNames.set(actorId, call.createdByNameSnapshot);
+      }
+    }
+    for (const appt of appointments) {
+      const actorId = appt.createdById || appt.createdByIdSnapshot;
+      if (actorId && !ccmMemberIds.has(actorId)) {
+        missingActorIds.add(actorId);
+        if (appt.createdByNameSnapshot) snapshotNames.set(actorId, appt.createdByNameSnapshot);
+      }
+    }
+    const actorIds = [...missingActorIds];
+    const [activeHistorical, deletedHistorical] = actorIds.length
+      ? await Promise.all([
+        database.user.findMany({ where: { id: { in: actorIds } }, select: { id: true, name: true, role: true } }),
+        database.deletedUserIdentity.findMany({ where: { id: { in: actorIds } }, select: { id: true, name: true, role: true } }),
+      ])
+      : [[], []];
+    const resolvedActors = new Map([...deletedHistorical, ...activeHistorical].map((u) => [u.id, u]));
+    const historicalActors = actorIds.map((id) => {
+      const found = resolvedActors.get(id);
+      return {
+        id,
+        name: found?.name || snapshotNames.get(id) || `CRE (${id.slice(0, 6)})`,
+        role: found?.role || 'CRE',
+        ccmId,
+      };
+    });
+    const ccmBreakdownUsers = [...scopeUsers, ...historicalActors];
+    breakdown = ccmBreakdownUsers.map((user) => ({
+      id: user.id,
+      name: user.name,
+      kind: user.role,
+      ...summarize([user], ccmId),
+    }));
   } else {
     breakdown = [];
   }
@@ -229,10 +367,92 @@ export async function getWorkshopPerformance(req, res) {
   const year = Number(req.query.year);
   const month = Number(req.query.month);
   const tzOffset = Number(req.query.tzOffset || 0);
-  const ccmId = req.query.ccmId ? String(req.query.ccmId) : '';
-  const creId = req.query.creId ? String(req.query.creId) : '';
+  const franchiseId = req.query.franchiseId ? String(req.query.franchiseId).trim() : '';
+  const workshopId = req.query.workshopId ? String(req.query.workshopId).trim() : '';
+  const ccmId = req.query.ccmId ? String(req.query.ccmId).trim() : '';
+  const creId = req.query.creId ? String(req.query.creId).trim() : '';
+  const role = String(req.user?.role || '').toUpperCase();
 
-  const cacheKey = [year, month, tzOffset, ccmId, creId].join('|');
+  let allowedCcmIds = null;
+  let allowedWorkshopIds = null;
+  let scopeName = '';
+
+  if (franchiseId) {
+    const fScope = await resolveFranchiseScope(franchiseId, req.user);
+    if (!fScope.allowed) {
+      return res.status(fScope.status || 403).json({ message: fScope.error });
+    }
+    allowedCcmIds = fScope.partitionIds;
+    allowedWorkshopIds = fScope.workshopIds;
+    scopeName = fScope.franchise?.name || '';
+  }
+
+  if (workshopId) {
+    const wScope = await resolveWorkshopScope(workshopId, req.user);
+    if (!wScope.allowed) {
+      return res.status(wScope.status || 403).json({ message: wScope.error });
+    }
+    allowedCcmIds = allowedCcmIds
+      ? allowedCcmIds.filter((id) => wScope.partitionIds.includes(id))
+      : wScope.partitionIds;
+    allowedWorkshopIds = [wScope.workshop.id];
+    scopeName = wScope.workshop.name;
+  }
+
+  if (role === 'GM') {
+    const gmAccess = await assertGmCcmAccess(req.user, ccmId);
+    if (!gmAccess.allowed) {
+      return res.status(403).json({ message: gmAccess.error });
+    }
+    const gmWorkshops = await resolveGmWorkshopIds(req.user);
+    allowedCcmIds = allowedCcmIds
+      ? gmAccess.ccmIds.filter((id) => allowedCcmIds.includes(id))
+      : gmAccess.ccmIds;
+    allowedWorkshopIds = allowedWorkshopIds
+      ? allowedWorkshopIds.filter((id) => gmWorkshops.includes(id))
+      : gmWorkshops;
+    if (creId) {
+      const creAccess = await assertGmCreAccess(req.user, creId, allowedCcmIds, prisma, allowedWorkshopIds);
+      if (!creAccess.allowed) {
+        return res.status(403).json({ message: creAccess.error });
+      }
+    }
+  } else if (role === 'CCM') {
+    const ccmScope = await resolveCcmScopeIds(req.user);
+    if (!ccmScope.length) {
+      return res.status(403).json({ message: 'A CCM assignment is required to view workshop performance.' });
+    }
+    if (ccmId && !ccmScope.includes(ccmId)) {
+      return res.status(403).json({ message: 'You are not permitted to access this CCM team.' });
+    }
+    allowedCcmIds = allowedCcmIds
+      ? ccmScope.filter((id) => allowedCcmIds.includes(id))
+      : ccmScope;
+    allowedWorkshopIds = req.user?.workshopId ? [String(req.user.workshopId).trim()] : [];
+    if (creId) {
+      const cre = await prisma.user.findFirst({
+        where: {
+          id: creId,
+          role: 'CRE',
+          OR: [
+            { ccmId: { in: allowedCcmIds } },
+            ...(allowedWorkshopIds.length ? [{ ccmId: null, workshopId: { in: allowedWorkshopIds } }] : []),
+          ],
+        },
+        select: { id: true, ccmId: true, workshopId: true },
+      });
+      if (!cre || !isCreConsistentWithScope(cre, { allowedCcmIds, allowedWorkshopIds })) {
+        return res.status(403).json({ message: 'You are not permitted to access this CRE.' });
+      }
+    }
+  }
+
+  const scopeCacheKey = role === 'GM'
+    ? `GM:${req.user.id}`
+    : role === 'CCM'
+      ? `CCM:${req.user.workshopId || req.user.id}`
+      : 'ADMIN';
+  const cacheKey = [scopeCacheKey, year, month, tzOffset, franchiseId, workshopId, ccmId, creId].join('|');
   let data;
   if (REPORT_CACHE_TTL_MS > 0) {
     const cached = reportCache.get(cacheKey);
@@ -242,7 +462,18 @@ export async function getWorkshopPerformance(req, res) {
       // Concurrent identical requests share one query.
       let pending = reportInFlight.get(cacheKey);
       if (!pending) {
-        pending = queryWorkshopReportsData({ year, month, tzOffset, ccmId, creId })
+        pending = queryWorkshopReportsData({
+          year,
+          month,
+          tzOffset,
+          franchiseId,
+          workshopId,
+          ccmId,
+          creId,
+          allowedCcmIds,
+          allowedWorkshopIds,
+          scopeName,
+        })
           .then((result) => {
             if (result && !result.error) rememberReport(cacheKey, result);
             return result;
@@ -253,10 +484,21 @@ export async function getWorkshopPerformance(req, res) {
       data = await pending;
     }
   } else {
-    data = await queryWorkshopReportsData({ year, month, tzOffset, ccmId, creId });
+    data = await queryWorkshopReportsData({
+      year,
+      month,
+      tzOffset,
+      franchiseId,
+      workshopId,
+      ccmId,
+      creId,
+      allowedCcmIds,
+      allowedWorkshopIds,
+      scopeName,
+    });
   }
   if (!data) return res.status(400).json({ message: 'A valid year and month are required.' });
-  if (data.error) return res.status(404).json({ message: data.error });
+  if (data.error) return res.status(data.status || 404).json({ message: data.error });
 
   return res.json(data);
 }
