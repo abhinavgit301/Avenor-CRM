@@ -95,38 +95,41 @@ export default function OperationsDashboard() {
   const extUptime = overview?.externalUptime;
   const events = overview?.events;
 
-  const baseSeries = history?.series?.cpuPercent?.length
-    ? history.series.cpuPercent
-    : history?.series?.memoryPercent?.length
-      ? history.series.memoryPercent
-      : history?.series?.dbConnections?.length
-        ? history.series.dbConnections
-        : history?.series?.apiP95Ms || [];
+  const buildChartSeries = (keys) => {
+    const primary = keys.map((k) => history?.series?.[k]).find((arr) => Array.isArray(arr) && arr.length > 0) || [];
+    return primary.map((pt, idx) => {
+      const row = {
+        time: new Date(pt.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      };
+      for (const k of keys) {
+        row[k] = history?.series?.[k]?.[idx]?.value ?? null;
+      }
+      return row;
+    });
+  };
 
-  const chartData = baseSeries.map((pt, idx) => ({
-    time: new Date(pt.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    cpu: history?.series?.cpuPercent?.[idx]?.value ?? null,
-    memory: history?.series?.memoryPercent?.[idx]?.value ?? null,
-    dbConns: history?.series?.dbConnections?.[idx]?.value ?? null,
-    apiP95: history?.series?.apiP95Ms?.[idx]?.value ?? null,
-  }));
+  const resourceChartData = buildChartSeries(['cpuPercent', 'memoryPercent']);
+  const latencyChartData = buildChartSeries(['apiP95Ms']);
+  const trafficDbChartData = buildChartSeries(['apiRpm', 'dbConnections']);
 
   return (
     <section className="customer-workspace ops-dashboard">
       {error && <p className="form-alert error" role="alert">{error}</p>}
 
-      <section className="panel wp-filters">
-        <label>
-          Historical Range
-          <select value={range} onChange={(e) => setRange(e.target.value)}>
-            {RANGES.map((r) => <option key={r} value={r}>Last {r}</option>)}
-          </select>
-        </label>
-        <label>
-          Auto-Refresh (30s)
-          <input type="checkbox" checked={autoRefresh} onChange={(e) => setAutoRefresh(e.target.checked)} />
-        </label>
-        <button type="button" className="outline-btn" onClick={() => loadData(range)} disabled={loading}>
+      <section className="panel" style={{ marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '1.25rem' }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', margin: 0 }}>
+            <span className="performance-note" style={{ fontWeight: 600 }}>Historical Range</span>
+            <select value={range} onChange={(e) => setRange(e.target.value)} style={{ width: 'auto', minWidth: '110px' }}>
+              {RANGES.map((r) => <option key={r} value={r}>Last {r}</option>)}
+            </select>
+          </label>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', margin: 0, cursor: 'pointer' }}>
+            <input type="checkbox" checked={autoRefresh} onChange={(e) => setAutoRefresh(e.target.checked)} style={{ width: 'auto', margin: 0 }} />
+            <span className="performance-note" style={{ fontWeight: 600 }}>Auto-Refresh (30s)</span>
+          </label>
+        </div>
+        <button type="button" className="outline-btn compact-btn" onClick={() => loadData(range)} disabled={loading}>
           {loading ? 'Refreshing…' : 'Refresh Now'}
         </button>
       </section>
@@ -171,6 +174,17 @@ export default function OperationsDashboard() {
                     <tr><td>Disk Usage (/)</td><td><strong>{formatMetric(infra?.diskPercent, (v) => v.toFixed(1))}</strong></td><td><StatusBadge status={infra?.diskPercent?.status} /></td></tr>
                     <tr><td>VPS Uptime</td><td><strong>{formatUptime(infra?.vpsUptimeSeconds?.value)}</strong></td><td><StatusBadge status={infra?.vpsUptimeSeconds?.status} /></td></tr>
                     <tr><td>Postgres Container</td><td><strong>{infra?.postgresContainerUp?.value === 1 ? 'Running' : infra?.postgresContainerUp?.value === 0 ? 'Down' : 'UNKNOWN'}</strong></td><td><StatusBadge status={infra?.postgresContainerUp?.status} /></td></tr>
+                    <tr>
+                      <td>Service Restarts (Current / 24h)</td>
+                      <td>
+                        <strong>
+                          Backend: {app?.processRestarts?.value ?? 'UNKNOWN'} ({infra?.serviceRestartHistory?.backend?.events24h?.value ?? 'UNKNOWN'} in 24h)
+                          {' · '}
+                          PG: {infra?.postgresRestarts?.value ?? 'UNKNOWN'} ({infra?.serviceRestartHistory?.postgres?.events24h?.value ?? 'UNKNOWN'} in 24h)
+                        </strong>
+                      </td>
+                      <td><StatusBadge status={infra?.postgresRestarts?.status || app?.processRestarts?.status} /></td>
+                    </tr>
                   </tbody>
                 </table>
               </div>
@@ -185,9 +199,11 @@ export default function OperationsDashboard() {
                 <table>
                   <tbody>
                     <tr><td>Database Size</td><td><strong>{formatBytes(pg?.databaseSizeBytes?.value)}</strong></td><td><StatusBadge status={pg?.databaseSizeBytes?.status} /></td></tr>
-                    <tr><td>Connections (Active / Idle / Max)</td><td><strong>{pg?.activeConnections?.value ?? '?'} / {pg?.idleConnections?.value ?? '?'} / {pg?.maxConnections?.value ?? '?'}</strong></td><td><StatusBadge status={pg?.connectionUtilizationPercent?.status} /></td></tr>
+                    <tr><td>Connections (A / I / Max)</td><td><strong>{pg?.activeConnections?.value ?? '?'} / {pg?.idleConnections?.value ?? '?'} / {pg?.maxConnections?.value ?? '?'}</strong></td><td><StatusBadge status={pg?.connectionUtilizationPercent?.status} /></td></tr>
                     <tr><td>Cache Hit Ratio</td><td><strong>{formatMetric(pg?.cacheHitRatioPercent, (v) => v.toFixed(2))}</strong></td><td><StatusBadge status={pg?.cacheHitRatioPercent?.status} /></td></tr>
                     <tr><td>Waiting Locks</td><td><strong>{pg?.waitingLocksCount?.value ?? 'UNKNOWN'}</strong></td><td><StatusBadge status={pg?.waitingLocksCount?.status} /></td></tr>
+                    <tr><td>Long-Running Queries (&gt;5s)</td><td><strong>{pg?.longRunningQueriesCount?.value ?? 'UNKNOWN'} ({pg?.longestQuerySeconds?.value != null ? `${pg.longestQuerySeconds.value.toFixed(1)}s max` : 'UNKNOWN'})</strong></td><td><StatusBadge status={pg?.longRunningQueriesCount?.status !== 'UNKNOWN' ? pg?.longRunningQueriesCount?.status : pg?.longestQuerySeconds?.status} /></td></tr>
+                    <tr><td>Autovacuum (Active / Last)</td><td><strong>{pg?.autovacuumActiveWorkers?.value ?? 'UNKNOWN'} active · {pg?.lastAutovacuumAt?.value ? formatTs(pg.lastAutovacuumAt.value) : 'UNKNOWN'}</strong></td><td><StatusBadge status={pg?.autovacuumActiveWorkers?.status} /></td></tr>
                     <tr><td>Deadlocks (Cumulative)</td><td><strong>{pg?.deadlocksTotal?.value ?? 'UNKNOWN'}</strong></td><td><StatusBadge status={pg?.deadlocksTotal?.status} /></td></tr>
                     <tr><td>Temp-File Rate (5m)</td><td><strong>{pg?.tempBytesPerSec?.value !== null && pg?.tempBytesPerSec?.value !== undefined ? `${formatBytes(pg.tempBytesPerSec.value)}/s` : 'UNKNOWN'}</strong></td><td><StatusBadge status={pg?.tempBytesPerSec?.status} /></td></tr>
                   </tbody>
@@ -243,18 +259,51 @@ export default function OperationsDashboard() {
             {!history?.available ? (
               <p className="empty-state">Historical Prometheus time-series unavailable (UNKNOWN). Install and bind Prometheus on 127.0.0.1:9090 in Phase 2 to populate trends.</p>
             ) : (
-              <div style={{ width: '100%', height: 260 }}>
-                <ResponsiveContainer>
-                  <LineChart data={chartData}>
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="time" />
-                    <YAxis />
-                    <Tooltip />
-                    <Line type="monotone" dataKey="cpu" name="CPU %" stroke="#145a62" dot={false} />
-                    <Line type="monotone" dataKey="memory" name="RAM %" stroke="#398b80" dot={false} />
-                    <Line type="monotone" dataKey="apiP95" name="API p95 (ms)" stroke="#d28a39" dot={false} />
-                  </LineChart>
-                </ResponsiveContainer>
+              <div className="content-grid">
+                <div>
+                  <h4>Host Utilization (%)</h4>
+                  <div style={{ width: '100%', height: 220 }}>
+                    <ResponsiveContainer>
+                      <LineChart data={resourceChartData}>
+                        <CartesianGrid strokeDasharray="3 3" />
+                        <XAxis dataKey="time" />
+                        <YAxis domain={[0, 100]} unit="%" />
+                        <Tooltip />
+                        <Line type="monotone" dataKey="cpuPercent" name="CPU %" stroke="#145a62" dot={false} />
+                        <Line type="monotone" dataKey="memoryPercent" name="RAM %" stroke="#398b80" dot={false} />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+                <div>
+                  <h4>API Latency p95 (ms)</h4>
+                  <div style={{ width: '100%', height: 220 }}>
+                    <ResponsiveContainer>
+                      <LineChart data={latencyChartData}>
+                        <CartesianGrid strokeDasharray="3 3" />
+                        <XAxis dataKey="time" />
+                        <YAxis unit="ms" />
+                        <Tooltip />
+                        <Line type="monotone" dataKey="apiP95Ms" name="API p95 (ms)" stroke="#d28a39" dot={false} />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+                <div>
+                  <h4>API Throughput (rpm) &amp; DB Connections</h4>
+                  <div style={{ width: '100%', height: 220 }}>
+                    <ResponsiveContainer>
+                      <LineChart data={trafficDbChartData}>
+                        <CartesianGrid strokeDasharray="3 3" />
+                        <XAxis dataKey="time" />
+                        <YAxis />
+                        <Tooltip />
+                        <Line type="monotone" dataKey="apiRpm" name="API req/min" stroke="#2563eb" dot={false} />
+                        <Line type="monotone" dataKey="dbConnections" name="DB Connections" stroke="#7c3aed" dot={false} />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
               </div>
             )}
           </section>
@@ -289,7 +338,11 @@ export default function OperationsDashboard() {
             <article className="panel">
               <div className="panel-header">
                 <h3>Operational & Security Events</h3>
-                <span>401: {events?.securityTotals?.authFailures401 ?? 0} · 403: {events?.securityTotals?.forbidden403 ?? 0}</span>
+                <span>
+                  Failed Snapshots: <strong>{String(events?.failedSnapshotsCount ?? 'UNKNOWN')}</strong>
+                  {' · '}Failed Imports: <strong>{(events?.recentFailedImports || []).length}</strong>
+                  {' · '}401: {events?.securityTotals?.authFailures401 ?? 0} · 403: {events?.securityTotals?.forbidden403 ?? 0}
+                </span>
               </div>
               <div className="table-scroll">
                 <table>
@@ -311,8 +364,16 @@ export default function OperationsDashboard() {
                         <td><span className="badge badge-warning">{ev.statusCode}</span></td>
                       </tr>
                     ))}
-                    {(!events?.recentAppErrors?.length && !events?.recentSecurityEvents?.length) && (
-                      <tr><td colSpan="4" className="empty-state">No recent 5xx errors or security denials. Failed snapshots: {String(events?.failedSnapshotsCount ?? 'UNKNOWN')}</td></tr>
+                    {(events?.recentFailedImports || []).map((imp) => (
+                      <tr key={`imp-${imp.id}`}>
+                        <td>{formatTs(imp.createdAt)}</td>
+                        <td>IMPORT_{String(imp.status || 'failed').toUpperCase()}</td>
+                        <td><code>{imp.fileName || `Batch #${imp.id}`}</code> ({imp.rejectedRows ?? 0}/{imp.totalRows ?? 0} rejected)</td>
+                        <td><span className="badge badge-warning">{imp.status}</span></td>
+                      </tr>
+                    ))}
+                    {(!events?.recentAppErrors?.length && !events?.recentSecurityEvents?.length && !events?.recentFailedImports?.length) && (
+                      <tr><td colSpan="4" className="empty-state">No recent 5xx errors, security denials, or failed/partial imports.</td></tr>
                     )}
                   </tbody>
                 </table>

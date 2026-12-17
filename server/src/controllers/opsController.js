@@ -109,6 +109,46 @@ export async function queryPrometheusRange(promUrl, promql, startSec, endSec, st
   }
 }
 
+export function getMonitoredDbName(env = process.env) {
+  const raw = String(env.PG_MONITOR_DBNAME || env.OPS_PG_DBNAME || 'lakshmi_hyundai_crm').trim();
+  const safe = raw.replace(/[^a-zA-Z0-9_-]/g, '');
+  return safe || 'lakshmi_hyundai_crm';
+}
+
+async function querySafePgActivityAndAutovacuum(db) {
+  if (typeof db?.$queryRaw !== 'function') return null;
+  try {
+    const [activityRows, vacuumRows] = await Promise.all([
+      db.$queryRaw`
+        SELECT
+          COUNT(*) FILTER (WHERE state = 'active' AND now() - query_start > interval '5 seconds')::int AS long_running_count,
+          COALESCE(MAX(EXTRACT(EPOCH FROM (now() - query_start))) FILTER (WHERE state = 'active' AND query_start IS NOT NULL), 0)::float8 AS max_query_seconds,
+          COUNT(*) FILTER (WHERE backend_type = 'autovacuum worker')::int AS active_autovacuum_workers
+        FROM pg_stat_activity
+        WHERE datname = current_database()
+      `,
+      db.$queryRaw`
+        SELECT
+          COALESCE(SUM(n_dead_tup), 0)::bigint AS dead_tuples,
+          MAX(last_autovacuum) AS last_autovacuum_at
+        FROM pg_stat_user_tables
+      `,
+    ]);
+    const act = Array.isArray(activityRows) ? activityRows[0] : null;
+    const vac = Array.isArray(vacuumRows) ? vacuumRows[0] : null;
+    if (!act || act.long_running_count === undefined) return null;
+    return {
+      longRunningCount: Number(act.long_running_count),
+      maxQuerySeconds: Number.isFinite(Number(act.max_query_seconds)) ? Number(act.max_query_seconds) : null,
+      activeAutovacuumWorkers: Number(act.active_autovacuum_workers),
+      deadTuples: vac && vac.dead_tuples !== undefined ? Number(vac.dead_tuples) : null,
+      lastAutovacuumAt: vac?.last_autovacuum_at ? new Date(vac.last_autovacuum_at).toISOString() : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function getOpsOverview(req, res, deps = {}) {
   if (String(req.user?.role || '').toUpperCase() !== 'ADMIN') {
     return res.status(403).json({ message: 'Internal Operations Dashboard is restricted to Admin users.' });
@@ -119,11 +159,13 @@ export async function getOpsOverview(req, res, deps = {}) {
 
   const db = deps.db || prisma;
   const fetchImpl = deps.fetchImpl || fetch;
-  const promUrl = process.env.PROMETHEUS_URL || 'http://127.0.0.1:9090';
+  const env = deps.env || process.env;
+  const promUrl = env.PROMETHEUS_URL || 'http://127.0.0.1:9090';
+  const dbName = getMonitoredDbName(env);
   const nowIso = new Date().toISOString();
   const appMetrics = getInProcessAppMetrics();
 
-  const [readiness, failedBatches, failedSnapshots, externalUptime, promResults] = await Promise.all([
+  const [readiness, failedBatches, failedSnapshots, pgRuntimeStats, externalUptime, promResults] = await Promise.all([
     getReadiness(db).catch(() => ({ statusCode: 503, body: { ok: false, database: 'unavailable' } })),
     typeof db?.importBatch?.findMany === 'function'
       ? db.importBatch.findMany({
@@ -136,7 +178,8 @@ export async function getOpsOverview(req, res, deps = {}) {
     typeof db?.crePerformanceSnapshot?.count === 'function'
       ? db.crePerformanceSnapshot.count({ where: { status: 'failed' } }).catch(() => null)
       : Promise.resolve(0),
-    queryExternalUptimeStatus(fetchImpl, process.env),
+    querySafePgActivityAndAutovacuum(db),
+    queryExternalUptimeStatus(fetchImpl, env),
     Promise.all([
       queryPrometheusInstant(promUrl, 'up{job="node"}', fetchImpl),
       queryPrometheusInstant(promUrl, '100 - (avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)', fetchImpl),
@@ -145,17 +188,23 @@ export async function getOpsOverview(req, res, deps = {}) {
       queryPrometheusInstant(promUrl, '(1 - (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"})) * 100', fetchImpl),
       queryPrometheusInstant(promUrl, 'time() - node_boot_time_seconds', fetchImpl),
       queryPrometheusInstant(promUrl, 'pg_up', fetchImpl),
-      queryPrometheusInstant(promUrl, 'pg_database_size_bytes{datname="lakshmi_hyundai_crm"}', fetchImpl),
-      queryPrometheusInstant(promUrl, 'sum(pg_stat_activity_count{datname="lakshmi_hyundai_crm"})', fetchImpl),
+      queryPrometheusInstant(promUrl, `pg_database_size_bytes{datname="${dbName}"}`, fetchImpl),
+      queryPrometheusInstant(promUrl, `sum(pg_stat_activity_count{datname="${dbName}"})`, fetchImpl),
       queryPrometheusInstant(promUrl, 'pg_settings_max_connections', fetchImpl),
-      queryPrometheusInstant(promUrl, 'sum(pg_stat_activity_count{datname="lakshmi_hyundai_crm",state="active"})', fetchImpl),
-      queryPrometheusInstant(promUrl, 'sum(pg_stat_activity_count{datname="lakshmi_hyundai_crm",state="idle"})', fetchImpl),
-      queryPrometheusInstant(promUrl, 'sum(pg_stat_database_deadlocks{datname="lakshmi_hyundai_crm"})', fetchImpl),
-      queryPrometheusInstant(promUrl, '(sum(pg_stat_database_blks_hit{datname="lakshmi_hyundai_crm"}) / NULLIF(sum(pg_stat_database_blks_hit{datname="lakshmi_hyundai_crm"}) + sum(pg_stat_database_blks_read{datname="lakshmi_hyundai_crm"}), 0)) * 100', fetchImpl),
-      queryPrometheusInstant(promUrl, 'rate(pg_stat_database_temp_bytes{datname="lakshmi_hyundai_crm"}[5m])', fetchImpl),
-      queryPrometheusInstant(promUrl, 'sum(pg_locks_count{datname="lakshmi_hyundai_crm"})', fetchImpl),
+      queryPrometheusInstant(promUrl, `sum(pg_stat_activity_count{datname="${dbName}",state="active"})`, fetchImpl),
+      queryPrometheusInstant(promUrl, `sum(pg_stat_activity_count{datname="${dbName}",state="idle"})`, fetchImpl),
+      queryPrometheusInstant(promUrl, `sum(pg_stat_database_deadlocks{datname="${dbName}"})`, fetchImpl),
+      queryPrometheusInstant(promUrl, `(sum(pg_stat_database_blks_hit{datname="${dbName}"}) / NULLIF(sum(pg_stat_database_blks_hit{datname="${dbName}"}) + sum(pg_stat_database_blks_read{datname="${dbName}"}), 0)) * 100`, fetchImpl),
+      queryPrometheusInstant(promUrl, `rate(pg_stat_database_temp_bytes{datname="${dbName}"}[5m])`, fetchImpl),
+      queryPrometheusInstant(promUrl, `sum(pg_locks_count{datname="${dbName}"})`, fetchImpl),
       queryPrometheusInstant(promUrl, 'max(avenor_service_active{service="lakshmi-postgres"})', fetchImpl),
       queryPrometheusInstant(promUrl, 'max(avenor_service_restarts{service="lakshmi-hyundai-backend"})', fetchImpl),
+      queryPrometheusInstant(promUrl, 'max(avenor_service_restarts{service="lakshmi-postgres"})', fetchImpl),
+      queryPrometheusInstant(promUrl, 'changes(avenor_service_restarts{service="lakshmi-hyundai-backend"}[24h])', fetchImpl),
+      queryPrometheusInstant(promUrl, 'changes(avenor_service_restarts{service="lakshmi-postgres"}[24h])', fetchImpl),
+      queryPrometheusInstant(promUrl, `max(pg_stat_activity_max_tx_duration{datname="${dbName}"})`, fetchImpl),
+      queryPrometheusInstant(promUrl, `sum(pg_stat_user_tables_n_dead_tup{datname="${dbName}"})`, fetchImpl),
+      queryPrometheusInstant(promUrl, `max(pg_stat_user_tables_last_autovacuum{datname="${dbName}"})`, fetchImpl),
     ]),
   ]);
 
@@ -163,6 +212,8 @@ export async function getOpsOverview(req, res, deps = {}) {
     nodeUp, cpuPct, memPct, swapPct, diskPct, vpsUptime,
     pgUp, pgSizeBytes, pgConnTotal, pgMaxConn, pgActive, pgIdle,
     pgDeadlocks, pgCacheHit, pgTempRate, pgLocks, pgContainerUp, backendRestarts,
+    pgRestarts, backendRestartEvents24h, pgRestartEvents24h,
+    pgMaxTxDuration, pgDeadTuplesProm, pgLastAutovacuumProm,
   ] = promResults;
 
   const prometheusReachable = promResults.some((r) => r.ok);
@@ -194,7 +245,56 @@ export async function getOpsOverview(req, res, deps = {}) {
       collectedAt: pgContainerUp.collectedAt,
       status: pgContainerUp.value === 1 ? 'HEALTHY' : pgContainerUp.value === 0 ? 'CRITICAL' : 'UNKNOWN',
     }),
+    postgresRestarts: buildMetric({
+      value: pgRestarts.value,
+      unit: 'count',
+      collectedAt: pgRestarts.collectedAt,
+      status: pgRestarts.value !== null ? (pgRestarts.value > 0 ? 'WARNING' : 'HEALTHY') : 'UNKNOWN',
+    }),
+    serviceRestartHistory: {
+      backend: {
+        currentCount: buildMetric({
+          value: backendRestarts.value,
+          unit: 'count',
+          collectedAt: backendRestarts.collectedAt,
+          status: backendRestarts.value !== null ? (backendRestarts.value > 0 ? 'WARNING' : 'HEALTHY') : 'UNKNOWN',
+        }),
+        events24h: buildMetric({
+          value: backendRestartEvents24h.value,
+          unit: 'count',
+          collectedAt: backendRestartEvents24h.collectedAt,
+          status: backendRestartEvents24h.value !== null ? (backendRestartEvents24h.value > 0 ? 'WARNING' : 'HEALTHY') : 'UNKNOWN',
+        }),
+      },
+      postgres: {
+        currentCount: buildMetric({
+          value: pgRestarts.value,
+          unit: 'count',
+          collectedAt: pgRestarts.collectedAt,
+          status: pgRestarts.value !== null ? (pgRestarts.value > 0 ? 'WARNING' : 'HEALTHY') : 'UNKNOWN',
+        }),
+        events24h: buildMetric({
+          value: pgRestartEvents24h.value,
+          unit: 'count',
+          collectedAt: pgRestartEvents24h.collectedAt,
+          status: pgRestartEvents24h.value !== null ? (pgRestartEvents24h.value > 0 ? 'WARNING' : 'HEALTHY') : 'UNKNOWN',
+        }),
+      },
+    },
   };
+
+  const longestQuerySecValue = pgMaxTxDuration.value !== null
+    ? pgMaxTxDuration.value
+    : (pgRuntimeStats?.maxQuerySeconds ?? null);
+  const longestQuerySource = pgMaxTxDuration.value !== null ? 'prometheus' : 'postgres-stats';
+  const longestQueryCollectedAt = pgMaxTxDuration.value !== null ? pgMaxTxDuration.collectedAt : nowIso;
+
+  const lastAutovacuumValue = pgLastAutovacuumProm.value && pgLastAutovacuumProm.value > 0
+    ? new Date(pgLastAutovacuumProm.value * 1000).toISOString()
+    : (pgRuntimeStats?.lastAutovacuumAt ?? null);
+  const deadTuplesValue = pgDeadTuplesProm.value !== null
+    ? pgDeadTuplesProm.value
+    : (pgRuntimeStats?.deadTuples ?? null);
 
   const postgresql = {
     availability: buildMetric({
@@ -224,6 +324,41 @@ export async function getOpsOverview(req, res, deps = {}) {
     cacheHitRatioPercent: evaluateThreshold(pgCacheHit.value, { warn: 95, crit: 90, collectedAt: pgCacheHit.collectedAt, unit: '%', invert: true }),
     tempBytesPerSec: evaluateThreshold(pgTempRate.value, { warn: 5_000_000, crit: 25_000_000, collectedAt: pgTempRate.collectedAt, unit: 'B/s' }),
     waitingLocksCount: evaluateThreshold(pgLocks.value, { warn: 5, crit: 15, collectedAt: pgLocks.collectedAt, unit: 'count' }),
+    longRunningQueriesCount: evaluateThreshold(pgRuntimeStats?.longRunningCount ?? null, {
+      warn: 1,
+      crit: 5,
+      collectedAt: nowIso,
+      unit: 'count',
+      source: 'postgres-stats',
+    }),
+    longestQuerySeconds: evaluateThreshold(longestQuerySecValue, {
+      warn: 5,
+      crit: 30,
+      collectedAt: longestQueryCollectedAt,
+      unit: 's',
+      source: longestQuerySource,
+    }),
+    autovacuumActiveWorkers: buildMetric({
+      value: pgRuntimeStats?.activeAutovacuumWorkers ?? null,
+      unit: 'count',
+      source: 'postgres-stats',
+      collectedAt: nowIso,
+      status: pgRuntimeStats?.activeAutovacuumWorkers !== undefined && pgRuntimeStats?.activeAutovacuumWorkers !== null ? 'HEALTHY' : 'UNKNOWN',
+    }),
+    lastAutovacuumAt: buildMetric({
+      value: lastAutovacuumValue,
+      unit: 'timestamp',
+      source: pgLastAutovacuumProm.value ? 'prometheus' : 'postgres-stats',
+      collectedAt: pgLastAutovacuumProm.value ? pgLastAutovacuumProm.collectedAt : nowIso,
+      status: lastAutovacuumValue ? 'HEALTHY' : 'UNKNOWN',
+    }),
+    deadTuplesTotal: buildMetric({
+      value: deadTuplesValue,
+      unit: 'count',
+      source: pgDeadTuplesProm.value !== null ? 'prometheus' : 'postgres-stats',
+      collectedAt: pgDeadTuplesProm.value !== null ? pgDeadTuplesProm.collectedAt : nowIso,
+      status: deadTuplesValue !== null ? 'HEALTHY' : 'UNKNOWN',
+    }),
   };
 
   const application = {
@@ -316,14 +451,16 @@ export async function getOpsHistory(req, res, deps = {}) {
   }
 
   const fetchImpl = deps.fetchImpl || fetch;
-  const promUrl = process.env.PROMETHEUS_URL || 'http://127.0.0.1:9090';
+  const env = deps.env || process.env;
+  const promUrl = env.PROMETHEUS_URL || 'http://127.0.0.1:9090';
+  const dbName = getMonitoredDbName(env);
   const endSec = Math.floor(Date.now() / 1000);
   const startSec = endSec - spec.seconds;
 
   const [cpu, memory, dbConns, apiRpm, apiP95] = await Promise.all([
     queryPrometheusRange(promUrl, '100 - (avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)', startSec, endSec, spec.step, fetchImpl),
     queryPrometheusRange(promUrl, '(1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100', startSec, endSec, spec.step, fetchImpl),
-    queryPrometheusRange(promUrl, 'sum(pg_stat_activity_count{datname="lakshmi_hyundai_crm"})', startSec, endSec, spec.step, fetchImpl),
+    queryPrometheusRange(promUrl, `sum(pg_stat_activity_count{datname="${dbName}"})`, startSec, endSec, spec.step, fetchImpl),
     queryPrometheusRange(promUrl, 'sum(rate(avenor_http_requests_total[5m])) * 60', startSec, endSec, spec.step, fetchImpl),
     queryPrometheusRange(promUrl, 'avenor_http_request_duration_ms{quantile="0.95"}', startSec, endSec, spec.step, fetchImpl),
   ]);
@@ -369,6 +506,9 @@ export async function queryExternalUptimeStatus(fetchImpl = fetch, env = process
       return { provider: 'UptimeRobot', configured: true, status: 'UNKNOWN', uptimeRatio24h: null, responseTimeMs: null, lastCheckedAt: null, note: 'External provider unreachable.' };
     }
     const payload = await res.json();
+    if (payload?.stat && payload.stat !== 'ok') {
+      return { provider: 'UptimeRobot', configured: true, status: 'UNKNOWN', uptimeRatio24h: null, responseTimeMs: null, lastCheckedAt: null, note: 'External provider returned an error status.' };
+    }
     const monitor = payload?.monitors?.[0];
     if (!monitor) {
       return { provider: 'UptimeRobot', configured: true, status: 'UNKNOWN', uptimeRatio24h: null, responseTimeMs: null, lastCheckedAt: null, note: 'No monitor found.' };
@@ -377,12 +517,16 @@ export async function queryExternalUptimeStatus(fetchImpl = fetch, env = process
     const latestRt = monitor.response_times?.[0];
     const lastCheckedAt = latestRt?.datetime ? new Date(Number(latestRt.datetime) * 1000).toISOString() : null;
     const ratios = String(monitor.custom_uptime_ratio || '').split('-');
+    const ratioNum = ratios[0] !== '' && Number.isFinite(Number(ratios[0])) ? Number(ratios[0]) : null;
+    const rtNum = latestRt?.value !== undefined && latestRt?.value !== null && Number.isFinite(Number(latestRt.value))
+      ? Number(latestRt.value)
+      : null;
     return {
       provider: 'UptimeRobot',
       configured: true,
       status,
-      uptimeRatio24h: ratios[0] ? Number(ratios[0]) : null,
-      responseTimeMs: latestRt?.value ? Number(latestRt.value) : null,
+      uptimeRatio24h: ratioNum,
+      responseTimeMs: rtNum,
       lastCheckedAt,
     };
   } catch {

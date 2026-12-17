@@ -310,36 +310,72 @@ export default function UserManagementPanel(props) {
       </section>
 
       {currentLevel === 1 && unresolvedTotal > 0 && (
-        <section className="panel" style={{ marginBottom: '1rem', borderLeft: '4px solid #d97706' }}>
+        <section className="panel" style={{ marginBottom: '1rem' }}>
           <div className="panel-header">
-            <h3>Independent &amp; Unresolved Entities ({unresolvedTotal})</h3>
-            <span className="badge badge-neutral">Manageable independently</span>
+            <div>
+              <h3>Unassigned &amp; Independent Entities ({unresolvedTotal})</h3>
+              <p className="performance-note">Legacy or standalone accounts awaiting Franchise or Workshop assignment.</p>
+            </div>
+            <span className="badge badge-warning">{unresolvedTotal} pending assignment</span>
           </div>
-          <div style={{ display: 'grid', gap: '0.4rem', paddingTop: '0.4rem' }}>
-            {unresolvedOrg.gmsWithoutFranchise?.map((gm) => (
-              <div key={gm.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span><strong>GM:</strong> {gm.name} ({gm.username}) — No Franchise assigned</span>
-                <button type="button" className="outline-btn compact-btn" onClick={() => startUserEdit(gm)}>Assign Franchise</button>
-              </div>
-            ))}
-            {unresolvedOrg.workshopsWithoutGm?.map((w) => (
-              <div key={w.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span><strong>Workshop:</strong> {w.name} — No GM assigned (ready for GM reassignment in Allocations)</span>
-                <button type="button" className="outline-btn compact-btn" onClick={() => { setSelectedFranchiseId(w.franchiseId); setSelectedWorkshopId(w.id); }}>Inspect Workshop</button>
-              </div>
-            ))}
-            {unresolvedOrg.ccmsWithoutWorkshop?.map((ccm) => (
-              <div key={ccm.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span><strong>CCM:</strong> {ccm.name} ({ccm.ccmId}) — No Workshop assigned</span>
-                <button type="button" className="outline-btn compact-btn" onClick={() => startUserEdit(ccm)}>Assign Workshop</button>
-              </div>
-            ))}
-            {unresolvedOrg.cresWithoutValidCcm?.map((cre) => (
-              <div key={cre.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span><strong>CRE:</strong> {cre.name} ({cre.username}) — Unassigned CRE</span>
-                <button type="button" className="outline-btn compact-btn" onClick={() => startUserEdit(cre)}>Edit CRE</button>
-              </div>
-            ))}
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Role</th>
+                  <th>Name</th>
+                  <th>Identifier</th>
+                  <th>Status</th>
+                  <th style={{ textAlign: 'right' }}>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {unresolvedOrg.gmsWithoutFranchise?.map((gm) => (
+                  <tr key={gm.id}>
+                    <td><span className="badge badge-blue">GM</span></td>
+                    <td><strong>{gm.name}</strong></td>
+                    <td><code>{gm.username}</code></td>
+                    <td className="performance-note">No Franchise assigned</td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button type="button" className="outline-btn compact-btn" onClick={() => startUserEdit(gm)}>Assign Franchise</button>
+                    </td>
+                  </tr>
+                ))}
+                {unresolvedOrg.workshopsWithoutGm?.map((w) => (
+                  <tr key={w.id}>
+                    <td><span className="badge badge-neutral">Workshop</span></td>
+                    <td><strong>{w.name}</strong></td>
+                    <td><code>{w.dealerCode || w.id}</code></td>
+                    <td className="performance-note">No GM assigned</td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button type="button" className="outline-btn compact-btn" onClick={() => { setSelectedFranchiseId(w.franchiseId); setSelectedWorkshopId(w.id); }}>Inspect Workshop</button>
+                    </td>
+                  </tr>
+                ))}
+                {unresolvedOrg.ccmsWithoutWorkshop?.map((ccm) => (
+                  <tr key={ccm.id}>
+                    <td><span className="badge badge-neutral">CCM</span></td>
+                    <td><strong>{ccm.name}</strong></td>
+                    <td><code>{ccm.ccmId || ccm.username}</code></td>
+                    <td className="performance-note">No Workshop assigned</td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button type="button" className="outline-btn compact-btn" onClick={() => startUserEdit(ccm)}>Assign Workshop</button>
+                    </td>
+                  </tr>
+                ))}
+                {unresolvedOrg.cresWithoutValidCcm?.map((cre) => (
+                  <tr key={cre.id}>
+                    <td><span className="badge badge-neutral">CRE</span></td>
+                    <td><strong>{cre.name}</strong></td>
+                    <td><code>{cre.username}</code></td>
+                    <td className="performance-note">Unassigned CRE</td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button type="button" className="outline-btn compact-btn" onClick={() => startUserEdit(cre)}>Edit CRE</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </section>
       )}
@@ -347,7 +383,16 @@ export default function UserManagementPanel(props) {
       {/* LEVEL 1: Franchise KPI Cards */}
       {currentLevel === 1 && (
         franchises.length === 0 ? (
-          <section className="panel"><p className="empty-state">No franchises created yet. Create a franchise to organize GMs and workshops.</p></section>
+          <section className="panel" style={{ textAlign: 'center', padding: '2.25rem 1.5rem' }}>
+            <Building2 size={28} aria-hidden="true" style={{ margin: '0 auto 0.65rem', opacity: 0.65 }} />
+            <h3 style={{ marginBottom: '0.35rem' }}>No Franchises Created Yet</h3>
+            <p className="performance-note" style={{ marginBottom: '1rem' }}>
+              Create your first Franchise to organize GMs, Workshops, CCMs, and CREs.
+            </p>
+            <button type="button" className="primary-btn compact-btn" onClick={() => openFranchiseModal()}>
+              <Plus size={14} aria-hidden="true" /> Create First Franchise
+            </button>
+          </section>
         ) : (
           <section className="stats-grid">
             {franchises.map((f) => (
