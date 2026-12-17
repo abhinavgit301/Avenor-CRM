@@ -72,10 +72,10 @@ test('Organizational lifecycle, GM/CCM/Workshop/Franchise deletion, reassignment
     const startResult = spawnSync(
       path.join(pgBin, `pg_ctl${ext}`),
       ['-D', dataDir, '-l', logFile, '-o', pgOptions, 'start'],
-      { encoding: 'utf8' },
+      { stdio: 'ignore' },
     );
     const pgLog = existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
-    assert.equal(startResult.status, 0, `pg_ctl start failed: ${startResult.stderr || ''}\n${pgLog}`);
+    assert.equal(startResult.status, 0, `pg_ctl start failed:\n${pgLog}`);
 
     const createDb = spawnSync(
       path.join(pgBin, `createdb${ext}`),
@@ -96,6 +96,7 @@ test('Organizational lifecycle, GM/CCM/Workshop/Franchise deletion, reassignment
     assert.equal(pushResult.status, 0, `${pushResult.stdout}\n${pushResult.stderr}`);
 
     const { prisma } = await import('../src/config/prisma.js');
+    await prisma.$executeRawUnsafe('INSERT INTO "performance_snapshot_revisions" ("scope") VALUES (\'global\') ON CONFLICT ("scope") DO NOTHING;');
     // Apply custom trigger & constraints from the new migration
     const migrationSql = readFileSync(
       path.join(serverDirectory, 'prisma', 'migrations', '20261217120000_org_lifecycle_deletion_reassignment', 'migration.sql'),

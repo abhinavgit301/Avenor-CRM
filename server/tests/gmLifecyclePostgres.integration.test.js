@@ -82,9 +82,9 @@ test('Per-GM physical vehicle lifecycle isolation holds in real PostgreSQL acros
     '-l', logFile,
     '-o', pgOptions,
     'start',
-  ], { encoding: 'utf8' });
+  ], { stdio: 'ignore' });
   const pgLog = existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
-  assert.equal(startResult.status, 0, `pg_ctl start failed: ${startResult.stderr || ''}\n${pgLog}`);
+  assert.equal(startResult.status, 0, `pg_ctl start failed:\n${pgLog}`);
 
   const createResult = spawnSync(createdb, ['-h', '127.0.0.1', '-p', String(port), '-U', 'postgres', dbName], {
     encoding: 'utf8',
@@ -114,6 +114,7 @@ test('Per-GM physical vehicle lifecycle isolation holds in real PostgreSQL acros
   assert.equal(pushResult.status, 0, `prisma db push failed: ${pushResult.stderr}\n${pushResult.stdout}`);
 
   const { prisma } = await import('../src/config/prisma.js');
+  await prisma.$executeRawUnsafe('INSERT INTO "performance_snapshot_revisions" ("scope") VALUES (\'global\') ON CONFLICT ("scope") DO NOTHING;');
   await prisma.$executeRawUnsafe(`
     ALTER TABLE "vehicle_deactivation_tickets" DROP COLUMN IF EXISTS "ticketCode";
     ALTER TABLE "vehicle_deactivation_tickets"

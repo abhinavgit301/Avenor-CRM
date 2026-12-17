@@ -77,9 +77,9 @@ test('Organizational hierarchy supports multi-GM franchises, 0..N CCM workshops,
   const pgOptions = process.platform === 'win32'
     ? `-p ${port} -h 127.0.0.1`
     : `-p ${port} -h 127.0.0.1 -k ${dataDir}`;
-  const startResult = spawnSync(pgCtl, ['-D', dataDir, '-l', logFile, '-o', pgOptions, 'start'], { encoding: 'utf8' });
+  const startResult = spawnSync(pgCtl, ['-D', dataDir, '-l', logFile, '-o', pgOptions, 'start'], { stdio: 'ignore' });
   const pgLog = existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
-  assert.equal(startResult.status, 0, `pg_ctl start failed: ${startResult.stderr || ''}\n${pgLog}`);
+  assert.equal(startResult.status, 0, `pg_ctl start failed:\n${pgLog}`);
   const createResult = spawnSync(createdb, ['-h', '127.0.0.1', '-p', String(port), '-U', 'postgres', dbName], { encoding: 'utf8' });
   assert.equal(createResult.status, 0, `createdb failed: ${createResult.stderr || ''}`);
 

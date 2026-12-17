@@ -72,10 +72,10 @@ test('Phase 0 organizational scope resolution, listTeams, lifecycle transitions,
     const startResult = spawnSync(
       path.join(pgBin, `pg_ctl${ext}`),
       ['-D', dataDir, '-l', logFile, '-o', pgOptions, 'start'],
-      { encoding: 'utf8' },
+      { stdio: 'ignore' },
     );
     const pgLog = existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
-    assert.equal(startResult.status, 0, `pg_ctl start failed: ${startResult.stderr || ''}\n${pgLog}`);
+    assert.equal(startResult.status, 0, `pg_ctl start failed:\n${pgLog}`);
 
     const createDb = spawnSync(
       path.join(pgBin, `createdb${ext}`),
@@ -96,6 +96,7 @@ test('Phase 0 organizational scope resolution, listTeams, lifecycle transitions,
     assert.equal(pushResult.status, 0, `${pushResult.stdout}\n${pushResult.stderr}`);
 
     const { prisma } = await import('../src/config/prisma.js');
+    await prisma.$executeRawUnsafe('INSERT INTO "performance_snapshot_revisions" ("scope") VALUES (\'global\') ON CONFLICT ("scope") DO NOTHING;');
     for (const mig of ['20261217120000_org_lifecycle_deletion_reassignment', '20261217130000_org_lifecycle_audit_remediation']) {
       const sql = readFileSync(path.join(serverDirectory, 'prisma', 'migrations', mig, 'migration.sql'), 'utf8');
       await prisma.$executeRawUnsafe(sql);

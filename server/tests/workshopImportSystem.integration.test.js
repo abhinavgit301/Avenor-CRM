@@ -64,9 +64,9 @@ test('Workshop-level import system: Franchise -> Workshop permissions, 0/N CCM b
     const pgOptions = process.platform === 'win32'
       ? `-p ${port} -h 127.0.0.1`
       : `-p ${port} -h 127.0.0.1 -k ${dataDir}`;
-    const startResult = spawnSync(path.join(pgBin, `pg_ctl${ext}`), ['-D', dataDir, '-l', logFile, '-o', pgOptions, 'start'], { encoding: 'utf8' });
+    const startResult = spawnSync(path.join(pgBin, `pg_ctl${ext}`), ['-D', dataDir, '-l', logFile, '-o', pgOptions, 'start'], { stdio: 'ignore' });
     const pgLog = existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
-    assert.equal(startResult.status, 0, `pg_ctl start failed: ${startResult.stderr || ''}\n${pgLog}`);
+    assert.equal(startResult.status, 0, `pg_ctl start failed:\n${pgLog}`);
     const createResult = spawnSync(path.join(pgBin, `createdb${ext}`), ['-h', '127.0.0.1', '-p', String(port), '-U', 'postgres', dbName], { encoding: 'utf8' });
     assert.equal(createResult.status, 0, `createdb failed: ${createResult.stderr || ''}`);
 
@@ -82,6 +82,7 @@ test('Workshop-level import system: Franchise -> Workshop permissions, 0/N CCM b
     assert.equal(pushResult.status, 0, `${pushResult.stdout}\n${pushResult.stderr}`);
 
     const { prisma } = await import('../src/config/prisma.js');
+    await prisma.$executeRawUnsafe('INSERT INTO "performance_snapshot_revisions" ("scope") VALUES (\'global\') ON CONFLICT ("scope") DO NOTHING;');
     for (const mig of [
       '20261217000000_organizational_hierarchy/migration.sql',
       '20261217120000_org_lifecycle_deletion_reassignment/migration.sql',

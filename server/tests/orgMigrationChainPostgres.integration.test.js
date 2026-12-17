@@ -64,9 +64,9 @@ test('Full migration chain on populated DB, CCM Workshop mutations, and cross-Wo
     const pgOptions = process.platform === 'win32'
       ? `-p ${port} -h 127.0.0.1`
       : `-p ${port} -h 127.0.0.1 -k ${dataDir}`;
-    const startResult = spawnSync(path.join(pgBin, `pg_ctl${ext}`), ['-D', dataDir, '-l', logFile, '-o', pgOptions, 'start'], { encoding: 'utf8' });
+    const startResult = spawnSync(path.join(pgBin, `pg_ctl${ext}`), ['-D', dataDir, '-l', logFile, '-o', pgOptions, 'start'], { stdio: 'ignore' });
     const pgLog = existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
-    assert.equal(startResult.status, 0, `pg_ctl start failed: ${startResult.stderr || ''}\n${pgLog}`);
+    assert.equal(startResult.status, 0, `pg_ctl start failed:\n${pgLog}`);
     const createResult = spawnSync(path.join(pgBin, `createdb${ext}`), ['-h', '127.0.0.1', '-p', String(port), '-U', 'postgres', dbName], { encoding: 'utf8' });
     assert.equal(createResult.status, 0, `createdb failed: ${createResult.stderr || ''}`);
 
@@ -91,6 +91,7 @@ test('Full migration chain on populated DB, CCM Workshop mutations, and cross-Wo
     assert.equal(pushResult.status, 0, `${pushResult.stdout}\n${pushResult.stderr}`);
 
     const { prisma } = await import('../src/config/prisma.js');
+    await prisma.$executeRawUnsafe('INSERT INTO "performance_snapshot_revisions" ("scope") VALUES (\'global\') ON CONFLICT ("scope") DO NOTHING;');
     await prisma.$executeRawUnsafe(`
       ALTER TABLE "vehicle_deactivation_tickets"
         DROP COLUMN IF EXISTS "ticketCode",
