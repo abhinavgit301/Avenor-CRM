@@ -152,7 +152,7 @@ function canAccessRoute(view, role, user, ccmId = '') {
   if (view === 'Deactivation') return ['CRE', 'CCM', 'GM'].includes(role);
   if (view === 'Customers') return teamRoles.includes(role);
   if (view === 'Appointments') return ['CCM', 'CRE', 'FREE_SERVICE_CRE'].includes(role);
-  if (view === 'Allocations') return ['ADMIN', 'CCM'].includes(role);
+  if (view === 'Allocations') return role === 'CCM';
   if (view === 'Imports') return ['ADMIN', 'GM', 'CCM'].includes(role);
   if (view === 'Reports') return ['ADMIN', 'GM', 'CCM'].includes(role);
   if (view === 'Workshop Performance') return ['ADMIN', 'GM', 'CCM'].includes(role);
@@ -454,7 +454,7 @@ function App() {
     appointmentForm.customerId ? (row) => row.id === appointmentForm.customerId : null,
   );
   const allocationPicker = usePickerCustomers(
-    allocationFormOpen && activeView === 'Allocations' && ['ADMIN', 'GM'].includes(currentRole),
+    allocationFormOpen && activeView === 'Allocations' && currentRole === 'GM',
     allocationForm.vehicleId ? (row) => row.vehicles?.some((vehicle) => vehicle.id === allocationForm.vehicleId) : null,
   );
   // Refetch only when the visible range itself changes (for example after midnight); opening the view loads it explicitly.
@@ -2939,7 +2939,7 @@ function App() {
       : currentRole === 'CCM'
         ? ['Dashboard', 'Master list', ...navItems.filter((item) => !['Dashboard'].includes(item)), 'Performance', 'Workshop Performance']
         : ['ADMIN', 'GM'].includes(currentRole)
-          ? [...(currentRole === 'GM' ? ['Master list'] : []), ...navItems.filter((item) => !['Customers', 'Follow-ups', 'Appointments', ...(currentRole === 'GM' ? ['Allocations'] : [])].includes(item)).flatMap((item) => item === 'Reports' ? [item, 'Workshop Performance'] : [item])]
+          ? [...(currentRole === 'GM' ? ['Master list'] : []), ...navItems.filter((item) => !['Customers', 'Follow-ups', 'Appointments', 'Allocations'].includes(item)).flatMap((item) => item === 'Reports' ? [item, 'Workshop Performance'] : [item])]
           : navItems.filter((item) => item !== 'Reports')),
     ...(currentRole === 'ADMIN' ? ['User Management', 'Operations'] : []),
     ...(currentRole === 'GM' ? ['Teams'] : []),
@@ -3597,7 +3597,7 @@ function App() {
           ) : activeView in followUpViews ? (
             <span className="live-indicator">{followUpsLoading ? 'Loading…' : `${followUps.length} pending`}</span>
           ) : activeView === 'Allocations' ? (
-            ['ADMIN', 'GM'].includes(String(currentUser?.role || '').toUpperCase()) && <button type="button" className="primary-btn" onClick={() => { setAllocationFormOpen((open) => !open); setAllocationMessage(''); setAllocationError(''); }}>
+            String(currentUser?.role || '').toUpperCase() === 'GM' && <button type="button" className="primary-btn" onClick={() => { setAllocationFormOpen((open) => !open); setAllocationMessage(''); setAllocationError(''); }}>
               <ClipboardList size={17} aria-hidden="true" />
               {allocationFormOpen ? 'Close form' : 'Assign vehicle'}
             </button>

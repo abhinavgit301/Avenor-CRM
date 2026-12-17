@@ -156,7 +156,12 @@ export default function CallActivityHeatmap({
       </div>
 
       <div className="activity-heatmap-scroll">
-        <div className="activity-heatmap-matrix" role="grid" aria-label="Daily call activity grid">
+        <div
+          className="activity-heatmap-matrix"
+          role="grid"
+          aria-label="Daily call activity grid"
+          style={{ '--heatmap-weeks': Math.max(weeks.length, 1) }}
+        >
           <div className="activity-heatmap-months" aria-hidden="true">
             {weeks.map((_, columnIndex) => {
               const label = monthLabels.find((m) => m.columnIndex === columnIndex);

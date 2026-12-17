@@ -369,10 +369,10 @@ const guideSections = [
           ],
         },
         {
-          title: 'Service history',
-          copy: 'Eligible dated service visits are considered against the vehicle’s free-service schedule.',
+          title: 'Service history & status counts',
+          copy: 'Eligible dated service visits are considered against the vehicle’s free-service schedule, and the top status cards count all matching records.',
           points: [
-            'The due date and expiry determine which milestone is relevant.',
+            'Pending, Follow-up, Contacted, and Already serviced totals cover the entire filtered list, not only the current 50-row page.',
             'Expired milestones are not made complete by a call or follow-up.',
           ],
         },
@@ -513,8 +513,9 @@ const guideSections = [
   },
   {
     label: '12 / PERFORMANCE',
-    title: 'Performance and monthly call history',
-    lead: 'Use the period controls to review activity; paged call rows do not reduce month-wide summary totals.',
+    title: 'Performance and call activity heatmap',
+    lead: 'Use the period controls to review daily or monthly targets alongside the 12-month Call activity grid.',
+    screenRef: 'performance-heatmap',
     columns: [
       [
         {
@@ -522,12 +523,12 @@ const guideSections = [
           copy: 'Performance can show daily or monthly views, subject to role and selected CRE.',
           points: [
             'CCM users select a CRE before reviewing that person’s activity.',
-            'Use the date and range controls to select the day or month.',
+            'Use the date, month, and range controls to inspect a day or month.',
           ],
         },
         {
           title: 'Read the summary',
-          copy: 'Summary metrics describe the selected period and are calculated independently of the visible call-history page.',
+          copy: 'Summary KPIs describe the selected period and include Customer reach, Appointments set, and Appointment turnover.',
           points: [
             'Customer reach counts each assigned customer once for the month.',
             'Appointments set are based on the relevant call activity.',
@@ -536,20 +537,19 @@ const guideSections = [
       ],
       [
         {
-          title: 'Browse calls during month',
-          copy: 'The monthly call table is paginated at the database, rather than loading the full history into the browser.',
+          title: 'Call activity & Calls per day',
+          copy: 'The Call activity box replaces the single-day call table with a 12-month contribution heatmap.',
           points: [
-            'Use Previous and Next to move through pages of 25 calls.',
-            'The table displays the overall monthly call count and the current range of rows.',
-            'Changing the date, month, range, or CRE returns to the first page.',
+            'Calls per day shows average calls per active day, plus Active days and Streak.',
+            'Hover any square to inspect calls and pickups for that date.',
           ],
         },
         {
           title: 'Workshop Performance & Lifecycle',
-          copy: 'Workshop Performance includes Load Analysis, Load Trend, MTD Load, and Vehicle Lifecycle tabs.',
+          copy: 'Includes Load Analysis, Load Trend, MTD Load, and Vehicle Lifecycle tabs.',
           points: [
-            'Vehicle Lifecycle shows permanent removals (Scrapped + Other), Net physical fleet change, and a Permanent deactivated vehicles chart.',
-            'Export PDF generates the 3-page Load Analysis, Load Trend, and MTD Load report without individual vehicle rows.',
+            'Vehicle Lifecycle tracks permanent removals and Net physical fleet change.',
+            'Export PDF generates the 3-page Load Analysis, Load Trend, and MTD Load report.',
           ],
         },
       ],
@@ -558,15 +558,16 @@ const guideSections = [
   {
     label: '13 / IMPORTS AND REPORTS',
     title: 'Imports, history, and reporting',
-    lead: 'Follow the approved validation and recovery steps for organization data.',
+    lead: 'Select the target Franchise and Workshop first, then upload, validate, and preview CSV or XLSX files.',
+    screenRef: 'imports-target',
     columns: [
       [
         {
           title: 'Before an import',
-          copy: 'Use the supported import workflow and confirm the selected file and data type.',
+          copy: 'Choose the destination Franchise (for Admin) and Workshop before uploading a CSV or XLSX file.',
           points: [
-            'Review validation messages before continuing.',
-            'Do not upload customer data to unapproved services.',
+            'Clicking or dropping a file before selecting a Workshop highlights the missing field in red and prompts you first.',
+            'Review validation messages and column mappings before running Preview Import.',
           ],
         },
         {
@@ -737,17 +738,83 @@ function drawBlock(doc, block, x, startY, width) {
   return y + 14;
 }
 
+function drawScreenReference(doc, kind, x, y, width, height) {
+  doc.save();
+  doc.roundedRect(x, y, width, height, 8).fillAndStroke('#f8fbfb', palette.paleBlue);
+  doc.font('Helvetica-Bold').fontSize(9).fillColor(palette.teal)
+    .text('SCREEN REFERENCE', x + 14, y + 10, { characterSpacing: 0.7 });
+
+  if (kind === 'performance-heatmap') {
+    doc.font('Helvetica-Bold').fontSize(11).fillColor(palette.ink)
+      .text('Call activity', x + 14, y + 22);
+    doc.font('Helvetica').fontSize(8.5).fillColor(palette.muted)
+      .text('807 calls · 19 Dec 2025 - 18 Dec 2026', x + 14, y + 35);
+
+    const pills = [
+      { label: 'CALLS PER DAY', val: '42.5', sub: 'avg / active day', primary: true },
+      { label: 'ACTIVE DAYS', val: '19', sub: 'Logged days', primary: false },
+      { label: 'STREAK', val: '4d', sub: 'Best: 6d', primary: false },
+    ];
+    pills.forEach((pill, i) => {
+      const px = x + width - 415 + i * 136;
+      const py = y + 8;
+      doc.roundedRect(px, py, 128, 36, 5)
+        .fillAndStroke(pill.primary ? '#eef8f7' : '#ffffff', pill.primary ? '#7ec8c2' : palette.rule);
+      doc.font('Helvetica-Bold').fontSize(6.5).fillColor(palette.slate).text(pill.label, px + 8, py + 5);
+      doc.font('Helvetica-Bold').fontSize(11).fillColor(palette.ink).text(pill.val, px + 8, py + 13);
+      doc.font('Helvetica').fontSize(6.5).fillColor(palette.muted).text(pill.sub, px + 8, py + 26);
+    });
+
+    const shades = ['#edf2f4', '#cbe9e5', '#7ec8c2', '#2f9592', '#176b69'];
+    const gridX = x + 28;
+    const gridY = y + 48;
+    for (let col = 0; col < 50; col += 1) {
+      for (let row = 0; row < 5; row += 1) {
+        const level = col > 42 ? ((col + row) % 4) + 1 : (col === 39 && row === 1 ? 1 : 0);
+        doc.roundedRect(gridX + col * 10, gridY + row * 7, 5.5, 5.5, 1).fill(shades[level]);
+      }
+    }
+    doc.font('Helvetica').fontSize(7.5).fillColor(palette.muted)
+      .text('Less', x + width - 115, y + height - 13);
+    shades.forEach((color, idx) => {
+      doc.roundedRect(x + width - 90 + idx * 11, y + height - 13, 6.5, 6.5, 1).fill(color);
+    });
+    doc.font('Helvetica').fontSize(7.5).fillColor(palette.muted)
+      .text('More', x + width - 34, y + height - 13);
+  } else if (kind === 'imports-target') {
+    doc.font('Helvetica-Bold').fontSize(10).fillColor(palette.ink)
+      .text('1. Select Import Target', x + 14, y + 21);
+    const boxW = (width - 44) / 2;
+    doc.roundedRect(x + 14, y + 34, boxW, 21, 4).fillAndStroke('#ffffff', palette.rule);
+    doc.font('Helvetica').fontSize(8).fillColor(palette.slate).text('Franchise*: Lakshmi Hyundai', x + 22, y + 41);
+    doc.roundedRect(x + 28 + boxW, y + 34, boxW, 21, 4).fillAndStroke('#fef2f2', '#dc2626');
+    doc.font('Helvetica-Bold').fontSize(8).fillColor('#b91c1c').text('Workshop*: Select Workshop (Required)', x + 36 + boxW, y + 41);
+    doc.roundedRect(x + 14, y + 59, width - 28, 16, 4).fill('#fef2f2');
+    doc.font('Helvetica-Bold').fontSize(7.5).fillColor('#b91c1c')
+      .text('Please select a Workshop first before uploading a file.', x + 22, y + 64);
+    doc.roundedRect(x + 14, y + 78, width - 28, 14, 4).dash(4, { space: 3 }).strokeColor('#cbd5e1').stroke().undash();
+    doc.font('Helvetica').fontSize(7.5).fillColor(palette.muted)
+      .text('2. Drop CSV or XLSX file here, or click to browse (blocked until target is selected)', x + 22, y + 82);
+  }
+  doc.restore();
+}
+
 function drawGuidePage(doc, section, pageNumber) {
   drawHeader(doc, section.label, section.title, section.lead, pageNumber);
   const columnX = [margin, margin + columnWidth + gutter];
-  let bottom = 245;
+  let bottom = 240;
   section.columns.forEach((blocks, index) => {
-    let y = 255;
+    let y = section.screenRef ? 240 : 255;
     for (const block of blocks) {
       y = drawBlock(doc, block, columnX[index], y, columnWidth);
     }
     bottom = Math.max(bottom, y);
   });
+  if (section.screenRef) {
+    const refHeight = 96;
+    drawScreenReference(doc, section.screenRef, margin, bottom, pageWidth - margin * 2, refHeight);
+    bottom += refHeight + 2;
+  }
   if (bottom > pageHeight - 90) {
     throw new Error(`Guide content overflows page ${pageNumber}: ${section.title}`);
   }

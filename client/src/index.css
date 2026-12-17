@@ -1585,35 +1585,37 @@ tbody tr:hover td { background: #fafbfb; }
 }
 .activity-heatmap-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: calc(var(--crm-density-scale, 1) * 14px);
+  gap: calc(var(--crm-density-scale, 1) * 20px);
 }
 .activity-heatmap-header h3 {
   margin: 0;
-  font-size: calc(var(--crm-density-scale, 1) * 1rem);
+  font-size: calc(var(--crm-density-scale, 1) * 1.28rem);
+  font-weight: 700;
   color: #202a2f;
 }
 .activity-heatmap-subtitle {
-  margin: calc(var(--crm-density-scale, 1) * 3px) 0 0;
-  color: #778589;
-  font-size: calc(var(--crm-density-scale, 1) * 0.8rem);
+  margin: calc(var(--crm-density-scale, 1) * 4px) 0 0;
+  color: #5f6f73;
+  font-size: calc(var(--crm-density-scale, 1) * 0.92rem);
 }
 .activity-wispr-stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: calc(var(--crm-density-scale, 1) * 10px);
+  flex: 1 1 520px;
+  max-width: 780px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(150px, 1fr));
+  gap: calc(var(--crm-density-scale, 1) * 12px);
 }
 .activity-stat-pill {
   display: flex;
   align-items: center;
-  gap: calc(var(--crm-density-scale, 1) * 10px);
-  padding: calc(var(--crm-density-scale, 1) * 8px) calc(var(--crm-density-scale, 1) * 12px);
-  border-radius: 10px;
+  gap: calc(var(--crm-density-scale, 1) * 12px);
+  padding: calc(var(--crm-density-scale, 1) * 12px) calc(var(--crm-density-scale, 1) * 16px);
+  border-radius: 12px;
   border: 1px solid #e1e8ea;
   background: #f8fbfb;
-  min-width: calc(var(--crm-density-scale, 1) * 136px);
 }
 .activity-stat-pill.primary {
   border-color: #b7dedb;
@@ -1622,9 +1624,9 @@ tbody tr:hover td { background: #fafbfb; }
 .activity-stat-icon {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
   background: #ffffff;
   border: 1px solid #e2eaec;
   color: #247a79;
@@ -1632,23 +1634,23 @@ tbody tr:hover td { background: #fafbfb; }
 }
 .activity-stat-pill > div:last-child {
   display: grid;
-  gap: 1px;
+  gap: 2px;
 }
 .activity-stat-label {
-  font-size: calc(var(--crm-density-scale, 1) * 0.7rem);
-  font-weight: 600;
+  font-size: calc(var(--crm-density-scale, 1) * 0.75rem);
+  font-weight: 700;
   color: #5f6f73;
   text-transform: uppercase;
   letter-spacing: 0.03em;
 }
 .activity-stat-pill strong {
   font-family: 'Manrope', sans-serif;
-  font-size: calc(var(--crm-density-scale, 1) * 1.15rem);
+  font-size: calc(var(--crm-density-scale, 1) * 1.45rem);
   line-height: 1.15;
   color: #202a2f;
 }
 .activity-stat-pill small {
-  font-size: calc(var(--crm-density-scale, 1) * 0.7rem);
+  font-size: calc(var(--crm-density-scale, 1) * 0.76rem);
   color: #778589;
 }
 .activity-heatmap-scroll {
@@ -1656,65 +1658,78 @@ tbody tr:hover td { background: #fafbfb; }
   padding-bottom: 4px;
 }
 .activity-heatmap-matrix {
-  display: inline-grid;
+  display: grid;
   gap: 6px;
-  min-width: max-content;
+  width: 100%;
+  min-width: calc(32px + var(--heatmap-weeks, 53) * 16px);
 }
 .activity-heatmap-months {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(var(--heatmap-weeks, 53), minmax(12px, 1fr));
   gap: 4px;
-  padding-left: 30px;
-  height: 15px;
+  padding-left: 32px;
+  height: 16px;
   align-items: center;
 }
 .activity-month-slot {
   position: relative;
-  width: 14px;
-  flex: 0 0 14px;
-  height: 15px;
+  height: 16px;
 }
 .activity-month-label {
   position: absolute;
   left: 0;
   top: 0;
-  font-size: 0.72rem;
+  font-size: 0.74rem;
   color: #778589;
   white-space: nowrap;
-  line-height: 15px;
+  line-height: 16px;
 }
 .activity-heatmap-body {
   display: flex;
   gap: 6px;
-  align-items: flex-start;
+  align-items: stretch;
 }
 .activity-day-labels {
   display: grid;
-  grid-template-rows: repeat(7, 14px);
+  grid-template-rows: repeat(7, 1fr);
   gap: 4px;
-  width: 24px;
-  font-size: 0.68rem;
+  width: 26px;
+  font-size: 0.72rem;
   color: #778589;
-  line-height: 14px;
   text-align: right;
+  align-items: center;
 }
 .activity-weeks-columns {
-  display: flex;
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(var(--heatmap-weeks, 53), minmax(12px, 1fr));
   gap: 4px;
 }
 .activity-week-col {
   display: grid;
-  grid-template-rows: repeat(7, 14px);
+  grid-template-rows: repeat(7, 1fr);
   gap: 4px;
 }
 .activity-cell {
-  width: 14px;
-  height: 14px;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  height: auto;
   padding: 0;
   border: 1px solid rgba(32, 42, 47, 0.06);
   border-radius: 3px;
   display: block;
   background: #edf2f4;
   cursor: default;
+}
+.activity-legend .activity-cell {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+}
+@media (max-width: 680px) {
+  .activity-wispr-stats {
+    grid-template-columns: 1fr;
+  }
 }
 button.activity-cell {
   cursor: pointer;
@@ -2176,8 +2191,9 @@ td.serial-number {
 .call-modal-customer-info > span { color: var(--slate-600); font-size: calc(var(--crm-density-scale, 1) * 0.8rem); }
 .call-modal-phone-link { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: calc(var(--crm-density-scale, 1) * 7px); margin-left: auto; text-decoration: none; }
 .call-modal-context { margin: calc(var(--crm-density-scale, 1) * -6px) 0 0; border-left: calc(var(--crm-density-scale, 1) * 3px) solid #247a79; padding: calc(var(--crm-density-scale, 1) * 8px) calc(var(--crm-density-scale, 1) * 11px); background: #f4f9f9; }
-.call-modal-form .form-grid { gap: calc(var(--crm-density-scale, 1) * 18px) calc(var(--crm-density-scale, 1) * 22px); }
-.call-modal-form .form-grid label { gap: calc(var(--crm-density-scale, 1) * 9px); }
+.call-modal-form .form-grid { gap: calc(var(--crm-density-scale, 1) * 18px) calc(var(--crm-density-scale, 1) * 22px); align-items: stretch; }
+.call-modal-form .form-grid label { display: flex; flex-direction: column; gap: calc(var(--crm-density-scale, 1) * 9px); }
+.call-modal-form .form-grid label > select { flex: 1 1 auto; }
 .call-modal-form input:not([type="radio"]),
 .call-modal-form select,
 .call-modal-form textarea { width: 100%; min-width: 0; border: calc(var(--crm-density-scale, 1) * 1px) solid #d5dfe0; border-radius: calc(var(--crm-density-scale, 1) * 7px); padding: calc(var(--crm-density-scale, 1) * 10px) calc(var(--crm-density-scale, 1) * 11px); background: #fff; color: var(--navy-900); font: inherit; font-size: calc(var(--crm-density-scale, 1) * 0.84rem); }

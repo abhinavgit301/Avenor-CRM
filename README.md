@@ -63,7 +63,7 @@ The candidate requires the `20261208010000_profile_call_origin` migration before
 
 The Master Call List and the Service, Free Service, and Warranty follow-up queues support independent year, month, and date filters. Master filters use the displayed lifecycle-derived Due Date; follow-up filters use the scheduled Call On timestamp. Dates are matched and displayed in the workshop timezone. A specific year must be from 100 through 9998. An impossible combination returns no records. With all components unset, records without a due date remain visible.
 
-The Master Call List, One-Year Due, Six-Month Due, Free Service, Warranty, and Service/Free Service/Warranty follow-up lists all include a **Contact status** filter (`Not contacted`, `Follow-up`, `Appointment`, `Contacted`, `Already serviced`). In the Master Call List it sits in the primary search row; in the other lists it sits beside the date filters.
+The Master Call List, One-Year Due, Six-Month Due, Free Service, Warranty, and Service/Free Service/Warranty follow-up lists all include a **Contact status** filter (`Not contacted`, `Follow-up`, `Appointment`, `Contacted`, `Already serviced`). In the Master Call List it sits in the primary search row; in the other lists it sits beside the date filters. All of these lists (including Free Service and Warranty) return full-list `statusCounts` (`Pending`, `Follow-up`, `Contacted`, `Already serviced`) across all matching records rather than counting only the current 50-row page.
 
 In the follow-up lists (`Follow-up Service`, `Follow-up Free Service`, `Follow-up Warranty`), a `pending` follow-up displays **`Not contacted`** (while the originating list continues to show `Follow-up`). When a CRE logs a call from a follow-up and schedules another follow-up:
 - **Same workshop day** (e.g. 11:00 AM → 3:00 PM on the same date): the existing follow-up's `followUpAt` time is updated in place and its contact status remains **`Not contacted`**.
@@ -77,9 +77,12 @@ CREs can request deactivation for an authorized vehicle with a reason and additi
 
 ### Imports
 
-Repair-order and monthly customer-data import workflows provide validation, import history, error reporting, and rollback support. Use the application's supported workflows for import recovery and rollback rather than modifying production data directly.
+Repair-order and monthly customer-data import workflows provide validation, import history, error reporting, and rollback support. Use the application's supported workflows for import recovery and rollback rather than modifying production data directly. Target Franchise (for Admin) and Workshop selection is validated before opening the file picker or accepting dropped CSV/XLSX files; unselected targets are highlighted in red.
 
-### Workshop Performance and Reports
+### Individual Performance, Workshop Performance, Reports, and Operations
+
+- **Individual Performance** includes a GitHub/LeetCode-style **Call activity** contribution heatmap (`activityHeatmap`) paired with **Calls per day** (average calls per active day), **Active days**, and **Streak** metrics.
+- **System Operations** (`/ops` / Operations Dashboard, Admin-only) surfaces infrastructure health (CPU, memory, swap, disk, uptime, container/service restarts), PostgreSQL health, API latency/throughput, Prometheus history (`1h`, `6h`, `24h`, `7d`), external uptime, and operational/security events without fabricating `HEALTHY` states when telemetry is unavailable or stale.
 
 Workshop Service Performance provides:
 
@@ -93,15 +96,15 @@ Service categories include Free Service, Paid Service, Accidental Repair, Runnin
 
 | Role | Typical access |
 | --- | --- |
-| Admin | User administration, customers, imports, reports, and operational data |
-| GM | Organization-wide customer, appointment, ticket, dashboard, report, and workshop analytics access; Master Call List access is scoped as described below |
+| Admin | Organization & user administration (Franchises, GMs, Workshops, CCMs, CREs), platform-wide dashboard, imports, reports, workshop analytics, and System Operations monitoring (no operational customer/vehicle allocations) |
+| GM | Scoped to assigned workshops and CCM teams: GM dashboard, Teams management, customer/vehicle workflows, imports, reports, and workshop analytics |
 | CCM | Team workload, CRE assignments, allocations, calls, follow-ups, and team analytics |
 | CRE | Assigned customers, calls, follow-ups, appointments, and personal performance |
 | Free-Service CRE | Free-service workflows with restricted general customer-record access |
 
 The API is the authority for access control. Frontend navigation visibility does not replace server-side authorization.
 
-**GM isolation is not guaranteed.** The Master Call List includes active CCMs assigned to the GM and active CCMs with no GM assignment. Customer profiles, appointments and deactivation tickets are not restricted to the GM's assigned teams, and some dashboard totals and appointments are organization-wide. The data model does not enforce exclusive GM ownership of a customer or physical vehicle. Do not rely on GM roles for strict separation between organizations or teams.
+Organizational isolation follows the `Franchise -> GM -> Workshop -> CCM -> CRE` hierarchy, where GMs are isolated to their own assigned workshops and CCM partitions even within a shared Franchise.
 
 ## Technology
 
@@ -229,6 +232,7 @@ Protected API routes are grouped under `/api/v1`, including:
 - `/allocations` — CRE workload assignments.
 - `/imports` — data imports and import history.
 - `/performance` — operational and workshop analytics.
+- `/ops` — Admin-only infrastructure, database, and application operations telemetry.
 - `/export` — server-generated PDF reports.
 
 Authentication uses JWT. Route middleware and controllers enforce role permissions.
