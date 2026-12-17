@@ -11,11 +11,7 @@ const serverDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)
 const pgBinCandidates = [
   process.env.PG_BIN_DIR,
   'C:\\Program Files\\PostgreSQL\\18\\bin',
-  'C:\\Program Files\\PostgreSQL\\17\\bin',
-  'C:\\Program Files\\PostgreSQL\\16\\bin',
   '/usr/lib/postgresql/18/bin',
-  '/usr/lib/postgresql/17/bin',
-  '/usr/lib/postgresql/16/bin',
 ].filter(Boolean);
 
 function findPgBin() {
@@ -77,13 +73,18 @@ test('Per-GM physical vehicle lifecycle isolation holds in real PostgreSQL acros
   });
   assert.equal(initResult.status, 0, `initdb failed: ${initResult.stderr}`);
 
+  const logFile = path.join(dataDir, 'postgres.log');
+  const pgOptions = process.platform === 'win32'
+    ? `-p ${port} -h 127.0.0.1`
+    : `-p ${port} -h 127.0.0.1 -k ${dataDir}`;
   const startResult = spawnSync(pgCtl, [
     '-D', dataDir,
-    '-l', path.join(dataDir, 'postgres.log'),
-    '-o', `-p ${port} -h 127.0.0.1`,
+    '-l', logFile,
+    '-o', pgOptions,
     'start',
-  ], { stdio: 'ignore' });
-  assert.equal(startResult.status, 0, 'pg_ctl start failed');
+  ], { encoding: 'utf8' });
+  const pgLog = existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
+  assert.equal(startResult.status, 0, `pg_ctl start failed: ${startResult.stderr || ''}\n${pgLog}`);
 
   const createResult = spawnSync(createdb, ['-h', '127.0.0.1', '-p', String(port), '-U', 'postgres', dbName], {
     encoding: 'utf8',

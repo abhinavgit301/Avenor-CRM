@@ -11,11 +11,7 @@ const serverDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)
 const pgBinCandidates = [
   process.env.PG_BIN_DIR,
   'C:\\Program Files\\PostgreSQL\\18\\bin',
-  'C:\\Program Files\\PostgreSQL\\17\\bin',
-  'C:\\Program Files\\PostgreSQL\\16\\bin',
   '/usr/lib/postgresql/18/bin',
-  '/usr/lib/postgresql/17/bin',
-  '/usr/lib/postgresql/16/bin',
 ].filter(Boolean);
 
 function findPgBin() {
@@ -70,12 +66,16 @@ test('Organizational lifecycle, GM/CCM/Workshop/Franchise deletion, reassignment
     );
     assert.equal(initResult.status, 0, initResult.stderr);
 
+    const pgOptions = process.platform === 'win32'
+      ? `-p ${port} -h 127.0.0.1`
+      : `-p ${port} -h 127.0.0.1 -k ${dataDir}`;
     const startResult = spawnSync(
       path.join(pgBin, `pg_ctl${ext}`),
-      ['-D', dataDir, '-l', logFile, '-o', `-p ${port} -h 127.0.0.1`, 'start'],
-      { stdio: 'ignore' },
+      ['-D', dataDir, '-l', logFile, '-o', pgOptions, 'start'],
+      { encoding: 'utf8' },
     );
-    assert.equal(startResult.status, 0, startResult.stderr);
+    const pgLog = existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
+    assert.equal(startResult.status, 0, `pg_ctl start failed: ${startResult.stderr || ''}\n${pgLog}`);
 
     const createDb = spawnSync(
       path.join(pgBin, `createdb${ext}`),

@@ -158,6 +158,19 @@ jobs:
         shell: bash
         run: find src -type f -name '*.js' -print0 | xargs -0 -n 1 node --check
 
+      - name: Install PostgreSQL 18 binaries for integration tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-18
+          sudo systemctl stop postgresql || true
+          /usr/lib/postgresql/18/bin/pg_ctl --version | grep -q '^pg_ctl (PostgreSQL) 18\.'
+          test -x /usr/lib/postgresql/18/bin/initdb
+          echo "PG_BIN_DIR=/usr/lib/postgresql/18/bin" >> "$GITHUB_ENV"
+
       - name: Run backend test suite
         working-directory: server
         run: npm test

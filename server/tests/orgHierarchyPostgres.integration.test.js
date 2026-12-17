@@ -12,11 +12,7 @@ const serverDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)
 const pgBinCandidates = [
   process.env.PG_BIN_DIR,
   'C:\\Program Files\\PostgreSQL\\18\\bin',
-  'C:\\Program Files\\PostgreSQL\\17\\bin',
-  'C:\\Program Files\\PostgreSQL\\16\\bin',
   '/usr/lib/postgresql/18/bin',
-  '/usr/lib/postgresql/17/bin',
-  '/usr/lib/postgresql/16/bin',
 ].filter(Boolean);
 
 function findPgBin() {
@@ -75,9 +71,17 @@ test('Organizational hierarchy supports multi-GM franchises, 0..N CCM workshops,
     try { rmSync(dataDir, { recursive: true, force: true }); } catch {}
   });
 
-  assert.equal(spawnSync(initdb, ['-D', dataDir, '-U', 'postgres', '-A', 'trust', '--encoding=UTF8', '--locale=C'], { encoding: 'utf8' }).status, 0);
-  assert.equal(spawnSync(pgCtl, ['-D', dataDir, '-l', path.join(dataDir, 'postgres.log'), '-o', `-p ${port} -h 127.0.0.1`, 'start'], { stdio: 'ignore' }).status, 0);
-  assert.equal(spawnSync(createdb, ['-h', '127.0.0.1', '-p', String(port), '-U', 'postgres', dbName], { encoding: 'utf8' }).status, 0);
+  const logFile = path.join(dataDir, 'postgres.log');
+  const initResult = spawnSync(initdb, ['-D', dataDir, '-U', 'postgres', '-A', 'trust', '--encoding=UTF8', '--locale=C'], { encoding: 'utf8' });
+  assert.equal(initResult.status, 0, `initdb failed: ${initResult.stderr || ''}`);
+  const pgOptions = process.platform === 'win32'
+    ? `-p ${port} -h 127.0.0.1`
+    : `-p ${port} -h 127.0.0.1 -k ${dataDir}`;
+  const startResult = spawnSync(pgCtl, ['-D', dataDir, '-l', logFile, '-o', pgOptions, 'start'], { encoding: 'utf8' });
+  const pgLog = existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
+  assert.equal(startResult.status, 0, `pg_ctl start failed: ${startResult.stderr || ''}\n${pgLog}`);
+  const createResult = spawnSync(createdb, ['-h', '127.0.0.1', '-p', String(port), '-U', 'postgres', dbName], { encoding: 'utf8' });
+  assert.equal(createResult.status, 0, `createdb failed: ${createResult.stderr || ''}`);
 
   const testDbUrl = `postgresql://postgres@127.0.0.1:${port}/${dbName}?schema=public`;
   process.env.DATABASE_URL = testDbUrl;
