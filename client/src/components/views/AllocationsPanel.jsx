@@ -168,7 +168,9 @@ export default function AllocationsPanel(props) {
                   <label>CRE
                     <select required value={allocationForm.creId} onChange={(event) => setAllocationForm({ ...allocationForm, creId: event.target.value })}>
                       <option value="">Choose CRE</option>
-                      {allocationCres.filter((cre) => allocationTeamId ? cre.ccmId === allocationTeamId : currentUser.role !== 'CCM' || cre.ccmId === currentUser.ccmId).map((cre) => <option key={cre.id} value={cre.id}>{cre.name}</option>)}
+                      {allocationCres
+                        .filter((cre) => (!cre.role || cre.role === 'CRE') && (allocationTeamId ? cre.ccmId === allocationTeamId : currentUser.role !== 'CCM' || cre.ccmId === currentUser.ccmId))
+                        .map((cre) => <option key={cre.id} value={cre.id}>{cre.name}</option>)}
                     </select>
                   </label>
                   <label>Service type<input required maxLength="100" value={allocationForm.serviceType} onChange={(event) => setAllocationForm({ ...allocationForm, serviceType: event.target.value })} placeholder="Periodic service" /></label>

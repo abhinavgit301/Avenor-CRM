@@ -4160,6 +4160,7 @@ function App() {
                 openImports={openImports}
                 openReports={openReports}
                 openUserManagement={openUserManagement}
+                setActiveView={setActiveView}
                 startUserEdit={startUserEdit}
               />
             </Suspense>

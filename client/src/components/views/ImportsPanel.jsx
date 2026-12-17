@@ -72,6 +72,9 @@ export default function ImportsPanel(props) {
   const [destError, setDestError] = useState('');
   const [selectedFranchiseId, setSelectedFranchiseId] = useState('');
   const [selectedWorkshopId, setSelectedWorkshopId] = useState('');
+  const [showTargetError, setShowTargetError] = useState(false);
+  const franchiseSelectRef = useRef(null);
+  const workshopSelectRef = useRef(null);
 
   // Shared upload / mapping / preview state
   const [fileObj, setFileObj] = useState(null);
@@ -140,6 +143,27 @@ export default function ImportsPanel(props) {
   );
 
   const targetFields = activeTab === 'monthly_customer_data' ? MONTHLY_TARGET_FIELDS : RO_TARGET_FIELDS;
+  const missingFranchise = currentRole === 'ADMIN' && !selectedFranchiseId && !selectedWorkshop?.franchiseId;
+  const missingWorkshop = !selectedWorkshopId;
+  const targetIncomplete = missingFranchise || missingWorkshop;
+  const targetErrorMessage = missingFranchise && missingWorkshop
+    ? 'Please select a Franchise and Workshop first before uploading a file.'
+    : missingFranchise
+      ? 'Please select a Franchise first before uploading a file.'
+      : 'Please select a Workshop first before uploading a file.';
+
+  function guardImportTarget(event) {
+    if (!targetIncomplete) return true;
+    event?.preventDefault?.();
+    setShowTargetError(true);
+    setLocalError(targetErrorMessage);
+    if (missingFranchise && franchiseSelectRef.current) {
+      franchiseSelectRef.current.focus();
+    } else if (missingWorkshop && workshopSelectRef.current) {
+      workshopSelectRef.current.focus();
+    }
+    return false;
+  }
 
   async function handleFileSelect(file) {
     setLocalError('');
@@ -332,16 +356,16 @@ export default function ImportsPanel(props) {
             <div className="form-grid">
               {currentRole === 'ADMIN' ? (
                 <>
-                  <label>
+                  <label className={showTargetError && missingFranchise ? 'import-field-invalid' : undefined}>
                     <span>Franchise<span className="org-required-star">*</span></span>
-                    <select disabled={destLoading || executing} value={selectedFranchiseId} onChange={(e) => { setSelectedFranchiseId(e.target.value); setSelectedWorkshopId(''); setPreviewData(null); }}>
+                    <select ref={franchiseSelectRef} aria-invalid={showTargetError && missingFranchise ? 'true' : undefined} disabled={destLoading || executing} value={selectedFranchiseId} onChange={(e) => { setSelectedFranchiseId(e.target.value); setSelectedWorkshopId(''); setPreviewData(null); setShowTargetError(false); setLocalError(''); }}>
                       <option value="">{destLoading ? 'Loading…' : 'Select Franchise'}</option>
                       {destinations.franchises.map((f) => <option key={f.id} value={f.id}>{f.name}{f.location ? ` · ${f.location}` : ''}</option>)}
                     </select>
                   </label>
-                  <label>
+                  <label className={showTargetError && missingWorkshop ? 'import-field-invalid' : undefined}>
                     <span>Workshop<span className="org-required-star">*</span></span>
-                    <select required disabled={destLoading || executing} value={selectedWorkshopId} onChange={(e) => { setSelectedWorkshopId(e.target.value); setPreviewData(null); }}>
+                    <select ref={workshopSelectRef} aria-invalid={showTargetError && missingWorkshop ? 'true' : undefined} required disabled={destLoading || executing} value={selectedWorkshopId} onChange={(e) => { setSelectedWorkshopId(e.target.value); setPreviewData(null); setShowTargetError(false); setLocalError(''); }}>
                       <option value="">Select Workshop</option>
                       {availableWorkshops.map((w) => <option key={w.id} value={w.id}>{w.name}{w.gmName ? ` · GM: ${w.gmName}` : ' · No GM'}</option>)}
                     </select>
@@ -352,9 +376,9 @@ export default function ImportsPanel(props) {
                   <label>Franchise
                     <input readOnly value={selectedFranchise?.name || 'Assigned Franchise'} />
                   </label>
-                  <label>
+                  <label className={showTargetError && missingWorkshop ? 'import-field-invalid' : undefined}>
                     <span>Workshop<span className="org-required-star">*</span></span>
-                    <select required disabled={destLoading || executing} value={selectedWorkshopId} onChange={(e) => { setSelectedWorkshopId(e.target.value); setPreviewData(null); }}>
+                    <select ref={workshopSelectRef} aria-invalid={showTargetError && missingWorkshop ? 'true' : undefined} required disabled={destLoading || executing} value={selectedWorkshopId} onChange={(e) => { setSelectedWorkshopId(e.target.value); setPreviewData(null); setShowTargetError(false); setLocalError(''); }}>
                       <option value="">Select Workshop</option>
                       {availableWorkshops.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
                     </select>
@@ -375,6 +399,9 @@ export default function ImportsPanel(props) {
             </div>
             {!destLoading && availableWorkshops.length === 0 && (
               <p className="performance-note" style={{ marginTop: '0.5rem' }}>No active Workshops available for this selection.</p>
+            )}
+            {showTargetError && targetIncomplete && (
+              <p className="form-alert error" role="alert" style={{ marginTop: '0.75rem', marginBottom: 0 }}>{targetErrorMessage}</p>
             )}
           </section>
 
@@ -400,6 +427,7 @@ export default function ImportsPanel(props) {
               onDrop={(e) => {
                 e.preventDefault();
                 setDragging(false);
+                if (!guardImportTarget()) return;
                 const dropped = e.dataTransfer?.files?.[0];
                 if (dropped) handleFileSelect(dropped);
               }}
@@ -415,6 +443,9 @@ export default function ImportsPanel(props) {
                   type="file"
                   accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                   disabled={executing || previewLoading}
+                  onClick={(e) => {
+                    if (!guardImportTarget(e)) e.stopPropagation();
+                  }}
                   onChange={(e) => handleFileSelect(e.target.files?.[0] || null)}
                 />
               </label>

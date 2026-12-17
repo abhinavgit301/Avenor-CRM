@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   CartesianGrid,
+  Legend,
   Line,
   LineChart,
   ResponsiveContainer,
@@ -97,9 +98,13 @@ export default function OperationsDashboard() {
 
   const buildChartSeries = (keys) => {
     const primary = keys.map((k) => history?.series?.[k]).find((arr) => Array.isArray(arr) && arr.length > 0) || [];
+    const includeDate = range === '24h' || range === '7d';
     return primary.map((pt, idx) => {
+      const dt = new Date(pt.timestamp);
       const row = {
-        time: new Date(pt.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        time: includeDate
+          ? dt.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+          : dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       };
       for (const k of keys) {
         row[k] = history?.series?.[k]?.[idx]?.value ?? null;
@@ -134,28 +139,64 @@ export default function OperationsDashboard() {
         </button>
       </section>
 
+      {loading && !ov && (
+        <section className="panel" role="status">
+          <p className="empty-state">Loading infrastructure and application telemetry…</p>
+        </section>
+      )}
+
+      {!loading && !ov && !error && (
+        <section className="panel" role="status">
+          <p className="empty-state">Operations telemetry is currently unavailable (UNKNOWN).</p>
+        </section>
+      )}
+
       {ov && (
         <>
+          {ov.overallStatus && ov.overallStatus !== 'HEALTHY' && (
+            <p
+              className={`form-alert ${ov.overallStatus === 'CRITICAL' ? 'error' : 'info'}`}
+              role="status"
+              style={{ marginBottom: '1rem' }}
+            >
+              System status is <strong>{ov.overallStatus}</strong>
+              {ov.activeIncidentsCount > 0 ? ` · ${ov.activeIncidentsCount} active incident${ov.activeIncidentsCount === 1 ? '' : 's'}` : ''}
+              {' · '}Last successful collection: {formatTs(ov.lastSuccessfulCollection)}
+            </p>
+          )}
+
           <section className="stats-grid">
             <article className="stat-card">
               <p>Overall System</p>
               <strong><StatusBadge status={ov.overallStatus} /></strong>
-              <span>Active incidents: {ov.activeIncidentsCount}</span>
+              <span>
+                Active incidents: {ov.activeIncidentsCount ?? 'UNKNOWN'}
+                {' · '}Prometheus: <StatusBadge status={history?.status} />
+              </span>
             </article>
             <article className="stat-card">
               <p>Backend API</p>
               <strong><StatusBadge status={ov.backendStatus} /></strong>
-              <span>Uptime: {formatUptime(app?.uptimeSeconds)}</span>
+              <span>
+                Uptime: {formatUptime(app?.uptimeSeconds)} · {app?.requestsPerMinute ?? 0} rpm · {app?.statusTotals?.['5xx'] ?? 0} 5xx
+              </span>
             </article>
             <article className="stat-card">
               <p>PostgreSQL</p>
               <strong><StatusBadge status={ov.databaseStatus} /></strong>
-              <span>Exporter: <StatusBadge status={pg?.exporterUp?.status} /></span>
+              <span>
+                Exporter: <StatusBadge status={pg?.exporterUp?.status} />
+                {' · '}Conn: {pg?.activeConnections?.value ?? '?'}/{pg?.maxConnections?.value ?? '?'}
+              </span>
             </article>
             <article className="stat-card">
-              <p>VPS & Collector</p>
+              <p>Infrastructure &amp; Collector</p>
               <strong><StatusBadge status={ov.monitoringCollectorStatus} /></strong>
-              <span>Last check: {formatTs(ov.lastSuccessfulCollection)}</span>
+              <span>
+                CPU {infra?.cpuPercent?.value != null ? `${infra.cpuPercent.value.toFixed(0)}%` : '?'}
+                {' · '}RAM {infra?.memoryPercent?.value != null ? `${infra.memoryPercent.value.toFixed(0)}%` : '?'}
+                {' · '}Last: {formatTs(ov.lastSuccessfulCollection)}
+              </span>
             </article>
           </section>
 
@@ -199,7 +240,7 @@ export default function OperationsDashboard() {
                 <table>
                   <tbody>
                     <tr><td>Database Size</td><td><strong>{formatBytes(pg?.databaseSizeBytes?.value)}</strong></td><td><StatusBadge status={pg?.databaseSizeBytes?.status} /></td></tr>
-                    <tr><td>Connections (A / I / Max)</td><td><strong>{pg?.activeConnections?.value ?? '?'} / {pg?.idleConnections?.value ?? '?'} / {pg?.maxConnections?.value ?? '?'}</strong></td><td><StatusBadge status={pg?.connectionUtilizationPercent?.status} /></td></tr>
+                    <tr><td>Connections (Active / Idle / Max)</td><td><strong>{pg?.activeConnections?.value ?? '?'} / {pg?.idleConnections?.value ?? '?'} / {pg?.maxConnections?.value ?? '?'}</strong></td><td><StatusBadge status={pg?.connectionUtilizationPercent?.status} /></td></tr>
                     <tr><td>Cache Hit Ratio</td><td><strong>{formatMetric(pg?.cacheHitRatioPercent, (v) => v.toFixed(2))}</strong></td><td><StatusBadge status={pg?.cacheHitRatioPercent?.status} /></td></tr>
                     <tr><td>Waiting Locks</td><td><strong>{pg?.waitingLocksCount?.value ?? 'UNKNOWN'}</strong></td><td><StatusBadge status={pg?.waitingLocksCount?.status} /></td></tr>
                     <tr><td>Long-Running Queries (&gt;5s)</td><td><strong>{pg?.longRunningQueriesCount?.value ?? 'UNKNOWN'} ({pg?.longestQuerySeconds?.value != null ? `${pg.longestQuerySeconds.value.toFixed(1)}s max` : 'UNKNOWN'})</strong></td><td><StatusBadge status={pg?.longRunningQueriesCount?.status !== 'UNKNOWN' ? pg?.longRunningQueriesCount?.status : pg?.longestQuerySeconds?.status} /></td></tr>
@@ -269,6 +310,7 @@ export default function OperationsDashboard() {
                         <XAxis dataKey="time" />
                         <YAxis domain={[0, 100]} unit="%" />
                         <Tooltip />
+                        <Legend />
                         <Line type="monotone" dataKey="cpuPercent" name="CPU %" stroke="#145a62" dot={false} />
                         <Line type="monotone" dataKey="memoryPercent" name="RAM %" stroke="#398b80" dot={false} />
                       </LineChart>
@@ -284,6 +326,7 @@ export default function OperationsDashboard() {
                         <XAxis dataKey="time" />
                         <YAxis unit="ms" />
                         <Tooltip />
+                        <Legend />
                         <Line type="monotone" dataKey="apiP95Ms" name="API p95 (ms)" stroke="#d28a39" dot={false} />
                       </LineChart>
                     </ResponsiveContainer>
@@ -298,6 +341,7 @@ export default function OperationsDashboard() {
                         <XAxis dataKey="time" />
                         <YAxis />
                         <Tooltip />
+                        <Legend />
                         <Line type="monotone" dataKey="apiRpm" name="API req/min" stroke="#2563eb" dot={false} />
                         <Line type="monotone" dataKey="dbConnections" name="DB Connections" stroke="#7c3aed" dot={false} />
                       </LineChart>

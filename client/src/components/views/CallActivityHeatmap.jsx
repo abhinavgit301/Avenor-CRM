@@ -80,7 +80,12 @@ function buildWeeksGrid(heatmap) {
     weeks.push(cells);
   }
 
-  return { weeks, monthLabels, maxCalls };
+  const visibleMonthLabels = monthLabels.filter((entry, index) => {
+    const next = monthLabels[index + 1];
+    return !next || next.columnIndex - entry.columnIndex >= 2;
+  });
+
+  return { weeks, monthLabels: visibleMonthLabels, maxCalls };
 }
 
 export default function CallActivityHeatmap({
@@ -152,13 +157,12 @@ export default function CallActivityHeatmap({
 
       <div className="activity-heatmap-scroll">
         <div className="activity-heatmap-matrix" role="grid" aria-label="Daily call activity grid">
-          <div className="activity-heatmap-months" style={{ gridTemplateColumns: `28px repeat(${Math.max(weeks.length, 1)}, 13px)` }}>
-            <span aria-hidden="true" />
+          <div className="activity-heatmap-months" aria-hidden="true">
             {weeks.map((_, columnIndex) => {
               const label = monthLabels.find((m) => m.columnIndex === columnIndex);
               return (
-                <span key={columnIndex} className="activity-month-label">
-                  {label ? label.label : ''}
+                <span key={columnIndex} className="activity-month-slot">
+                  {label ? <span className="activity-month-label">{label.label}</span> : null}
                 </span>
               );
             })}
