@@ -511,6 +511,7 @@ function App() {
   const [managedUsersMessage, setManagedUsersMessage] = useState('');
   const [userFormOpen, setUserFormOpen] = useState(false);
   const [userFormClosing, setUserFormClosing] = useState(false);
+  const [userFormContext, setUserFormContext] = useState(null);
   const [editingUserId, setEditingUserId] = useState(null);
   const [userSaving, setUserSaving] = useState(false);
   const [passwordUnlocked, setPasswordUnlocked] = useState(false);
@@ -556,6 +557,7 @@ function App() {
     userFormCloseTimerRef.current = window.setTimeout(() => {
       setUserFormOpen(false);
       setUserFormClosing(false);
+      setUserFormContext(null);
       setEditingUserId(null);
       userFormCloseTimerRef.current = null;
     }, 140);
@@ -1044,7 +1046,7 @@ function App() {
     }
   }
 
-  async function startUserEdit(user = null) {
+  async function startUserEdit(user = null, preset = null) {
     let account = user;
     if (user?.id) {
       setManagedUsersLoading(true);
@@ -1068,15 +1070,16 @@ function App() {
     setEditingUserId(account?.id || null);
     setUserFormClosing(false);
     setPasswordUnlocked(false);
+    setUserFormContext(account ? null : (preset || null));
     setUserForm({
       name: account?.name || '',
       username: account?.username || '',
       password: '',
-      role: account?.role || 'CRE',
-      ccmId: account?.ccmId || '',
-      gmId: account?.gmId || '',
-      franchiseId: account?.franchiseId || '',
-      workshopId: account?.workshopId || '',
+      role: account?.role || preset?.role || 'CRE',
+      ccmId: account?.ccmId || preset?.ccmId || '',
+      gmId: account?.gmId || preset?.gmId || '',
+      franchiseId: account?.franchiseId || preset?.franchiseId || '',
+      workshopId: account?.workshopId || preset?.workshopId || '',
       phone: account?.phone || '',
       dealerCode: account?.dealerCode || '',
       freeServiceEnabled: account?.freeServiceEnabled === true,
@@ -3749,6 +3752,7 @@ function App() {
               submitManagedUser={submitManagedUser}
               toggleManagedUserStatus={toggleManagedUserStatus}
               userForm={userForm}
+              userFormContext={userFormContext}
               userFormCloseButtonRef={userFormCloseButtonRef}
               userFormClosing={userFormClosing}
               userFormDialogRef={userFormDialogRef}

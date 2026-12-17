@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowLeft, Building2, Plus, Save, Store, Trash2, Users, X } from 'lucide-react';
+import { ArrowLeft, Building2, ChevronDown, ChevronRight, Plus, Save, Store, Trash2, UserCheck, UserCog, Users, X } from 'lucide-react';
 import api from '../lib/api.js';
 
 export default function UserManagementPanel(props) {
@@ -33,6 +33,7 @@ export default function UserManagementPanel(props) {
     submitManagedUser,
     toggleManagedUserStatus,
     userForm,
+    userFormContext,
     userFormCloseButtonRef,
     userFormClosing,
     userFormDialogRef,
@@ -49,6 +50,10 @@ export default function UserManagementPanel(props) {
   const [orgError, setOrgError] = useState('');
   const [orgMessage, setOrgMessage] = useState('');
   const [deleteModal, setDeleteModal] = useState(null); // { kind: 'franchise'|'workshop', id, preview, loading, error }
+  const [collapsedNodes, setCollapsedNodes] = useState({});
+
+  const isNodeExpanded = (key) => !collapsedNodes[key];
+  const toggleTreeNode = (key) => setCollapsedNodes((prev) => ({ ...prev, [key]: !prev[key] }));
 
   const editingAccount = useMemo(
     () => (editingUserId ? managedUsers.find((u) => u.id === editingUserId) : null),
@@ -150,14 +155,15 @@ export default function UserManagementPanel(props) {
     });
   };
 
-  const openWorkshopModal = (workshop = null, defaultGmUserId = '') => {
+  const openWorkshopModal = (workshop = null, defaultGmUserId = '', contextGm = null) => {
     setOrgError('');
     setOrgModal({
       kind: 'workshop',
       id: workshop?.id || null,
+      lockedGmName: contextGm?.name || '',
       form: {
         name: workshop?.name || '',
-        gmUserId: workshop?.gmUserId || defaultGmUserId || '',
+        gmUserId: workshop?.gmUserId || defaultGmUserId || contextGm?.id || '',
         location: workshop?.location || '',
         address: workshop?.address || '',
         contactName: workshop?.contactName || '',
@@ -165,6 +171,38 @@ export default function UserManagementPanel(props) {
         contactEmail: workshop?.contactEmail || '',
         status: workshop?.status || 'active',
       },
+    });
+  };
+
+  const openAddGmModal = (franchise) => {
+    if (!franchise) return;
+    startUserEdit(null, {
+      locked: true,
+      role: 'GM',
+      franchiseId: franchise.id,
+      parentLabel: `Franchise: ${franchise.name}`,
+    });
+  };
+
+  const openAddCcmModal = (workshop) => {
+    if (!workshop?.gmUserId) return;
+    startUserEdit(null, {
+      locked: true,
+      role: 'CCM',
+      gmId: workshop.gmUserId,
+      workshopId: workshop.id,
+      parentLabel: `Workshop: ${workshop.name}`,
+    });
+  };
+
+  const openAddCreModal = (ccm) => {
+    if (!ccm?.ccmId) return;
+    startUserEdit(null, {
+      locked: true,
+      role: 'CRE',
+      allowCreTypeSwitch: true,
+      ccmId: ccm.ccmId,
+      parentLabel: `CCM: ${ccm.name} (${ccm.ccmId})`,
     });
   };
 
@@ -238,6 +276,34 @@ export default function UserManagementPanel(props) {
     + (unresolvedOrg.ccmsWithoutWorkshop?.length || 0)
     + (unresolvedOrg.cresWithoutValidCcm?.length || 0);
 
+  const orgKpis = useMemo(() => {
+    const gms = managedUsers.filter((u) => u.role === 'GM');
+    const ccms = managedUsers.filter((u) => u.role === 'CCM');
+    const cres = managedUsers.filter((u) => ['CRE', 'FREE_SERVICE_CRE'].includes(u.role));
+    return {
+      gms: {
+        total: gms.length,
+        active: gms.filter((u) => u.status === 'active').length,
+        assigned: gms.filter((u) => Boolean(u.franchiseId)).length,
+      },
+      workshops: {
+        total: workshops.length,
+        active: workshops.filter((w) => w.status === 'active').length,
+        withGm: workshops.filter((w) => Boolean(w.gmUserId)).length,
+      },
+      ccms: {
+        total: ccms.length,
+        active: ccms.filter((u) => u.status === 'active').length,
+        assigned: ccms.filter((u) => Boolean(u.workshopId)).length,
+      },
+      cres: {
+        total: cres.length,
+        active: cres.filter((u) => u.status === 'active').length,
+        freeService: cres.filter((u) => u.role === 'FREE_SERVICE_CRE').length,
+      },
+    };
+  }, [managedUsers, workshops]);
+
   const renderUserCardActions = (user) => (
     <div className="inline-actions" style={{ marginTop: '0.5rem' }}>
       <button type="button" className="outline-btn compact-btn" onClick={() => startUserEdit(user)}>Edit</button>
@@ -270,13 +336,73 @@ export default function UserManagementPanel(props) {
         <div className="panel-header">
           <div>
             <h2>User &amp; Organizational Management</h2>
-            <p className="performance-note">
-              {currentLevel === 1 && 'Level 1: Select a Franchise KPI card to inspect GMs, Workshops, CCMs, and CREs.'}
-              {currentLevel === 2 && `Level 2: ${selectedFranchise?.name} — GMs, Workshops, CCMs, and Franchise-pool CREs.`}
-              {currentLevel === 3 && `Level 3: GM ${selectedGm?.name} — Assigned Workshops.`}
-              {currentLevel === 4 && `Level 4: Workshop ${selectedWorkshop?.name} — CCMs and Independent CREs.`}
-              {currentLevel === 5 && `Level 5: CCM ${selectedCcm?.name} — Assigned CREs.`}
-            </p>
+            <nav className="org-breadcrumbs" aria-label="Organizational breadcrumb">
+              <button
+                type="button"
+                className={currentLevel === 1 ? 'org-breadcrumb-current' : 'org-breadcrumb-btn'}
+                style={currentLevel === 1 ? { border: 'none', background: 'transparent' } : undefined}
+                onClick={() => {
+                  setSelectedFranchiseId(null);
+                  setSelectedGmId(null);
+                  setSelectedWorkshopId(null);
+                  setSelectedCcmId(null);
+                }}
+              >
+                Organization
+              </button>
+              {selectedFranchise && (
+                <>
+                  <span>›</span>
+                  <button
+                    type="button"
+                    className={currentLevel === 2 ? 'org-breadcrumb-current' : 'org-breadcrumb-btn'}
+                    style={currentLevel === 2 ? { border: 'none', background: 'transparent' } : undefined}
+                    onClick={() => {
+                      setSelectedGmId(null);
+                      setSelectedWorkshopId(null);
+                      setSelectedCcmId(null);
+                    }}
+                  >
+                    {selectedFranchise.name}
+                  </button>
+                </>
+              )}
+              {selectedGm && (
+                <>
+                  <span>›</span>
+                  <button
+                    type="button"
+                    className={currentLevel === 3 ? 'org-breadcrumb-current' : 'org-breadcrumb-btn'}
+                    style={currentLevel === 3 ? { border: 'none', background: 'transparent' } : undefined}
+                    onClick={() => {
+                      setSelectedWorkshopId(null);
+                      setSelectedCcmId(null);
+                    }}
+                  >
+                    GM: {selectedGm.name}
+                  </button>
+                </>
+              )}
+              {selectedWorkshop && (
+                <>
+                  <span>›</span>
+                  <button
+                    type="button"
+                    className={currentLevel === 4 ? 'org-breadcrumb-current' : 'org-breadcrumb-btn'}
+                    style={currentLevel === 4 ? { border: 'none', background: 'transparent' } : undefined}
+                    onClick={() => setSelectedCcmId(null)}
+                  >
+                    Workshop: {selectedWorkshop.name}
+                  </button>
+                </>
+              )}
+              {selectedCcm && (
+                <>
+                  <span>›</span>
+                  <span className="org-breadcrumb-current">CCM: {selectedCcm.name}</span>
+                </>
+              )}
+            </nav>
           </div>
           <div className="inline-actions">
             {currentLevel > 1 && (
@@ -293,21 +419,80 @@ export default function UserManagementPanel(props) {
                 <ArrowLeft size={14} aria-hidden="true" /> Back
               </button>
             )}
-            <button type="button" className="outline-btn compact-btn" onClick={() => openFranchiseModal()}>
-              <Plus size={14} aria-hidden="true" /> New Franchise
-            </button>
-            <button type="button" className="outline-btn compact-btn" onClick={() => openWorkshopModal(null, selectedGm?.id || '')}>
-              <Plus size={14} aria-hidden="true" /> New Workshop
-            </button>
-            <button type="button" className="primary-btn compact-btn" onClick={() => startUserEdit()}>
-              <Plus size={14} aria-hidden="true" /> New User
-            </button>
+            {currentLevel === 1 && (
+              <button type="button" className="primary-btn compact-btn" onClick={() => openFranchiseModal()}>
+                <Plus size={14} aria-hidden="true" /> Add Franchise
+              </button>
+            )}
+            {currentLevel === 2 && selectedFranchise && (
+              <button type="button" className="primary-btn compact-btn" onClick={() => openAddGmModal(selectedFranchise)}>
+                <Plus size={14} aria-hidden="true" /> Add GM
+              </button>
+            )}
+            {currentLevel === 3 && selectedGm && (
+              <button type="button" className="primary-btn compact-btn" onClick={() => openWorkshopModal(null, selectedGm.id, selectedGm)}>
+                <Plus size={14} aria-hidden="true" /> Add Workshop
+              </button>
+            )}
+            {currentLevel === 4 && selectedWorkshop && (
+              <button
+                type="button"
+                className="primary-btn compact-btn"
+                disabled={!selectedWorkshop.gmUserId}
+                title={!selectedWorkshop.gmUserId ? 'Assign a GM to this Workshop first before adding a CCM.' : 'Add CCM to this Workshop'}
+                onClick={() => openAddCcmModal(selectedWorkshop)}
+              >
+                <Plus size={14} aria-hidden="true" /> Add CCM
+              </button>
+            )}
+            {currentLevel === 5 && selectedCcm && (
+              <button type="button" className="primary-btn compact-btn" onClick={() => openAddCreModal(selectedCcm)}>
+                <Plus size={14} aria-hidden="true" /> Add CRE
+              </button>
+            )}
           </div>
         </div>
         {managedUsersError && <p className="form-alert error" role="alert">{managedUsersError}</p>}
         {managedUsersMessage && <p className="form-alert success" role="status">{managedUsersMessage}</p>}
         {orgMessage && <p className="form-alert success" role="status">{orgMessage}</p>}
       </section>
+
+      {currentLevel === 1 && (
+        <section className="org-kpi-grid" aria-label="Organizational summary KPIs">
+          <article className="org-kpi-card">
+            <div className="org-kpi-top">
+              <p className="org-kpi-label">General Managers (GMs)</p>
+              <span className="org-kpi-icon org-kpi-icon--gm"><UserCog size={17} aria-hidden="true" /></span>
+            </div>
+            <strong className="org-kpi-value">{orgKpis.gms.total}</strong>
+            <span className="org-kpi-sub">{orgKpis.gms.active} active · {orgKpis.gms.assigned} assigned to franchise</span>
+          </article>
+          <article className="org-kpi-card">
+            <div className="org-kpi-top">
+              <p className="org-kpi-label">Workshops</p>
+              <span className="org-kpi-icon org-kpi-icon--workshop"><Store size={17} aria-hidden="true" /></span>
+            </div>
+            <strong className="org-kpi-value">{orgKpis.workshops.total}</strong>
+            <span className="org-kpi-sub">{orgKpis.workshops.active} active · {orgKpis.workshops.withGm} with GM</span>
+          </article>
+          <article className="org-kpi-card">
+            <div className="org-kpi-top">
+              <p className="org-kpi-label">Customer Care Managers (CCMs)</p>
+              <span className="org-kpi-icon org-kpi-icon--ccm"><Users size={17} aria-hidden="true" /></span>
+            </div>
+            <strong className="org-kpi-value">{orgKpis.ccms.total}</strong>
+            <span className="org-kpi-sub">{orgKpis.ccms.active} active · {orgKpis.ccms.assigned} assigned to workshop</span>
+          </article>
+          <article className="org-kpi-card">
+            <div className="org-kpi-top">
+              <p className="org-kpi-label">Customer Relationship Executives (CREs)</p>
+              <span className="org-kpi-icon org-kpi-icon--cre"><UserCheck size={17} aria-hidden="true" /></span>
+            </div>
+            <strong className="org-kpi-value">{orgKpis.cres.total}</strong>
+            <span className="org-kpi-sub">{orgKpis.cres.active} active · {orgKpis.cres.freeService} Free-Service</span>
+          </article>
+        </section>
+      )}
 
       {currentLevel === 1 && unresolvedTotal > 0 && (
         <section className="panel" style={{ marginBottom: '1rem' }}>
@@ -380,7 +565,7 @@ export default function UserManagementPanel(props) {
         </section>
       )}
 
-      {/* LEVEL 1: Franchise KPI Cards */}
+      {/* LEVEL 1: Connected Organizational Hierarchy */}
       {currentLevel === 1 && (
         franchises.length === 0 ? (
           <section className="panel" style={{ textAlign: 'center', padding: '2.25rem 1.5rem' }}>
@@ -394,22 +579,303 @@ export default function UserManagementPanel(props) {
             </button>
           </section>
         ) : (
-          <section className="stats-grid">
-            {franchises.map((f) => (
-              <article key={f.id} className="stat-card" style={{ cursor: 'pointer' }} onClick={() => setSelectedFranchiseId(f.id)}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <p style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-                    <Building2 size={15} aria-hidden="true" /> {f.name}
-                  </p>
-                  <span className={`badge ${f.status === 'active' ? 'badge-blue' : 'badge-neutral'}`}>{f.status}</span>
-                </div>
-                <strong>{f.counts?.fleet ?? 0} Vehicles</strong>
-                <span>
-                  {f.counts?.gms ?? 0} GMs · {f.counts?.workshops ?? 0} Workshops · {f.counts?.ccms ?? 0} CCMs · {f.counts?.cres ?? 0} CREs
-                </span>
-                {f.location && <span className="performance-note">{f.location}</span>}
-              </article>
-            ))}
+          <section className="panel">
+            <div className="panel-header">
+              <div>
+                <h3>Organizational Hierarchy</h3>
+                <p className="performance-note">Franchise → General Manager → Workshop → CCM → CREs</p>
+              </div>
+              <div className="inline-actions">
+                <button type="button" className="outline-btn compact-btn" onClick={() => setCollapsedNodes({})}>Expand All</button>
+              </div>
+            </div>
+            <div className="org-tree-scroll">
+              <div className="org-tree-root">
+                {franchises.map((f) => {
+                  const fKey = `fr:${f.id}`;
+                  const fExpanded = isNodeExpanded(fKey);
+                  const fGms = hierarchy.gmsByFranchise.get(f.id) || [];
+                  const fIndependentWorkshops = (hierarchy.workshopsByFranchise.get(f.id) || []).filter((w) => !w.gmUserId);
+                  const fPoolCres = hierarchy.franchisePoolCres.get(f.id) || [];
+                  const renderWorkshopBranch = (w) => {
+                    const wKey = `ws:${w.id}`;
+                    const wExpanded = isNodeExpanded(wKey);
+                    const wCcms = hierarchy.ccmsByWorkshop.get(w.id) || [];
+                    const wIndCres = hierarchy.independentWorkshopCres.get(w.id) || [];
+                    return (
+                      <div key={w.id} className="org-branch-item">
+                        <div className="org-branch-group">
+                          <div className="org-node-card org-node-card--workshop">
+                            <div className="org-node-main">
+                              <button type="button" className="org-node-toggle" aria-label="Toggle workshop children" onClick={() => toggleTreeNode(wKey)}>
+                                {wExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                              </button>
+                              <div className="org-node-info">
+                                <div className="org-node-title-row">
+                                  <button type="button" className="text-link org-node-title" onClick={() => setSelectedWorkshopId(w.id)}>
+                                    <Store size={14} aria-hidden="true" style={{ marginRight: '0.3rem', verticalAlign: '-2px' }} />{w.name}
+                                  </button>
+                                  <span className="badge badge-neutral">Workshop</span>
+                                  <span className={`badge ${w.status === 'active' ? 'badge-blue' : 'badge-neutral'}`}>{w.status}</span>
+                                  {!w.gmUserId && <span className="badge badge-warning">Independent (No GM)</span>}
+                                </div>
+                                <span className="org-node-meta">
+                                  {w.location || 'No location'} · {w.counts?.fleet ?? 0} vehicles · {wCcms.length} CCM{wCcms.length === 1 ? '' : 's'} · {w.counts?.cres ?? 0} CREs
+                                </span>
+                              </div>
+                            </div>
+                            <div className="org-node-actions">
+                              {w.gmUserId && (
+                                <button type="button" className="outline-btn compact-btn" onClick={() => openAddCcmModal(w)}>+ CCM</button>
+                              )}
+                              <button type="button" className="outline-btn compact-btn" onClick={() => openWorkshopModal(w)}>Edit</button>
+                              <button type="button" className="danger-outline-btn compact-btn" onClick={() => openOrgDeletePreview('workshop', w.id)}>Delete</button>
+                            </div>
+                          </div>
+                          {wExpanded && (
+                            <div className="org-children">
+                              {wCcms.length === 0 && wIndCres.length === 0 ? (
+                                <div className="org-branch-item">
+                                  <div className="org-node-card org-node-card--empty">
+                                    <span>0 CCMs assigned to this workshop</span>
+                                  </div>
+                                </div>
+                              ) : (
+                                <>
+                                  {wCcms.map((ccm) => {
+                                    const cKey = `ccm:${ccm.id}`;
+                                    const cExpanded = isNodeExpanded(cKey);
+                                    const cCres = hierarchy.cresByCcmId.get(ccm.ccmId) || [];
+                                    return (
+                                      <div key={ccm.id} className="org-branch-item">
+                                        <div className="org-branch-group">
+                                          <div className="org-node-card org-node-card--ccm">
+                                            <div className="org-node-main">
+                                              <button type="button" className="org-node-toggle" aria-label="Toggle CCM CREs" onClick={() => toggleTreeNode(cKey)}>
+                                                {cExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                                              </button>
+                                              <div className="org-node-info">
+                                                <div className="org-node-title-row">
+                                                  <button type="button" className="text-link org-node-title" onClick={() => setSelectedCcmId(ccm.id)}>{ccm.name}</button>
+                                                  <span className="badge badge-warning">CCM</span>
+                                                  <span className={`badge ${ccm.status === 'active' ? 'badge-blue' : 'badge-neutral'}`}>{ccm.status}</span>
+                                                </div>
+                                                <span className="org-node-meta">
+                                                  <code>{ccm.ccmId}</code>{ccm.dealerCode ? ` · ${ccm.dealerCode}` : ''} · {cCres.length} CRE{cCres.length === 1 ? '' : 's'}
+                                                </span>
+                                              </div>
+                                            </div>
+                                            <div className="org-node-actions">
+                                              <button type="button" className="outline-btn compact-btn" onClick={() => openAddCreModal(ccm)}>+ CRE</button>
+                                              <button type="button" className="outline-btn compact-btn" onClick={() => openCcmProfile(ccm)}>Profile</button>
+                                              <button type="button" className="outline-btn compact-btn" onClick={() => startUserEdit(ccm)}>Edit</button>
+                                              {!(currentRole === 'ADMIN' && ccm.id === currentUser.id) && (
+                                                <>
+                                                  <button type="button" className="outline-btn compact-btn" onClick={() => toggleManagedUserStatus(ccm)}>
+                                                    {ccm.status === 'active' ? 'Deactivate' : 'Activate'}
+                                                  </button>
+                                                  <button type="button" className="danger-outline-btn compact-btn" onClick={() => deleteManagedAccount(ccm)}>Delete</button>
+                                                </>
+                                              )}
+                                            </div>
+                                          </div>
+                                          {cExpanded && (
+                                            <div className="org-children">
+                                              {cCres.length === 0 ? (
+                                                <div className="org-branch-item">
+                                                  <div className="org-node-card org-node-card--empty">
+                                                    <span>No CREs assigned to this CCM</span>
+                                                  </div>
+                                                </div>
+                                              ) : cCres.map((cre) => (
+                                                <div key={cre.id} className="org-branch-item">
+                                                  <div className="org-node-card org-node-card--cre">
+                                                    <div className="org-node-main">
+                                                      <div className="org-node-info">
+                                                        <div className="org-node-title-row">
+                                                          <span className="org-node-title">{cre.name}</span>
+                                                          <span className="badge badge-neutral">{cre.role === 'FREE_SERVICE_CRE' ? 'Free-Service CRE' : 'CRE'}</span>
+                                                          <span className={`badge ${cre.status === 'active' ? 'badge-blue' : 'badge-neutral'}`}>{cre.status}</span>
+                                                        </div>
+                                                        <span className="org-node-meta">
+                                                          <code>{cre.username}</code> · {cre.assignedCustomerCount || 0} assigned customers
+                                                        </span>
+                                                      </div>
+                                                    </div>
+                                                    <div className="org-node-actions">
+                                                      <button type="button" className="outline-btn compact-btn" onClick={() => startUserEdit(cre)}>Edit</button>
+                                                      {!(currentRole === 'ADMIN' && cre.id === currentUser.id) && (
+                                                        <>
+                                                          <button type="button" className="outline-btn compact-btn" onClick={() => toggleManagedUserStatus(cre)}>
+                                                            {cre.status === 'active' ? 'Deactivate' : 'Activate'}
+                                                          </button>
+                                                          <button type="button" className="danger-outline-btn compact-btn" onClick={() => deleteManagedAccount(cre)}>Delete</button>
+                                                        </>
+                                                      )}
+                                                    </div>
+                                                  </div>
+                                                </div>
+                                              ))}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                  {wIndCres.map((cre) => (
+                                    <div key={cre.id} className="org-branch-item">
+                                      <div className="org-node-card org-node-card--cre">
+                                        <div className="org-node-main">
+                                          <div className="org-node-info">
+                                            <div className="org-node-title-row">
+                                              <span className="org-node-title">{cre.name}</span>
+                                              <span className="badge badge-neutral">Independent CRE</span>
+                                              <span className={`badge ${cre.status === 'active' ? 'badge-blue' : 'badge-neutral'}`}>{cre.status}</span>
+                                            </div>
+                                            <span className="org-node-meta">
+                                              <code>{cre.username}</code> · {cre.assignedCustomerCount || 0} assigned customers
+                                            </span>
+                                          </div>
+                                        </div>
+                                        <div className="org-node-actions">
+                                          <button type="button" className="outline-btn compact-btn" onClick={() => startUserEdit(cre)}>Edit</button>
+                                          <button type="button" className="outline-btn compact-btn" onClick={() => toggleManagedUserStatus(cre)}>
+                                            {cre.status === 'active' ? 'Deactivate' : 'Activate'}
+                                          </button>
+                                          <button type="button" className="danger-outline-btn compact-btn" onClick={() => deleteManagedAccount(cre)}>Delete</button>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  };
+
+                  return (
+                    <div key={f.id} className="org-branch-group">
+                      <div className="org-node-card org-node-card--franchise">
+                        <div className="org-node-main">
+                          <button type="button" className="org-node-toggle" aria-label="Toggle franchise hierarchy" onClick={() => toggleTreeNode(fKey)}>
+                            {fExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                          </button>
+                          <div className="org-node-info">
+                            <div className="org-node-title-row">
+                              <button type="button" className="text-link org-node-title" onClick={() => setSelectedFranchiseId(f.id)}>
+                                <Building2 size={15} aria-hidden="true" style={{ marginRight: '0.35rem', verticalAlign: '-2px' }} />{f.name}
+                              </button>
+                              <span className="badge badge-blue">Franchise</span>
+                              <span className={`badge ${f.status === 'active' ? 'badge-blue' : 'badge-neutral'}`}>{f.status}</span>
+                            </div>
+                            <span className="org-node-meta">
+                              {f.location || 'No location'} · {f.counts?.fleet ?? 0} vehicles · {f.counts?.gms ?? 0} GMs · {f.counts?.workshops ?? 0} Workshops · {f.counts?.ccms ?? 0} CCMs · {f.counts?.cres ?? 0} CREs
+                            </span>
+                          </div>
+                        </div>
+                        <div className="org-node-actions">
+                          <button type="button" className="outline-btn compact-btn" onClick={() => openAddGmModal(f)}>+ GM</button>
+                          <button type="button" className="outline-btn compact-btn" onClick={() => openFranchiseModal(f)}>Edit</button>
+                          <button type="button" className="danger-outline-btn compact-btn" onClick={() => openOrgDeletePreview('franchise', f.id)}>Delete</button>
+                        </div>
+                      </div>
+                      {fExpanded && (
+                        <div className="org-children">
+                          {fGms.length === 0 && fIndependentWorkshops.length === 0 && fPoolCres.length === 0 ? (
+                            <div className="org-branch-item">
+                              <div className="org-node-card org-node-card--empty">
+                                <span>No GMs or Workshops assigned to this franchise yet</span>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              {fGms.map((gm) => {
+                                const gmKey = `gm:${gm.id}`;
+                                const gmExpanded = isNodeExpanded(gmKey);
+                                const gmWorkshops = (hierarchy.workshopsByGm.get(gm.id) || []).filter(
+                                  (w) => !w.franchiseId || w.franchiseId === f.id,
+                                );
+                                return (
+                                  <div key={gm.id} className="org-branch-item">
+                                    <div className="org-branch-group">
+                                      <div className="org-node-card org-node-card--gm">
+                                        <div className="org-node-main">
+                                          <button type="button" className="org-node-toggle" aria-label="Toggle GM workshops" onClick={() => toggleTreeNode(gmKey)}>
+                                            {gmExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                                          </button>
+                                          <div className="org-node-info">
+                                            <div className="org-node-title-row">
+                                              <button type="button" className="text-link org-node-title" onClick={() => setSelectedGmId(gm.id)}>{gm.name}</button>
+                                              <span className="badge badge-blue">GM</span>
+                                              <span className={`badge ${gm.status === 'active' ? 'badge-blue' : 'badge-neutral'}`}>{gm.status}</span>
+                                            </div>
+                                            <span className="org-node-meta">
+                                              <code>{gm.username}</code> · {gmWorkshops.length} Workshop{gmWorkshops.length === 1 ? '' : 's'}
+                                            </span>
+                                          </div>
+                                        </div>
+                                        <div className="org-node-actions">
+                                          <button type="button" className="outline-btn compact-btn" onClick={() => openWorkshopModal(null, gm.id, gm)}>+ Workshop</button>
+                                          <button type="button" className="outline-btn compact-btn" onClick={() => startUserEdit(gm)}>Edit</button>
+                                          <button type="button" className="outline-btn compact-btn" onClick={() => toggleManagedUserStatus(gm)}>
+                                            {gm.status === 'active' ? 'Deactivate' : 'Activate'}
+                                          </button>
+                                          <button type="button" className="danger-outline-btn compact-btn" onClick={() => deleteManagedAccount(gm)}>Delete</button>
+                                        </div>
+                                      </div>
+                                      {gmExpanded && (
+                                        <div className="org-children">
+                                          {gmWorkshops.length === 0 ? (
+                                            <div className="org-branch-item">
+                                              <div className="org-node-card org-node-card--empty">
+                                                <span>No Workshops assigned to this GM</span>
+                                              </div>
+                                            </div>
+                                          ) : gmWorkshops.map((w) => renderWorkshopBranch(w))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                              {fIndependentWorkshops.map((w) => renderWorkshopBranch(w))}
+                              {fPoolCres.map((cre) => (
+                                <div key={cre.id} className="org-branch-item">
+                                  <div className="org-node-card org-node-card--cre">
+                                    <div className="org-node-main">
+                                      <div className="org-node-info">
+                                        <div className="org-node-title-row">
+                                          <span className="org-node-title">{cre.name}</span>
+                                          <span className="badge badge-neutral">Franchise Pool CRE</span>
+                                          <span className={`badge ${cre.status === 'active' ? 'badge-blue' : 'badge-neutral'}`}>{cre.status}</span>
+                                        </div>
+                                        <span className="org-node-meta">
+                                          <code>{cre.username}</code> · {cre.assignedCustomerCount || 0} assigned customers
+                                        </span>
+                                      </div>
+                                    </div>
+                                    <div className="org-node-actions">
+                                      <button type="button" className="outline-btn compact-btn" onClick={() => startUserEdit(cre)}>Edit</button>
+                                      <button type="button" className="outline-btn compact-btn" onClick={() => toggleManagedUserStatus(cre)}>
+                                        {cre.status === 'active' ? 'Deactivate' : 'Activate'}
+                                      </button>
+                                      <button type="button" className="danger-outline-btn compact-btn" onClick={() => deleteManagedAccount(cre)}>Delete</button>
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </section>
         )
       )}
@@ -632,6 +1098,52 @@ export default function UserManagementPanel(props) {
         </section>
       )}
 
+      {/* LEVEL 1: Platform Administrators (kept separate from Franchise hierarchy) */}
+      {currentLevel === 1 && managedUsers.some((u) => u.role === 'ADMIN') && (
+        <section className="panel" style={{ marginTop: '1rem' }}>
+          <div className="panel-header">
+            <div>
+              <h3>Platform Administrators ({managedUsers.filter((u) => u.role === 'ADMIN').length})</h3>
+              <p className="performance-note">System-wide Avenor administrators (managed outside dealership franchises).</p>
+            </div>
+          </div>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Username</th>
+                  <th>Status</th>
+                  <th style={{ textAlign: 'right' }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {managedUsers.filter((u) => u.role === 'ADMIN').map((admin) => (
+                  <tr key={admin.id}>
+                    <td><strong>{admin.name}</strong></td>
+                    <td><code>{admin.username}</code></td>
+                    <td><span className={`badge ${admin.status === 'active' ? 'badge-blue' : 'badge-neutral'}`}>{admin.status}</span></td>
+                    <td style={{ textAlign: 'right' }}>
+                      <div className="inline-actions" style={{ justifyContent: 'flex-end' }}>
+                        <button type="button" className="outline-btn compact-btn" onClick={() => startUserEdit(admin)}>Edit</button>
+                        {admin.id !== currentUser?.id && (
+                          <>
+                            <button type="button" className="outline-btn compact-btn" onClick={() => toggleManagedUserStatus(admin)}>
+                              {admin.status === 'active' ? 'Deactivate' : 'Activate'}
+                            </button>
+                            <button type="button" className="danger-outline-btn compact-btn" onClick={() => deleteManagedAccount(admin)}>Delete</button>
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       {deleteModal && (
         <div className="user-modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !deleteModal.loading) setDeleteModal(null); }}>
           <section className="user-modal-dialog" role="dialog" aria-modal="true">
@@ -647,18 +1159,35 @@ export default function UserManagementPanel(props) {
               {deleteModal.loading && !deleteModal.preview ? (
                 <p className="performance-note">Calculating impact preview…</p>
               ) : deleteModal.preview && (
-                <div style={{ display: 'grid', gap: '0.5rem' }}>
-                  <p><strong>Will be deleted:</strong> {deleteModal.kind === 'franchise'
-                    ? `${deleteModal.preview.deleted.gms} GMs, ${deleteModal.preview.deleted.workshops} Workshops, ${deleteModal.preview.deleted.ccms} CCMs, ${deleteModal.preview.deleted.cres} CREs, ${deleteModal.preview.deleted.vehicles} Vehicles, ${deleteModal.preview.deleted.customers} Customers`
-                    : `${deleteModal.preview.deleted.ccms} CCMs, ${deleteModal.preview.deleted.vehicles} Vehicles, ${deleteModal.preview.deleted.customers} Customers, ${deleteModal.preview.deleted.allocations} Allocations`}
-                  </p>
-                  {deleteModal.kind === 'workshop' && (
-                    <p><strong>Moved to Franchise CRE Pool:</strong> {deleteModal.preview.retained.survivingCres} surviving CRE(s) (preserving {deleteModal.preview.retained.creCallLogs} call logs)</p>
-                  )}
-                  <p><strong>Shared Physical Vehicles Preserved:</strong> {deleteModal.preview.retained.sharedPhysicalVehicles}</p>
-                  {(deleteModal.preview.retained.sharedCustomers || 0) > 0 && (
-                    <p><strong>Shared Customers Preserved:</strong> {deleteModal.preview.retained.sharedCustomers}</p>
-                  )}
+                <div className="table-scroll" style={{ marginBottom: '0.75rem' }}>
+                  <table>
+                    <tbody>
+                      <tr>
+                        <td><strong>Records to Delete</strong></td>
+                        <td>
+                          {deleteModal.kind === 'franchise'
+                            ? `${deleteModal.preview.deleted.gms} GMs, ${deleteModal.preview.deleted.workshops} Workshops, ${deleteModal.preview.deleted.ccms} CCMs, ${deleteModal.preview.deleted.cres} CREs, ${deleteModal.preview.deleted.vehicles} Vehicles, ${deleteModal.preview.deleted.customers} Customers`
+                            : `${deleteModal.preview.deleted.ccms} CCMs, ${deleteModal.preview.deleted.vehicles} Vehicles, ${deleteModal.preview.deleted.customers} Customers, ${deleteModal.preview.deleted.allocations} Allocations`}
+                        </td>
+                      </tr>
+                      {deleteModal.kind === 'workshop' && (
+                        <tr>
+                          <td><strong>Moved to Franchise CRE Pool</strong></td>
+                          <td>{deleteModal.preview.retained.survivingCres} surviving CRE(s) ({deleteModal.preview.retained.creCallLogs} call logs preserved)</td>
+                        </tr>
+                      )}
+                      <tr>
+                        <td><strong>Shared Physical Vehicles Preserved</strong></td>
+                        <td>{deleteModal.preview.retained.sharedPhysicalVehicles}</td>
+                      </tr>
+                      {(deleteModal.preview.retained.sharedCustomers || 0) > 0 && (
+                        <tr>
+                          <td><strong>Shared Customers Preserved</strong></td>
+                          <td>{deleteModal.preview.retained.sharedCustomers}</td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               )}
               <div className="form-actions user-modal-actions">
@@ -678,33 +1207,51 @@ export default function UserManagementPanel(props) {
             <form className="user-modal-form" onSubmit={saveOrgModal}>
               <header className="user-modal-header">
                 <div>
-                  <h3>{orgModal.id ? `Edit ${orgModal.kind === 'franchise' ? 'Franchise' : 'Workshop'}` : `Create ${orgModal.kind === 'franchise' ? 'Franchise' : 'Workshop'}`}</h3>
-                  <p>{orgModal.kind === 'workshop' ? 'A workshop may start with 0 CCMs and belongs to one GM.' : 'Official franchise details managed by Admin.'}</p>
+                  <h3>{orgModal.id ? `Edit ${orgModal.kind === 'franchise' ? 'Franchise' : 'Workshop'}` : `Add ${orgModal.kind === 'franchise' ? 'Franchise' : 'Workshop'}`}</h3>
+                  <p>{orgModal.kind === 'workshop' ? 'Workshops start with 0 CCMs and belong to one General Manager.' : 'Top-level dealership franchise managed by Admin.'}</p>
                 </div>
                 <button type="button" className="user-modal-close" disabled={orgSaving} onClick={() => setOrgModal(null)}><X size={19} /></button>
               </header>
               {orgError && <p className="form-alert error user-modal-error" role="alert">{orgError}</p>}
+              {orgModal.kind === 'workshop' && orgModal.lockedGmName && (
+                <div className="org-context-banner">
+                  <span><strong>Parent GM:</strong> {orgModal.lockedGmName}</span>
+                  <span className="badge badge-blue">Auto-assigned</span>
+                </div>
+              )}
               <fieldset className="user-modal-fields" disabled={orgSaving}>
-                <div className="form-grid">
-                  <label>Name<input required maxLength="200" value={orgModal.form.name} onChange={(e) => setOrgModal((m) => ({ ...m, form: { ...m.form, name: e.target.value } }))} /></label>
-                  {orgModal.kind === 'workshop' && (
-                    <label>Owning GM
-                      <select required disabled={Boolean(orgModal.id)} value={orgModal.form.gmUserId} onChange={(e) => setOrgModal((m) => ({ ...m, form: { ...m.form, gmUserId: e.target.value } }))}>
-                        <option value="">Select GM</option>
-                        {managedTeams.gms.map((gm) => <option key={gm.id} value={gm.id}>{gm.name}</option>)}
-                      </select>
+                <div className="org-form-section">
+                  <p className="org-form-section-title">General Details</p>
+                  <div className="form-grid">
+                    <label>
+                      <span>{orgModal.kind === 'franchise' ? 'Franchise name' : 'Workshop name'}<span className="org-required-star">*</span></span>
+                      <input required maxLength="200" placeholder={orgModal.kind === 'franchise' ? 'e.g. ABC Motors' : 'e.g. Ahmedabad Central'} value={orgModal.form.name} onChange={(e) => setOrgModal((m) => ({ ...m, form: { ...m.form, name: e.target.value } }))} />
                     </label>
-                  )}
-                  <label>Location<input maxLength="200" value={orgModal.form.location} onChange={(e) => setOrgModal((m) => ({ ...m, form: { ...m.form, location: e.target.value } }))} /></label>
-                  <label>Address<input maxLength="500" value={orgModal.form.address} onChange={(e) => setOrgModal((m) => ({ ...m, form: { ...m.form, address: e.target.value } }))} /></label>
-                  <label>Contact name<input maxLength="200" value={orgModal.form.contactName} onChange={(e) => setOrgModal((m) => ({ ...m, form: { ...m.form, contactName: e.target.value } }))} /></label>
-                  <label>Contact phone<input value={orgModal.form.contactPhone} onChange={(e) => setOrgModal((m) => ({ ...m, form: { ...m.form, contactPhone: e.target.value } }))} /></label>
-                  <label>Contact email<input type="email" value={orgModal.form.contactEmail} onChange={(e) => setOrgModal((m) => ({ ...m, form: { ...m.form, contactEmail: e.target.value } }))} /></label>
+                    {orgModal.kind === 'workshop' && !orgModal.lockedGmName && (
+                      <label>
+                        <span>Owning GM<span className="org-required-star">*</span></span>
+                        <select required disabled={Boolean(orgModal.id)} value={orgModal.form.gmUserId} onChange={(e) => setOrgModal((m) => ({ ...m, form: { ...m.form, gmUserId: e.target.value } }))}>
+                          <option value="">Select GM</option>
+                          {managedTeams.gms.map((gm) => <option key={gm.id} value={gm.id}>{gm.name}</option>)}
+                        </select>
+                      </label>
+                    )}
+                    <label>Location<input maxLength="200" placeholder="City / Region" value={orgModal.form.location} onChange={(e) => setOrgModal((m) => ({ ...m, form: { ...m.form, location: e.target.value } }))} /></label>
+                    <label>Address<input maxLength="500" placeholder="Street address" value={orgModal.form.address} onChange={(e) => setOrgModal((m) => ({ ...m, form: { ...m.form, address: e.target.value } }))} /></label>
+                  </div>
+                </div>
+                <div className="org-form-section">
+                  <p className="org-form-section-title">Primary Contact (Optional)</p>
+                  <div className="form-grid">
+                    <label>Contact name<input maxLength="200" value={orgModal.form.contactName} onChange={(e) => setOrgModal((m) => ({ ...m, form: { ...m.form, contactName: e.target.value } }))} /></label>
+                    <label>Contact phone<input inputMode="tel" value={orgModal.form.contactPhone} onChange={(e) => setOrgModal((m) => ({ ...m, form: { ...m.form, contactPhone: e.target.value } }))} /></label>
+                    <label>Contact email<input type="email" value={orgModal.form.contactEmail} onChange={(e) => setOrgModal((m) => ({ ...m, form: { ...m.form, contactEmail: e.target.value } }))} /></label>
+                  </div>
                 </div>
               </fieldset>
               <div className="form-actions user-modal-actions">
                 <button type="button" className="outline-btn" disabled={orgSaving} onClick={() => setOrgModal(null)}>Cancel</button>
-                <button type="submit" className="primary-btn" disabled={orgSaving}><Save size={16} />{orgSaving ? 'Saving…' : 'Save'}</button>
+                <button type="submit" className="primary-btn" disabled={orgSaving}><Save size={16} />{orgSaving ? 'Saving…' : orgModal.id ? 'Save changes' : `Create ${orgModal.kind === 'franchise' ? 'Franchise' : 'Workshop'}`}</button>
               </div>
             </form>
           </section>
@@ -730,8 +1277,22 @@ export default function UserManagementPanel(props) {
             <form className="user-modal-form" onSubmit={submitManagedUser}>
               <header className="user-modal-header">
                 <div>
-                  <h3 id="user-form-dialog-title">{editingUserId ? 'Edit User' : 'Create New Account'}</h3>
-                  <p id="user-form-dialog-description">Admin, GM, CCM, CRE, and Free-Service CRE accounts</p>
+                  <h3 id="user-form-dialog-title">
+                    {editingUserId
+                      ? `Edit ${editingAccount?.role === 'FREE_SERVICE_CRE' ? 'Free-Service CRE' : editingAccount?.role || 'User'}`
+                      : userFormContext?.role === 'GM'
+                        ? 'Add General Manager (GM)'
+                        : userFormContext?.role === 'CCM'
+                          ? 'Add Customer Care Manager (CCM)'
+                          : userFormContext?.locked
+                            ? 'Add Customer Relationship Executive (CRE)'
+                            : 'Create Account'}
+                  </h3>
+                  <p id="user-form-dialog-description">
+                    {userFormContext?.parentLabel
+                      ? `Creating under ${userFormContext.parentLabel}`
+                      : 'Update account credentials, contact details, and permissions.'}
+                  </p>
                 </div>
                 <button
                   ref={userFormCloseButtonRef}
@@ -746,56 +1307,119 @@ export default function UserManagementPanel(props) {
                 </button>
               </header>
               {managedUsersError && <p className="form-alert error user-modal-error" role="alert">{managedUsersError}</p>}
+              {userFormContext?.parentLabel && (
+                <div className="org-context-banner">
+                  <span><strong>Assigned to:</strong> {userFormContext.parentLabel}</span>
+                  <span className="badge badge-blue">Locked by hierarchy</span>
+                </div>
+              )}
               <fieldset className="user-modal-fields" disabled={userSaving}>
-                <div className="form-grid">
-                  <label>Full name<input required maxLength="200" value={userForm.name} onChange={(event) => setUserForm({ ...userForm, name: event.target.value })} /></label>
-                  <label>Username<input required minLength="3" maxLength="40" autoComplete="off" name="managed-username" value={userForm.username} onChange={(event) => setUserForm({ ...userForm, username: event.target.value.toLowerCase().replace(/[^a-z0-9@._-]/g, '') })} /></label>
-                  <label>Password<input required={!editingUserId} minLength="8" type="password" autoComplete="new-password" name="managed-password" readOnly={!passwordUnlocked} onFocus={() => setPasswordUnlocked(true)} value={userForm.password} onChange={(event) => setUserForm({ ...userForm, password: event.target.value })} placeholder={editingUserId ? 'Leave empty to keep current password' : 'At least 8 characters'} /></label>
-                  <label><span>Phone no. <span className="field-optional">(Optional)</span></span><input inputMode="tel" value={userForm.phone} onChange={(event) => setUserForm({ ...userForm, phone: event.target.value })} /></label>
-                  <label>Role<select value={userForm.role} onChange={(event) => setUserForm({ ...userForm, role: event.target.value, ccmId: '', gmId: '', franchiseId: '', workshopId: '' })}><option value="ADMIN">ADMIN</option><option value="GM">GM</option><option value="CCM">CCM</option><option value="CRE">CRE</option><option value="FREE_SERVICE_CRE">Free-Service CRE</option></select></label>
-                  <label>Dealer code<input value={userForm.dealerCode} onChange={(event) => setUserForm({ ...userForm, dealerCode: event.target.value })} /></label>
-                  {userForm.role === 'GM' && (
-                    <label>Franchise {gmFranchiseLocked ? '(Permanent)' : ''}
-                      <select disabled={gmFranchiseLocked} value={userForm.franchiseId || ''} onChange={(event) => setUserForm({ ...userForm, franchiseId: event.target.value })}>
-                        <option value="">Unassigned (Reconcile later)</option>
-                        {franchises.map((f) => <option key={f.id} value={f.id}>{f.name}{f.location ? ` · ${f.location}` : ''}</option>)}
-                      </select>
+                <div className="org-form-section">
+                  <p className="org-form-section-title">Account Identity &amp; Credentials</p>
+                  <div className="form-grid">
+                    <label>
+                      <span>Full name<span className="org-required-star">*</span></span>
+                      <input required maxLength="200" placeholder="Full name" value={userForm.name} onChange={(event) => setUserForm({ ...userForm, name: event.target.value })} />
                     </label>
-                  )}
-                  {userForm.role === 'CCM' && <label>GM team<select required disabled={ccmWorkshopLocked} value={userForm.gmId} onChange={(event) => setUserForm({ ...userForm, gmId: event.target.value, workshopId: '' })}><option value="">Select GM</option>{managedTeams.gms.map((gm) => <option key={gm.id} value={gm.id}>{gm.name}{gm.dealerCode ? ` · ${gm.dealerCode}` : ''}</option>)}</select></label>}
-                  {userForm.role === 'CCM' && (
-                    <label>Workshop {ccmWorkshopLocked ? '(Permanent)' : ''}
-                      <select disabled={ccmWorkshopLocked} value={userForm.workshopId || ''} onChange={(event) => setUserForm({ ...userForm, workshopId: event.target.value })}>
-                        <option value="">Unassigned (Reconcile later)</option>
-                        {gmWorkshopsForForm.map((w) => <option key={w.id} value={w.id}>{w.name}{w.location ? ` · ${w.location}` : ''}</option>)}
-                      </select>
+                    <label>
+                      <span>Username<span className="org-required-star">*</span></span>
+                      <input required minLength="3" maxLength="40" autoComplete="off" name="managed-username" placeholder="e.g. john.smith" value={userForm.username} onChange={(event) => setUserForm({ ...userForm, username: event.target.value.toLowerCase().replace(/[^a-z0-9@._-]/g, '') })} />
                     </label>
-                  )}
-                  {['CRE', 'FREE_SERVICE_CRE'].includes(userForm.role) && <label>CCM team<select required value={userForm.ccmId} onChange={(event) => setUserForm({ ...userForm, ccmId: event.target.value })}><option value="">Select CCM</option>{managedTeams.ccms.map((ccm) => <option key={ccm.id} value={ccm.ccmId}>{ccm.name}{ccm.dealerCode ? ` · ${ccm.dealerCode}` : ''}</option>)}</select></label>}
-                  {userForm.role === 'CRE' && (
-                    <fieldset className="full-width-field service-permissions">
-                      <legend>Service list access</legend>
-                      <div className="service-permission-toggle">
-                        <span>Free Service</span>
-                        <button type="button" role="switch" aria-checked={userForm.freeServiceEnabled} aria-label="Free Service access" className={`permission-switch ${userForm.freeServiceEnabled ? 'is-on' : ''}`} onClick={() => setUserForm((current) => ({ ...current, freeServiceEnabled: !current.freeServiceEnabled }))}>
-                          <span />
-                        </button>
-                      </div>
-                      <div className="service-permission-toggle">
-                        <span>Warranty</span>
-                        <button type="button" role="switch" aria-checked={userForm.warrantyEnabled} aria-label="Warranty access" className={`permission-switch ${userForm.warrantyEnabled ? 'is-on' : ''}`} onClick={() => setUserForm((current) => ({ ...current, warrantyEnabled: !current.warrantyEnabled }))}>
-                          <span />
-                        </button>
-                      </div>
-                    </fieldset>
-                  )}
+                    <label>
+                      <span>Password{!editingUserId && <span className="org-required-star">*</span>}</span>
+                      <input required={!editingUserId} minLength="8" type="password" autoComplete="new-password" name="managed-password" readOnly={!passwordUnlocked} onFocus={() => setPasswordUnlocked(true)} value={userForm.password} onChange={(event) => setUserForm({ ...userForm, password: event.target.value })} placeholder={editingUserId ? 'Leave empty to keep current password' : 'At least 8 characters'} />
+                    </label>
+                    <label><span>Phone no. <span className="field-optional">(Optional)</span></span><input inputMode="tel" value={userForm.phone} onChange={(event) => setUserForm({ ...userForm, phone: event.target.value })} /></label>
+                  </div>
+                </div>
+
+                <div className="org-form-section">
+                  <p className="org-form-section-title">Role &amp; Organizational Assignment</p>
+                  <div className="form-grid">
+                    {userFormContext?.allowCreTypeSwitch ? (
+                      <label>
+                        <span>CRE Type<span className="org-required-star">*</span></span>
+                        <select value={userForm.role} onChange={(event) => setUserForm({ ...userForm, role: event.target.value })}>
+                          <option value="CRE">Standard CRE</option>
+                          <option value="FREE_SERVICE_CRE">Free-Service CRE</option>
+                        </select>
+                      </label>
+                    ) : !userFormContext?.locked && (
+                      <label>
+                        <span>Role<span className="org-required-star">*</span></span>
+                        <select disabled={Boolean(editingUserId)} value={userForm.role} onChange={(event) => setUserForm({ ...userForm, role: event.target.value, ccmId: '', gmId: '', franchiseId: '', workshopId: '' })}>
+                          <option value="ADMIN">ADMIN</option>
+                          <option value="GM">GM</option>
+                          <option value="CCM">CCM</option>
+                          <option value="CRE">CRE</option>
+                          <option value="FREE_SERVICE_CRE">Free-Service CRE</option>
+                        </select>
+                      </label>
+                    )}
+                    <label><span>Dealer code <span className="field-optional">(Optional)</span></span><input value={userForm.dealerCode} onChange={(event) => setUserForm({ ...userForm, dealerCode: event.target.value })} /></label>
+                    {!userFormContext?.locked && userForm.role === 'GM' && (
+                      <label>
+                        <span>Franchise</span>
+                        <select disabled={gmFranchiseLocked} value={userForm.franchiseId || ''} onChange={(event) => setUserForm({ ...userForm, franchiseId: event.target.value })}>
+                          <option value="">Unassigned (Reconcile later)</option>
+                          {franchises.map((f) => <option key={f.id} value={f.id}>{f.name}{f.location ? ` · ${f.location}` : ''}</option>)}
+                        </select>
+                        {gmFranchiseLocked && <span className="performance-note">Franchise assignment is permanent once assigned.</span>}
+                      </label>
+                    )}
+                    {!userFormContext?.locked && userForm.role === 'CCM' && (
+                      <label>
+                        <span>GM team<span className="org-required-star">*</span></span>
+                        <select required disabled={ccmWorkshopLocked} value={userForm.gmId} onChange={(event) => setUserForm({ ...userForm, gmId: event.target.value, workshopId: '' })}>
+                          <option value="">Select GM</option>
+                          {managedTeams.gms.map((gm) => <option key={gm.id} value={gm.id}>{gm.name}{gm.dealerCode ? ` · ${gm.dealerCode}` : ''}</option>)}
+                        </select>
+                      </label>
+                    )}
+                    {!userFormContext?.locked && userForm.role === 'CCM' && (
+                      <label>
+                        <span>Workshop</span>
+                        <select disabled={ccmWorkshopLocked} value={userForm.workshopId || ''} onChange={(event) => setUserForm({ ...userForm, workshopId: event.target.value })}>
+                          <option value="">Unassigned (Reconcile later)</option>
+                          {gmWorkshopsForForm.map((w) => <option key={w.id} value={w.id}>{w.name}{w.location ? ` · ${w.location}` : ''}</option>)}
+                        </select>
+                        {ccmWorkshopLocked && <span className="performance-note">Workshop assignment is permanent once assigned.</span>}
+                      </label>
+                    )}
+                    {!userFormContext?.locked && ['CRE', 'FREE_SERVICE_CRE'].includes(userForm.role) && (
+                      <label>
+                        <span>CCM team<span className="org-required-star">*</span></span>
+                        <select required value={userForm.ccmId} onChange={(event) => setUserForm({ ...userForm, ccmId: event.target.value })}>
+                          <option value="">Select CCM</option>
+                          {managedTeams.ccms.map((ccm) => <option key={ccm.id} value={ccm.ccmId}>{ccm.name}{ccm.dealerCode ? ` · ${ccm.dealerCode}` : ''}</option>)}
+                        </select>
+                      </label>
+                    )}
+                    {userForm.role === 'CRE' && (
+                      <fieldset className="full-width-field service-permissions">
+                        <legend>Service list access</legend>
+                        <div className="service-permission-toggle">
+                          <span>Free Service</span>
+                          <button type="button" role="switch" aria-checked={userForm.freeServiceEnabled} aria-label="Free Service access" className={`permission-switch ${userForm.freeServiceEnabled ? 'is-on' : ''}`} onClick={() => setUserForm((current) => ({ ...current, freeServiceEnabled: !current.freeServiceEnabled }))}>
+                            <span />
+                          </button>
+                        </div>
+                        <div className="service-permission-toggle">
+                          <span>Warranty</span>
+                          <button type="button" role="switch" aria-checked={userForm.warrantyEnabled} aria-label="Warranty access" className={`permission-switch ${userForm.warrantyEnabled ? 'is-on' : ''}`} onClick={() => setUserForm((current) => ({ ...current, warrantyEnabled: !current.warrantyEnabled }))}>
+                            <span />
+                          </button>
+                        </div>
+                      </fieldset>
+                    )}
+                  </div>
                 </div>
               </fieldset>
               <div className="form-actions user-modal-actions">
                 <button type="button" className="outline-btn" disabled={userSaving} onClick={() => closeUserForm()}>Cancel</button>
                 <button type="submit" className="primary-btn" disabled={userSaving}>
                   <Save size={16} aria-hidden="true" />
-                  {userSaving ? 'Saving…' : editingUserId ? 'Save account' : 'Create account'}
+                  {userSaving ? 'Saving…' : editingUserId ? 'Save account' : userFormContext?.role === 'GM' ? 'Create GM' : userFormContext?.role === 'CCM' ? 'Create CCM' : userFormContext?.locked ? 'Create CRE' : 'Create account'}
                 </button>
               </div>
             </form>
