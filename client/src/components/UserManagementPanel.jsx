@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ArrowLeft, Building2, ChevronDown, ChevronRight, Plus, Save, Store, Trash2, UserCheck, UserCog, Users, X } from 'lucide-react';
 import api from '../lib/api.js';
 
@@ -50,10 +51,16 @@ export default function UserManagementPanel(props) {
   const [orgError, setOrgError] = useState('');
   const [orgMessage, setOrgMessage] = useState('');
   const [deleteModal, setDeleteModal] = useState(null); // { kind: 'franchise'|'workshop', id, preview, loading, error }
-  const [collapsedNodes, setCollapsedNodes] = useState({});
+  const [expandedNodes, setExpandedNodes] = useState({});
+  const [topbarTarget, setTopbarTarget] = useState(null);
 
-  const isNodeExpanded = (key) => !collapsedNodes[key];
-  const toggleTreeNode = (key) => setCollapsedNodes((prev) => ({ ...prev, [key]: !prev[key] }));
+  useEffect(() => {
+    setTopbarTarget(document.getElementById('user-mgmt-topbar-actions'));
+  }, []);
+
+  const isNodeExpanded = (key) => Boolean(expandedNodes[key]);
+  const toggleTreeNode = (key) => setExpandedNodes((prev) => ({ ...prev, [key]: !prev[key] }));
+  const hasAnyExpanded = Object.values(expandedNodes).some(Boolean);
 
   const editingAccount = useMemo(
     () => (editingUserId ? managedUsers.find((u) => u.id === editingUserId) : null),
@@ -330,166 +337,162 @@ export default function UserManagementPanel(props) {
           ? 2
           : 1;
 
+  const topbarActions = (
+    <>
+      {currentLevel > 1 && (
+        <button
+          type="button"
+          className="outline-btn compact-btn"
+          onClick={() => {
+            if (currentLevel === 5) setSelectedCcmId(null);
+            else if (currentLevel === 4) setSelectedWorkshopId(null);
+            else if (currentLevel === 3) setSelectedGmId(null);
+            else setSelectedFranchiseId(null);
+          }}
+        >
+          <ArrowLeft size={14} aria-hidden="true" /> Back
+        </button>
+      )}
+      {currentLevel === 1 && (
+        <button type="button" className="primary-btn" onClick={() => openFranchiseModal()}>
+          <Plus size={16} aria-hidden="true" /> Add Franchise
+        </button>
+      )}
+      {currentLevel === 2 && selectedFranchise && (
+        <button type="button" className="primary-btn" onClick={() => openAddGmModal(selectedFranchise)}>
+          <Plus size={16} aria-hidden="true" /> Add GM
+        </button>
+      )}
+      {currentLevel === 3 && selectedGm && (
+        <button type="button" className="primary-btn" onClick={() => openWorkshopModal(null, selectedGm.id, selectedGm)}>
+          <Plus size={16} aria-hidden="true" /> Add Workshop
+        </button>
+      )}
+      {currentLevel === 4 && selectedWorkshop && (
+        <button
+          type="button"
+          className="primary-btn"
+          disabled={!selectedWorkshop.gmUserId}
+          title={!selectedWorkshop.gmUserId ? 'Assign a GM to this Workshop first before adding a CCM.' : 'Add CCM to this Workshop'}
+          onClick={() => openAddCcmModal(selectedWorkshop)}
+        >
+          <Plus size={16} aria-hidden="true" /> Add CCM
+        </button>
+      )}
+      {currentLevel === 5 && selectedCcm && (
+        <button type="button" className="primary-btn" onClick={() => openAddCreModal(selectedCcm)}>
+          <Plus size={16} aria-hidden="true" /> Add CRE
+        </button>
+      )}
+    </>
+  );
+
   return (
     <section className="customer-workspace">
-      <section className="panel" style={{ marginBottom: '1rem' }}>
-        <div className="panel-header">
-          <div>
-            <h2>User &amp; Organizational Management</h2>
-            <nav className="org-breadcrumbs" aria-label="Organizational breadcrumb">
+      {topbarTarget && createPortal(topbarActions, topbarTarget)}
+
+      {currentLevel > 1 && (
+        <nav className="org-breadcrumbs" style={{ marginBottom: '0.75rem' }} aria-label="Organizational breadcrumb">
+          <button
+            type="button"
+            className="org-breadcrumb-btn"
+            onClick={() => {
+              setSelectedFranchiseId(null);
+              setSelectedGmId(null);
+              setSelectedWorkshopId(null);
+              setSelectedCcmId(null);
+            }}
+          >
+            Organization
+          </button>
+          {selectedFranchise && (
+            <>
+              <span>›</span>
               <button
                 type="button"
-                className={currentLevel === 1 ? 'org-breadcrumb-current' : 'org-breadcrumb-btn'}
-                style={currentLevel === 1 ? { border: 'none', background: 'transparent' } : undefined}
+                className={currentLevel === 2 ? 'org-breadcrumb-current' : 'org-breadcrumb-btn'}
+                style={currentLevel === 2 ? { border: 'none', background: 'transparent' } : undefined}
                 onClick={() => {
-                  setSelectedFranchiseId(null);
                   setSelectedGmId(null);
                   setSelectedWorkshopId(null);
                   setSelectedCcmId(null);
                 }}
               >
-                Organization
+                {selectedFranchise.name}
               </button>
-              {selectedFranchise && (
-                <>
-                  <span>›</span>
-                  <button
-                    type="button"
-                    className={currentLevel === 2 ? 'org-breadcrumb-current' : 'org-breadcrumb-btn'}
-                    style={currentLevel === 2 ? { border: 'none', background: 'transparent' } : undefined}
-                    onClick={() => {
-                      setSelectedGmId(null);
-                      setSelectedWorkshopId(null);
-                      setSelectedCcmId(null);
-                    }}
-                  >
-                    {selectedFranchise.name}
-                  </button>
-                </>
-              )}
-              {selectedGm && (
-                <>
-                  <span>›</span>
-                  <button
-                    type="button"
-                    className={currentLevel === 3 ? 'org-breadcrumb-current' : 'org-breadcrumb-btn'}
-                    style={currentLevel === 3 ? { border: 'none', background: 'transparent' } : undefined}
-                    onClick={() => {
-                      setSelectedWorkshopId(null);
-                      setSelectedCcmId(null);
-                    }}
-                  >
-                    GM: {selectedGm.name}
-                  </button>
-                </>
-              )}
-              {selectedWorkshop && (
-                <>
-                  <span>›</span>
-                  <button
-                    type="button"
-                    className={currentLevel === 4 ? 'org-breadcrumb-current' : 'org-breadcrumb-btn'}
-                    style={currentLevel === 4 ? { border: 'none', background: 'transparent' } : undefined}
-                    onClick={() => setSelectedCcmId(null)}
-                  >
-                    Workshop: {selectedWorkshop.name}
-                  </button>
-                </>
-              )}
-              {selectedCcm && (
-                <>
-                  <span>›</span>
-                  <span className="org-breadcrumb-current">CCM: {selectedCcm.name}</span>
-                </>
-              )}
-            </nav>
-          </div>
-          <div className="inline-actions">
-            {currentLevel > 1 && (
+            </>
+          )}
+          {selectedGm && (
+            <>
+              <span>›</span>
               <button
                 type="button"
-                className="outline-btn compact-btn"
+                className={currentLevel === 3 ? 'org-breadcrumb-current' : 'org-breadcrumb-btn'}
+                style={currentLevel === 3 ? { border: 'none', background: 'transparent' } : undefined}
                 onClick={() => {
-                  if (currentLevel === 5) setSelectedCcmId(null);
-                  else if (currentLevel === 4) setSelectedWorkshopId(null);
-                  else if (currentLevel === 3) setSelectedGmId(null);
-                  else setSelectedFranchiseId(null);
+                  setSelectedWorkshopId(null);
+                  setSelectedCcmId(null);
                 }}
               >
-                <ArrowLeft size={14} aria-hidden="true" /> Back
+                GM: {selectedGm.name}
               </button>
-            )}
-            {currentLevel === 1 && (
-              <button type="button" className="primary-btn compact-btn" onClick={() => openFranchiseModal()}>
-                <Plus size={14} aria-hidden="true" /> Add Franchise
-              </button>
-            )}
-            {currentLevel === 2 && selectedFranchise && (
-              <button type="button" className="primary-btn compact-btn" onClick={() => openAddGmModal(selectedFranchise)}>
-                <Plus size={14} aria-hidden="true" /> Add GM
-              </button>
-            )}
-            {currentLevel === 3 && selectedGm && (
-              <button type="button" className="primary-btn compact-btn" onClick={() => openWorkshopModal(null, selectedGm.id, selectedGm)}>
-                <Plus size={14} aria-hidden="true" /> Add Workshop
-              </button>
-            )}
-            {currentLevel === 4 && selectedWorkshop && (
+            </>
+          )}
+          {selectedWorkshop && (
+            <>
+              <span>›</span>
               <button
                 type="button"
-                className="primary-btn compact-btn"
-                disabled={!selectedWorkshop.gmUserId}
-                title={!selectedWorkshop.gmUserId ? 'Assign a GM to this Workshop first before adding a CCM.' : 'Add CCM to this Workshop'}
-                onClick={() => openAddCcmModal(selectedWorkshop)}
+                className={currentLevel === 4 ? 'org-breadcrumb-current' : 'org-breadcrumb-btn'}
+                style={currentLevel === 4 ? { border: 'none', background: 'transparent' } : undefined}
+                onClick={() => setSelectedCcmId(null)}
               >
-                <Plus size={14} aria-hidden="true" /> Add CCM
+                Workshop: {selectedWorkshop.name}
               </button>
-            )}
-            {currentLevel === 5 && selectedCcm && (
-              <button type="button" className="primary-btn compact-btn" onClick={() => openAddCreModal(selectedCcm)}>
-                <Plus size={14} aria-hidden="true" /> Add CRE
-              </button>
-            )}
-          </div>
-        </div>
-        {managedUsersError && <p className="form-alert error" role="alert">{managedUsersError}</p>}
-        {managedUsersMessage && <p className="form-alert success" role="status">{managedUsersMessage}</p>}
-        {orgMessage && <p className="form-alert success" role="status">{orgMessage}</p>}
-      </section>
+            </>
+          )}
+          {selectedCcm && (
+            <>
+              <span>›</span>
+              <span className="org-breadcrumb-current">CCM: {selectedCcm.name}</span>
+            </>
+          )}
+        </nav>
+      )}
+
+      {managedUsersError && <p className="form-alert error" role="alert" style={{ marginBottom: '0.75rem' }}>{managedUsersError}</p>}
+      {managedUsersMessage && <p className="form-alert success" role="status" style={{ marginBottom: '0.75rem' }}>{managedUsersMessage}</p>}
+      {orgMessage && <p className="form-alert success" role="status" style={{ marginBottom: '0.75rem' }}>{orgMessage}</p>}
 
       {currentLevel === 1 && (
         <section className="org-kpi-grid" aria-label="Organizational summary KPIs">
           <article className="org-kpi-card">
             <div className="org-kpi-top">
               <p className="org-kpi-label">General Managers (GMs)</p>
-              <span className="org-kpi-icon org-kpi-icon--gm"><UserCog size={17} aria-hidden="true" /></span>
+              <span className="org-kpi-icon org-kpi-icon--gm"><UserCog size={15} aria-hidden="true" /></span>
             </div>
             <strong className="org-kpi-value">{orgKpis.gms.total}</strong>
-            <span className="org-kpi-sub">{orgKpis.gms.active} active · {orgKpis.gms.assigned} assigned to franchise</span>
           </article>
           <article className="org-kpi-card">
             <div className="org-kpi-top">
               <p className="org-kpi-label">Workshops</p>
-              <span className="org-kpi-icon org-kpi-icon--workshop"><Store size={17} aria-hidden="true" /></span>
+              <span className="org-kpi-icon org-kpi-icon--workshop"><Store size={15} aria-hidden="true" /></span>
             </div>
             <strong className="org-kpi-value">{orgKpis.workshops.total}</strong>
-            <span className="org-kpi-sub">{orgKpis.workshops.active} active · {orgKpis.workshops.withGm} with GM</span>
           </article>
           <article className="org-kpi-card">
             <div className="org-kpi-top">
               <p className="org-kpi-label">Customer Care Managers (CCMs)</p>
-              <span className="org-kpi-icon org-kpi-icon--ccm"><Users size={17} aria-hidden="true" /></span>
+              <span className="org-kpi-icon org-kpi-icon--ccm"><Users size={15} aria-hidden="true" /></span>
             </div>
             <strong className="org-kpi-value">{orgKpis.ccms.total}</strong>
-            <span className="org-kpi-sub">{orgKpis.ccms.active} active · {orgKpis.ccms.assigned} assigned to workshop</span>
           </article>
           <article className="org-kpi-card">
             <div className="org-kpi-top">
               <p className="org-kpi-label">Customer Relationship Executives (CREs)</p>
-              <span className="org-kpi-icon org-kpi-icon--cre"><UserCheck size={17} aria-hidden="true" /></span>
+              <span className="org-kpi-icon org-kpi-icon--cre"><UserCheck size={15} aria-hidden="true" /></span>
             </div>
             <strong className="org-kpi-value">{orgKpis.cres.total}</strong>
-            <span className="org-kpi-sub">{orgKpis.cres.active} active · {orgKpis.cres.freeService} Free-Service</span>
           </article>
         </section>
       )}
@@ -586,7 +589,9 @@ export default function UserManagementPanel(props) {
                 <p className="performance-note">Franchise → General Manager → Workshop → CCM → CREs</p>
               </div>
               <div className="inline-actions">
-                <button type="button" className="outline-btn compact-btn" onClick={() => setCollapsedNodes({})}>Expand All</button>
+                {hasAnyExpanded && (
+                  <button type="button" className="outline-btn compact-btn" onClick={() => setExpandedNodes({})}>Collapse All</button>
+                )}
               </div>
             </div>
             <div className="org-tree-scroll">
@@ -612,7 +617,7 @@ export default function UserManagementPanel(props) {
                               </button>
                               <div className="org-node-info">
                                 <div className="org-node-title-row">
-                                  <button type="button" className="text-link org-node-title" onClick={() => setSelectedWorkshopId(w.id)}>
+                                  <button type="button" className="text-link org-node-title" onClick={() => toggleTreeNode(wKey)}>
                                     <Store size={14} aria-hidden="true" style={{ marginRight: '0.3rem', verticalAlign: '-2px' }} />{w.name}
                                   </button>
                                   <span className="badge badge-neutral">Workshop</span>
@@ -656,7 +661,7 @@ export default function UserManagementPanel(props) {
                                               </button>
                                               <div className="org-node-info">
                                                 <div className="org-node-title-row">
-                                                  <button type="button" className="text-link org-node-title" onClick={() => setSelectedCcmId(ccm.id)}>{ccm.name}</button>
+                                                  <button type="button" className="text-link org-node-title" onClick={() => toggleTreeNode(cKey)}>{ccm.name}</button>
                                                   <span className="badge badge-warning">CCM</span>
                                                   <span className={`badge ${ccm.status === 'active' ? 'badge-blue' : 'badge-neutral'}`}>{ccm.status}</span>
                                                 </div>
@@ -765,7 +770,7 @@ export default function UserManagementPanel(props) {
                           </button>
                           <div className="org-node-info">
                             <div className="org-node-title-row">
-                              <button type="button" className="text-link org-node-title" onClick={() => setSelectedFranchiseId(f.id)}>
+                              <button type="button" className="text-link org-node-title" onClick={() => toggleTreeNode(fKey)}>
                                 <Building2 size={15} aria-hidden="true" style={{ marginRight: '0.35rem', verticalAlign: '-2px' }} />{f.name}
                               </button>
                               <span className="badge badge-blue">Franchise</span>
@@ -808,7 +813,7 @@ export default function UserManagementPanel(props) {
                                           </button>
                                           <div className="org-node-info">
                                             <div className="org-node-title-row">
-                                              <button type="button" className="text-link org-node-title" onClick={() => setSelectedGmId(gm.id)}>{gm.name}</button>
+                                              <button type="button" className="text-link org-node-title" onClick={() => toggleTreeNode(gmKey)}>{gm.name}</button>
                                               <span className="badge badge-blue">GM</span>
                                               <span className={`badge ${gm.status === 'active' ? 'badge-blue' : 'badge-neutral'}`}>{gm.status}</span>
                                             </div>

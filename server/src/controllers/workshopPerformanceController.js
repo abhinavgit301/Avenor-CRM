@@ -268,15 +268,19 @@ export async function queryWorkshopReportsData({
     }
   }
 
-  function summarize(members, teamCcmId = null) {
+  function summarize(members, teamCcmId = null, { includeAllTeamCcm = false } = {}) {
     const ids = new Set(members.map((member) => member.id));
     const memberCalls = calls.filter((call) => {
-      if (teamCcmId && call.ccmId) return call.ccmId === teamCcmId && (ids.has(call.createdById || call.createdByIdSnapshot) || scope.type === 'ccm' || scope.type === 'all');
-      return ids.has(call.createdById || call.createdByIdSnapshot);
+      const actorId = call.createdById || call.createdByIdSnapshot;
+      if (includeAllTeamCcm && teamCcmId && call.ccmId) return call.ccmId === teamCcmId;
+      if (teamCcmId && call.ccmId && call.ccmId !== teamCcmId) return false;
+      return ids.has(actorId);
     });
     const memberAppointments = appointments.filter((appointment) => {
-      if (teamCcmId && appointment.ccmId) return appointment.ccmId === teamCcmId && (ids.has(appointment.createdById || appointment.createdByIdSnapshot) || scope.type === 'ccm' || scope.type === 'all');
-      return ids.has(appointment.createdById || appointment.createdByIdSnapshot);
+      const actorId = appointment.createdById || appointment.createdByIdSnapshot;
+      if (includeAllTeamCcm && teamCcmId && appointment.ccmId) return appointment.ccmId === teamCcmId;
+      if (teamCcmId && appointment.ccmId && appointment.ccmId !== teamCcmId) return false;
+      return ids.has(actorId);
     });
     const reached = new Set(memberCalls.map((call) => call.customerId).filter(Boolean)).size;
     const assignedCount = members.reduce((sum, member) => sum + (assignedByUser.get(member.id) || 0), 0);
@@ -292,7 +296,9 @@ export async function queryWorkshopReportsData({
     };
   }
 
-  const totals = summarize(scopeUsers, ccmId || null);
+  const totals = summarize(scopeUsers, ccmId || null, {
+    includeAllTeamCcm: scope.type === 'ccm' || scope.type === 'all',
+  });
   totals.conversionPercent = percent(totals.appointmentsBooked, totals.calls);
   totals.dueServices = dueServices;
 
@@ -305,7 +311,7 @@ export async function queryWorkshopReportsData({
     ].filter(Boolean))];
     breakdown = teamIds.map((id) => {
       const members = scopeUsers.filter((user) => user.ccmId === id);
-      return { id, name: members.find((user) => user.role === 'CCM')?.name || id, kind: 'Team', ...summarize(members, id) };
+      return { id, name: members.find((user) => user.role === 'CCM')?.name || id, kind: 'Team', ...summarize(members, id, { includeAllTeamCcm: true }) };
     });
   } else if (scope.type === 'ccm') {
     const ccmMemberIds = new Set(scopeUsers.map((u) => u.id));

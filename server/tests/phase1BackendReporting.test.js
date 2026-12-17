@@ -199,3 +199,45 @@ test('Audit regression: queryWorkshopReportsData excludes inconsistent CREs from
   }, fakeDb);
   assert.equal(data.error, 'CRE not found.');
 });
+
+test('CCM and CRE comparison breakdown attributes calls and appointments per individual member instead of repeating team total', async () => {
+  const fakeDb = {
+    user: {
+      findMany: async () => [
+        { id: 'u-ccm', name: 'CCM One', role: 'CCM', ccmId: 'ccm-1', workshopId: 'ws-1' },
+        { id: 'u-cre-1', name: 'CRE One', role: 'CRE', ccmId: 'ccm-1', workshopId: 'ws-1' },
+        { id: 'u-cre-2', name: 'CRE Two', role: 'CRE', ccmId: 'ccm-1', workshopId: 'ws-1' },
+      ],
+    },
+    deletedUserIdentity: { findMany: async () => [] },
+    callLog: {
+      findMany: async () => [
+        { createdById: 'u-ccm', createdByIdSnapshot: null, customerId: 'c1', ccmId: 'ccm-1', outcome: 'FOLLOW_UP', createdAt: new Date('2026-06-10T06:00:00Z') },
+        { createdById: 'u-cre-1', createdByIdSnapshot: null, customerId: 'c2', ccmId: 'ccm-1', outcome: 'APPOINTMENT_SET', createdAt: new Date('2026-06-10T07:00:00Z') },
+        { createdById: 'u-cre-1', createdByIdSnapshot: null, customerId: 'c3', ccmId: 'ccm-1', outcome: 'FOLLOW_UP', createdAt: new Date('2026-06-10T08:00:00Z') },
+        { createdById: 'u-cre-2', createdByIdSnapshot: null, customerId: 'c4', ccmId: 'ccm-1', outcome: 'FOLLOW_UP', createdAt: new Date('2026-06-10T09:00:00Z') },
+      ],
+    },
+    appointment: {
+      findMany: async () => [
+        { createdById: 'u-cre-1', createdByIdSnapshot: null, ccmId: 'ccm-1', createdAt: new Date('2026-06-11T06:00:00Z') },
+      ],
+    },
+    masterCallList: { findMany: async () => [], groupBy: async () => [] },
+  };
+  const data = await queryWorkshopReportsData({
+    year: 2026,
+    month: 6,
+    ccmId: 'ccm-1',
+    allowedCcmIds: ['ccm-1'],
+    scopeName: 'CCM One',
+  }, fakeDb);
+  assert.equal(data.totals.calls, 4);
+  assert.equal(data.totals.appointmentsBooked, 1);
+  const byId = new Map(data.breakdown.map((b) => [b.id, b]));
+  assert.equal(byId.get('u-ccm').calls, 1);
+  assert.equal(byId.get('u-cre-1').calls, 2);
+  assert.equal(byId.get('u-cre-1').appointmentsBooked, 1);
+  assert.equal(byId.get('u-cre-2').calls, 1);
+  assert.equal(byId.get('u-cre-2').appointmentsBooked, 0);
+});

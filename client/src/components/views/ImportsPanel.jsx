@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, FileUp } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Download, FileSpreadsheet, FileUp, History, Wrench, X } from 'lucide-react';
 import api from '../../lib/api.js';
 import { buildMappedCsv, parseSpreadsheetFile } from '../../lib/spreadsheetParser.js';
 import ImportErrors from '../ImportErrors.jsx';
@@ -90,6 +91,13 @@ export default function ImportsPanel(props) {
   // History filters (Franchise -> Workshop)
   const [historyFranchiseId, setHistoryFranchiseId] = useState('');
   const [historyWorkshopId, setHistoryWorkshopId] = useState('');
+  const [historySearch, setHistorySearch] = useState('');
+  const [dragging, setDragging] = useState(false);
+  const [topbarTarget, setTopbarTarget] = useState(null);
+
+  useEffect(() => {
+    setTopbarTarget(document.getElementById('imports-topbar-actions'));
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -250,41 +258,70 @@ export default function ImportsPanel(props) {
     URL.revokeObjectURL(url);
   }
 
+  const missingRequiredFields = useMemo(
+    () => targetFields.filter((f) => f.required && (columnMapping[f.key] === undefined || columnMapping[f.key] === '')),
+    [targetFields, columnMapping],
+  );
+
   const filteredHistory = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
     return displayedImports.filter((b) => {
       if (historyFranchiseId && b.franchiseId !== historyFranchiseId) return false;
       if (historyWorkshopId && b.workshopId !== historyWorkshopId) return false;
+      if (q && !String(b.fileName || '').toLowerCase().includes(q) && !String(b.id || '').toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [displayedImports, historyFranchiseId, historyWorkshopId]);
+  }, [displayedImports, historyFranchiseId, historyWorkshopId, historySearch]);
 
   if (!canImport || currentRole === 'CRE' || currentRole === 'FREE_SERVICE_CRE') {
     return <section className="customer-workspace"><p className="form-alert error">Import access is limited to Admin, GM, and CCM accounts.</p></section>;
   }
 
+  const tabControls = (
+    <>
+      <button
+        type="button"
+        className={activeTab === 'repair_order' ? 'primary-btn compact-btn' : 'outline-btn compact-btn'}
+        onClick={() => { setActiveTab('repair_order'); setPreviewData(null); setLocalError(''); }}
+      >
+        <Wrench size={14} aria-hidden="true" /> Repair Orders
+      </button>
+      <button
+        type="button"
+        className={activeTab === 'monthly_customer_data' ? 'primary-btn compact-btn' : 'outline-btn compact-btn'}
+        onClick={() => { setActiveTab('monthly_customer_data'); setPreviewData(null); setLocalError(''); }}
+      >
+        <FileSpreadsheet size={14} aria-hidden="true" /> Monthly Data
+      </button>
+      <button
+        type="button"
+        className={activeTab === 'history' ? 'primary-btn compact-btn' : 'outline-btn compact-btn'}
+        onClick={() => setActiveTab('history')}
+      >
+        <History size={14} aria-hidden="true" /> History
+      </button>
+    </>
+  );
+
   return (
     <section className="customer-workspace">
-      <section className="panel" style={{ marginBottom: '1rem' }}>
-        <div className="panel-header">
-          <div>
-            <h2>Data Imports</h2>
-            <p className="performance-note">Franchise → Workshop destination model (CSV &amp; XLSX)</p>
-          </div>
-          <div className="inline-actions">
-            <button type="button" className={activeTab === 'repair_order' ? 'primary-btn compact-btn' : 'outline-btn compact-btn'} onClick={() => { setActiveTab('repair_order'); setPreviewData(null); setLocalError(''); }}>Repair Order Import</button>
-            <button type="button" className={activeTab === 'monthly_customer_data' ? 'primary-btn compact-btn' : 'outline-btn compact-btn'} onClick={() => { setActiveTab('monthly_customer_data'); setPreviewData(null); setLocalError(''); }}>Monthly Customer Data Import</button>
-            <button type="button" className={activeTab === 'history' ? 'primary-btn compact-btn' : 'outline-btn compact-btn'} onClick={() => setActiveTab('history')}>Import History &amp; Reconciliation</button>
-          </div>
-        </div>
-        {(importError || localError || destError) && <p className="form-alert error" role="alert">{localError || importError || destError}</p>}
-        {importMessage && <p className="form-alert success" role="status">{importMessage}</p>}
-      </section>
+      {topbarTarget && createPortal(tabControls, topbarTarget)}
+
+      {(importError || localError || destError) && (
+        <p className="form-alert error" role="alert" style={{ marginBottom: '0.75rem' }}>{localError || importError || destError}</p>
+      )}
+      {importMessage && (
+        <p className="form-alert success" role="status" style={{ marginBottom: '0.75rem' }}>{importMessage}</p>
+      )}
 
       {activeTab !== 'history' && (
         <>
           <section className="panel" style={{ marginBottom: '1rem' }}>
             <div className="panel-header">
-              <h3>1. Target Destination (Franchise → Workshop)</h3>
+              <div>
+                <h3>1. Target Destination</h3>
+                <p className="performance-note">Select the Franchise and Workshop receiving these records.</p>
+              </div>
               {selectedWorkshop && (
                 <span className="badge badge-blue">
                   {selectedFranchise?.name || 'Franchise'} → {selectedWorkshop.name}
@@ -295,13 +332,15 @@ export default function ImportsPanel(props) {
             <div className="form-grid">
               {currentRole === 'ADMIN' ? (
                 <>
-                  <label>Franchise
+                  <label>
+                    <span>Franchise<span className="org-required-star">*</span></span>
                     <select disabled={destLoading || executing} value={selectedFranchiseId} onChange={(e) => { setSelectedFranchiseId(e.target.value); setSelectedWorkshopId(''); setPreviewData(null); }}>
                       <option value="">{destLoading ? 'Loading…' : 'Select Franchise'}</option>
                       {destinations.franchises.map((f) => <option key={f.id} value={f.id}>{f.name}{f.location ? ` · ${f.location}` : ''}</option>)}
                     </select>
                   </label>
-                  <label>Workshop
+                  <label>
+                    <span>Workshop<span className="org-required-star">*</span></span>
                     <select required disabled={destLoading || executing} value={selectedWorkshopId} onChange={(e) => { setSelectedWorkshopId(e.target.value); setPreviewData(null); }}>
                       <option value="">Select Workshop</option>
                       {availableWorkshops.map((w) => <option key={w.id} value={w.id}>{w.name}{w.gmName ? ` · GM: ${w.gmName}` : ' · No GM'}</option>)}
@@ -313,7 +352,8 @@ export default function ImportsPanel(props) {
                   <label>Franchise
                     <input readOnly value={selectedFranchise?.name || 'Assigned Franchise'} />
                   </label>
-                  <label>Workshop
+                  <label>
+                    <span>Workshop<span className="org-required-star">*</span></span>
                     <select required disabled={destLoading || executing} value={selectedWorkshopId} onChange={(e) => { setSelectedWorkshopId(e.target.value); setPreviewData(null); }}>
                       <option value="">Select Workshop</option>
                       {availableWorkshops.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
@@ -328,8 +368,8 @@ export default function ImportsPanel(props) {
               )}
               {activeTab === 'monthly_customer_data' && (
                 <>
-                  <label>Year<input type="number" min="2020" max="2100" value={monthlyPeriod.year} onChange={(e) => setMonthlyPeriod((p) => ({ ...p, year: Number(e.target.value) }))} /></label>
-                  <label>Month<input type="number" min="1" max="12" value={monthlyPeriod.month} onChange={(e) => setMonthlyPeriod((p) => ({ ...p, month: Number(e.target.value) }))} /></label>
+                  <label><span>Year<span className="org-required-star">*</span></span><input type="number" min="2020" max="2100" value={monthlyPeriod.year} onChange={(e) => setMonthlyPeriod((p) => ({ ...p, year: Number(e.target.value) }))} /></label>
+                  <label><span>Month<span className="org-required-star">*</span></span><input type="number" min="1" max="12" value={monthlyPeriod.month} onChange={(e) => setMonthlyPeriod((p) => ({ ...p, month: Number(e.target.value) }))} /></label>
                 </>
               )}
             </div>
@@ -340,33 +380,107 @@ export default function ImportsPanel(props) {
 
           <form className="panel import-form" onSubmit={runDryRunPreview} style={{ marginBottom: '1rem' }}>
             <div className="panel-header">
-              <h3>2. Upload &amp; Map Columns</h3>
-              <span>CSV or XLSX, up to 1.8 MB</span>
+              <div>
+                <h3>2. Upload &amp; Map Columns</h3>
+                <p className="performance-note">Drag &amp; drop or browse a CSV / XLSX file (up to 1.8 MB).</p>
+              </div>
+              {parsedSheet && (
+                <span className={`badge ${missingRequiredFields.length === 0 ? 'badge-blue' : 'badge-warning'}`}>
+                  {missingRequiredFields.length === 0
+                    ? 'All required fields mapped'
+                    : `Missing: ${missingRequiredFields.map((f) => f.label.replace(' *', '')).join(', ')}`}
+                </span>
+              )}
             </div>
-            <div className="upload-row">
-              <label className="file-picker">
-                <FileUp size={18} aria-hidden="true" />
-                <span>{fileObj?.name || 'Choose CSV or XLSX file'}</span>
-                <input type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" disabled={executing || previewLoading} onChange={(e) => handleFileSelect(e.target.files?.[0] || null)} />
+
+            <div
+              className={`import-dropzone${dragging ? ' is-dragging' : ''}`}
+              onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragging(false);
+                const dropped = e.dataTransfer?.files?.[0];
+                if (dropped) handleFileSelect(dropped);
+              }}
+            >
+              <label className="import-dropzone-label">
+                <FileUp size={20} aria-hidden="true" />
+                <span>
+                  {fileObj
+                    ? `${fileObj.name} (${Math.max(1, Math.round(fileObj.size / 1024))} KB${parsedSheet ? ` · ${parsedSheet.rows.length} rows` : ''})`
+                    : 'Drop CSV or XLSX file here, or click to browse'}
+                </span>
+                <input
+                  type="file"
+                  accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                  disabled={executing || previewLoading}
+                  onChange={(e) => handleFileSelect(e.target.files?.[0] || null)}
+                />
               </label>
-              <button type="submit" className="primary-btn" disabled={!parsedSheet || !selectedWorkshopId || previewLoading || executing}>
-                {previewLoading ? 'Validating…' : 'Preview Import'}
-              </button>
+              <div className="inline-actions">
+                {fileObj && (
+                  <button
+                    type="button"
+                    className="outline-btn compact-btn"
+                    disabled={executing || previewLoading}
+                    onClick={() => handleFileSelect(null)}
+                  >
+                    <X size={14} aria-hidden="true" /> Clear
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  className="primary-btn"
+                  disabled={!parsedSheet || !selectedWorkshopId || missingRequiredFields.length > 0 || previewLoading || executing}
+                >
+                  {previewLoading ? 'Validating…' : 'Preview Import'}
+                </button>
+              </div>
             </div>
 
             {parsedSheet && (
-              <div style={{ marginTop: '0.75rem' }}>
-                <p className="performance-note">Detected {parsedSheet.rows.length} rows and {parsedSheet.headers.length} columns. Verify column mapping:</p>
-                <div className="form-grid" style={{ marginTop: '0.5rem' }}>
-                  {targetFields.map((field) => (
-                    <label key={field.key}>{field.label}
-                      <select value={columnMapping[field.key] ?? ''} onChange={(e) => setColumnMapping((m) => ({ ...m, [field.key]: e.target.value }))}>
-                        <option value="">(Not mapped)</option>
-                        {parsedSheet.headers.map((h, idx) => <option key={`${h}-${idx}`} value={String(idx)}>{h || `Column ${idx + 1}`}</option>)}
-                      </select>
-                    </label>
-                  ))}
+              <div style={{ marginTop: '1rem' }}>
+                <div className="org-form-section">
+                  <p className="org-form-section-title">Column Mapping ({parsedSheet.headers.length} source columns detected)</p>
+                  <div className="form-grid">
+                    {targetFields.map((field) => (
+                      <label key={field.key}>
+                        <span>{field.label.replace(' *', '')}{field.required && <span className="org-required-star">*</span>}</span>
+                        <select value={columnMapping[field.key] ?? ''} onChange={(e) => setColumnMapping((m) => ({ ...m, [field.key]: e.target.value }))}>
+                          <option value="">(Not mapped)</option>
+                          {parsedSheet.headers.map((h, idx) => <option key={`${h}-${idx}`} value={String(idx)}>{h || `Column ${idx + 1}`}</option>)}
+                        </select>
+                      </label>
+                    ))}
+                  </div>
                 </div>
+
+                {parsedSheet.rows.length > 0 && (
+                  <div style={{ marginTop: '0.75rem' }}>
+                    <p className="performance-note" style={{ marginBottom: '0.4rem' }}>Sample Preview (first {Math.min(3, parsedSheet.rows.length)} rows):</p>
+                    <div className="table-scroll">
+                      <table>
+                        <thead>
+                          <tr>
+                            {targetFields.filter((f) => columnMapping[f.key] !== undefined && columnMapping[f.key] !== '').map((f) => (
+                              <th key={f.key}>{f.label.replace(' *', '')}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {parsedSheet.rows.slice(0, 3).map((row, rIdx) => (
+                            <tr key={`sample-${rIdx}`}>
+                              {targetFields.filter((f) => columnMapping[f.key] !== undefined && columnMapping[f.key] !== '').map((f) => (
+                                <td key={f.key}>{String(row[Number(columnMapping[f.key])] ?? '—')}</td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -381,7 +495,10 @@ export default function ImportsPanel(props) {
           {previewData && (
             <section className="panel" style={{ marginBottom: '1rem', border: '1px solid #cbd5e1' }}>
               <div className="panel-header">
-                <h3>3. Dry-Run Preview</h3>
+                <div>
+                  <h3>3. Dry-Run Preview</h3>
+                  <p className="performance-note">Review validation counts before writing records to {selectedWorkshop?.name || 'the workshop'}.</p>
+                </div>
                 <div className="inline-actions">
                   <button type="button" className="outline-btn compact-btn" disabled={executing} onClick={() => setPreviewData(null)}>Cancel</button>
                   <button type="button" className="primary-btn compact-btn" disabled={executing} onClick={confirmExecuteImport}>
@@ -430,23 +547,33 @@ export default function ImportsPanel(props) {
       {activeTab === 'history' && (
         <section className="panel customer-list-panel">
           <div className="panel-header import-history-header">
-            <h3>Import History &amp; Reconciliation</h3>
-            <div className="inline-actions">
+            <div>
+              <h3>Import History &amp; Reconciliation</h3>
+              <p className="performance-note">{importsLoading ? 'Loading…' : `${filteredHistory.length} batch${filteredHistory.length === 1 ? '' : 'es'}`}</p>
+            </div>
+            <div className="inline-actions" style={{ flexWrap: 'wrap' }}>
+              <input
+                type="search"
+                aria-label="Search import batches"
+                placeholder="Search file or batch ID…"
+                value={historySearch}
+                onChange={(e) => setHistorySearch(e.target.value)}
+                style={{ width: '200px' }}
+              />
               {currentRole === 'ADMIN' && (
-                <select aria-label="Filter by Franchise" value={historyFranchiseId} onChange={(e) => { setHistoryFranchiseId(e.target.value); setHistoryWorkshopId(''); }}>
+                <select aria-label="Filter by Franchise" value={historyFranchiseId} onChange={(e) => { setHistoryFranchiseId(e.target.value); setHistoryWorkshopId(''); }} style={{ width: 'auto' }}>
                   <option value="">All Franchises</option>
                   {destinations.franchises.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
                 </select>
               )}
               {['ADMIN', 'GM'].includes(currentRole) && (
-                <select aria-label="Filter by Workshop" value={historyWorkshopId} onChange={(e) => setHistoryWorkshopId(e.target.value)}>
+                <select aria-label="Filter by Workshop" value={historyWorkshopId} onChange={(e) => setHistoryWorkshopId(e.target.value)} style={{ width: 'auto' }}>
                   <option value="">All Workshops</option>
                   {destinations.workshops.filter((w) => !historyFranchiseId || w.franchiseId === historyFranchiseId).map((w) => (
                     <option key={w.id} value={w.id}>{w.name}</option>
                   ))}
                 </select>
               )}
-              <span aria-live="polite">{importsLoading ? 'Loading…' : `${filteredHistory.length} batches`}</span>
             </div>
           </div>
           <div className="table-scroll">

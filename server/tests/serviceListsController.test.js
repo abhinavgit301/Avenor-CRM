@@ -56,8 +56,13 @@ function installPrismaMocks(t, rows, callLogs = []) {
   prisma.callLog.findMany = async (args) => {
     calls.callLog.push(args);
     const milestoneIds = args.where?.milestoneId?.in;
-    return milestoneIds
-      ? callLogs.filter((call) => milestoneIds.includes(call.milestoneId))
+    if (milestoneIds) {
+      return callLogs.filter((call) => milestoneIds.includes(call.milestoneId))
+        .sort((left, right) => right.createdAt - left.createdAt);
+    }
+    const vehicleIds = args.where?.vehicleId?.in;
+    return vehicleIds
+      ? callLogs.filter((call) => vehicleIds.includes(call.vehicleId))
         .sort((left, right) => right.createdAt - left.createdAt)
       : [];
   };
@@ -349,4 +354,65 @@ test('Free Service call status requires an answered attempt for that milestone',
     query: { contactStatus: 'Invalid status' },
   }, invalidStatus);
   assert.equal(invalidStatus.statusCode, 400);
+});
+
+test('getFreeServiceList and getWarrantyList return full-list statusCounts when paginated', async (t) => {
+  const today = workshopToday(new Date());
+  const freeRow = masterRow('fs-1', new Date(today.getFullYear(), today.getMonth() - 2, today.getDate()));
+  const milestones = [1, 2, 3].map((milestone) => ({
+    id: `fs-milestone-${milestone}`,
+    vehicleId: freeRow.vehicle.id,
+    milestone,
+    dueDate: today,
+    status: 'pending',
+    serviceCompletedAt: null,
+  }));
+  const freeCalls = [
+    { vehicleId: freeRow.vehicle.id, milestoneId: 'fs-milestone-2', outcome: 'FOLLOW_UP_LATER', createdAt: new Date('2026-12-04T10:00:00Z') },
+    { vehicleId: freeRow.vehicle.id, milestoneId: 'fs-milestone-3', outcome: 'ALREADY_SERVICED', createdAt: new Date('2026-12-04T10:00:00Z') },
+  ];
+  installPrismaMocks(t, [freeRow], freeCalls);
+  const originalTransaction = prisma.$transaction;
+  const originalMilestones = prisma.freeServiceMilestone.findMany;
+  t.after(() => {
+    prisma.$transaction = originalTransaction;
+    prisma.freeServiceMilestone.findMany = originalMilestones;
+  });
+  prisma.$transaction = async () => ({ changed: false });
+  prisma.freeServiceMilestone.findMany = async () => milestones;
+  const freeResponse = mockResponse();
+  await getFreeServiceList({
+    user: { id: 'free-status-counts-test', role: 'CCM', ccmId: 'ccm-test' },
+    query: { page: '1', limit: '1' },
+  }, freeResponse);
+  assert.equal(freeResponse.statusCode, 200);
+  assert.equal(freeResponse.body.records.length, 1);
+  assert.equal(freeResponse.body.total, 3);
+  assert.deepEqual(freeResponse.body.statusCounts, {
+    pending: 1,
+    followUp: 1,
+    contacted: 0,
+    serviced: 1,
+  });
+
+  const warrantyRows = callableRows();
+  const warrantyCalls = [
+    { vehicleId: warrantyRows[1].vehicle.id, outcome: 'FOLLOW_UP_LATER', createdAt: new Date('2026-12-04T10:00:00Z'), callSource: 'WARRANTY', callOrigin: 'WARRANTY' },
+    { vehicleId: warrantyRows[2].vehicle.id, outcome: 'CONTACTED', createdAt: new Date('2026-12-04T10:00:00Z'), callSource: 'WARRANTY', callOrigin: 'WARRANTY' },
+  ];
+  installPrismaMocks(t, warrantyRows, warrantyCalls);
+  const warrantyResponse = mockResponse();
+  await getWarrantyList({
+    user: { id: 'warranty-status-counts-test', role: 'CCM', ccmId: 'ccm-test' },
+    query: { page: '1', limit: '1' },
+  }, warrantyResponse);
+  assert.equal(warrantyResponse.statusCode, 200);
+  assert.equal(warrantyResponse.body.records.length, 1);
+  assert.equal(warrantyResponse.body.total, 3);
+  assert.deepEqual(warrantyResponse.body.statusCounts, {
+    pending: 1,
+    followUp: 1,
+    contacted: 1,
+    serviced: 0,
+  });
 });

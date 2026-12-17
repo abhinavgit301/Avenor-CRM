@@ -2491,18 +2491,18 @@ select:not([multiple]):not([size]):not(:disabled):hover { border-color: #91adaf;
 .org-kpi-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: calc(var(--crm-density-scale, 1) * 14px);
-  margin-bottom: calc(var(--crm-density-scale, 1) * 16px);
+  gap: calc(var(--crm-density-scale, 1) * 12px);
+  margin-bottom: calc(var(--crm-density-scale, 1) * 14px);
 }
 
 .org-kpi-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: calc(var(--crm-density-scale, 1) * 16px);
+  gap: 4px;
+  padding: calc(var(--crm-density-scale, 1) * 11px) calc(var(--crm-density-scale, 1) * 14px);
   background: #ffffff;
   border: 1px solid var(--slate-200);
-  border-radius: 12px;
+  border-radius: 10px;
   box-shadow: var(--shadow);
   transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
 }
@@ -2517,20 +2517,20 @@ select:not([multiple]):not([size]):not(:disabled):hover { border-color: #91adaf;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
 .org-kpi-label {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--slate-600);
   margin: 0;
 }
 
 .org-kpi-icon {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2544,7 +2544,7 @@ select:not([multiple]):not([size]):not(:disabled):hover { border-color: #91adaf;
 
 .org-kpi-value {
   font-family: 'Manrope', 'DM Sans', sans-serif;
-  font-size: 28px;
+  font-size: 22px;
   font-weight: 800;
   line-height: 1.15;
   color: var(--navy-900);
@@ -2797,4 +2797,39 @@ select:not([multiple]):not([size]):not(:disabled):hover { border-color: #91adaf;
 .org-required-star {
   color: #dc2626;
   margin-left: 2px;
+}
+
+
+/* Imports Dropzone & Stepper Polish */
+.import-dropzone {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 18px;
+  border: 2px dashed #cbd5e1;
+  border-radius: 12px;
+  background: #f8fafc;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+  flex-wrap: wrap;
+}
+
+.import-dropzone.is-dragging {
+  border-color: var(--navy-700);
+  background: var(--blue-100);
+}
+
+.import-dropzone-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--navy-900);
+  flex: 1;
+  min-width: 220px;
+}
+
+.import-dropzone-label input[type="file"] {
+  display: none;
 }

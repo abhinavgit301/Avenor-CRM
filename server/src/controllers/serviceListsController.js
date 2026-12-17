@@ -101,6 +101,28 @@ export function workflowVisibilityWhere(user) {
   return { id: 'no-access' };
 }
 
+function summarizeServiceListStatusCounts(records, statusField = 'callStatus') {
+  const counts = {
+    pending: 0,
+    followUp: 0,
+    contacted: 0,
+    serviced: 0,
+  };
+  for (const record of records) {
+    const status = record[statusField];
+    if (status === 'Already serviced') {
+      counts.serviced += 1;
+    } else if (status === 'Follow-up' || record.followUp) {
+      counts.followUp += 1;
+    } else if (status === 'Not contacted') {
+      counts.pending += 1;
+    } else {
+      counts.contacted += 1;
+    }
+  }
+  return counts;
+}
+
 export function getFreeServiceList(req, res) {
   return loadFreeServiceList(req, res);
 }
@@ -199,8 +221,9 @@ export async function loadFreeServiceList(req, res, { readOnly = false, navigati
 
   const filtered = filterServiceListRecords(rows, req.query);
   if (filtered.error) return res.status(400).json({ message: filtered.error });
+  const statusCounts = summarizeServiceListStatusCounts(filtered.records, 'callStatus');
   const page = pagination.hasPagination ? paginateRecords(filtered.records, pagination) : { records: filtered.records };
-  if (navigationOnly) return res.json({ ...page, dataIssues, asOf: zonedDateKey(now) });
+  if (navigationOnly) return res.json({ ...page, statusCounts, dataIssues, asOf: zonedDateKey(now) });
   const ids = page.records.map((record) => record.milestoneId);
   // Preserve the legacy page-detail fallback when no pending Free Service follow-up exists anywhere in scope.
   const hasOpenFreeServiceFollowUps = allOpenFollowUps.length > 0
@@ -223,6 +246,7 @@ export async function loadFreeServiceList(req, res, { readOnly = false, navigati
   });
   return res.json({
     ...page,
+    statusCounts,
     dataIssues,
     asOf: zonedDateKey(now),
   });
@@ -301,8 +325,9 @@ export async function loadWarrantyList(req, res, db = prisma, { navigationOnly =
 
   const filtered = filterServiceListRecords(rows, req.query);
   if (filtered.error) return res.status(400).json({ message: filtered.error });
+  const statusCounts = summarizeServiceListStatusCounts(filtered.records, 'contactStatus');
   const page = pagination.hasPagination ? paginateRecords(filtered.records, pagination) : { records: filtered.records };
-  if (navigationOnly) return res.json({ ...page, dataIssues, asOf: zonedDateKey(now) });
+  if (navigationOnly) return res.json({ ...page, statusCounts, dataIssues, asOf: zonedDateKey(now) });
   const pageVehicleIds = page.records.map((record) => record.vehicleId);
   const pageFollowUps = pageVehicleIds.length
     ? (followUpStatusRequested
@@ -325,6 +350,7 @@ export async function loadWarrantyList(req, res, db = prisma, { navigationOnly =
   });
   return res.json({
     ...page,
+    statusCounts,
     dataIssues,
     asOf: zonedDateKey(now),
   });
