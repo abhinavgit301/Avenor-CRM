@@ -199,6 +199,7 @@ const navIcons = {
   Performance: Activity,
   'Workshop Performance': Activity,
   'User Management': UserCog,
+  Operations: Activity,
   Teams: UsersRound,
   'Monthly Data': ClipboardList,
   Deactivation: ClipboardList,
@@ -3475,7 +3476,7 @@ function App() {
 
         <nav className="nav-list" aria-label="Sidebar navigation">
           {visibleNavItems.map((item) => {
-            const NavIcon = navIcons[item];
+            const NavIcon = navIcons[item] || LayoutDashboard;
             const accordion = navAccordions[item];
             const accordionHasActiveRoute = Boolean(accordion) && accordion.items.some((child) =>
               child.view === activeView || child.children?.some((nested) => nested.view === activeView),
