@@ -120,3 +120,34 @@ test('CCM cannot retrieve the conversion metrics of a CRE outside their team', a
     }
   });
 });
+
+test('getCrePerformanceSummary returns activityHeatmap with average calls per active day and streaks', async () => {
+  await withStubs(async () => {
+    const now = new Date();
+    const yesterday = new Date(now.getTime() - 86400000);
+    const fiveDaysAgo = new Date(now.getTime() - 5 * 86400000);
+    prisma.callLog.findMany = async (args) => {
+      if (args?.select?.createdAt && args?.select?.outcome) {
+        return [
+          { createdAt: now, outcome: 'CONTACTED' },
+          { createdAt: now, outcome: 'NO_RESPONSE' },
+          { createdAt: yesterday, outcome: 'APPOINTMENT_SET' },
+          { createdAt: fiveDaysAgo, outcome: 'CONTACTED' },
+          { createdAt: fiveDaysAgo, outcome: 'CONTACTED' },
+          { createdAt: fiveDaysAgo, outcome: 'NO_RESPONSE' },
+        ];
+      }
+      return [];
+    };
+
+    const res = makeRes();
+    await getCrePerformanceSummary(request({ ...creA1, id: 'cre-heatmap-test' }, {}), res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.activityHeatmap.totalCalls, 6);
+    assert.equal(res.body.activityHeatmap.activeDays, 3);
+    assert.equal(res.body.activityHeatmap.avgCallsPerActiveDay, 2);
+    assert.equal(res.body.activityHeatmap.currentStreak, 2);
+    assert.equal(res.body.activityHeatmap.maxStreak, 2);
+    assert.equal(res.body.activityHeatmap.days.length, 3);
+  });
+});

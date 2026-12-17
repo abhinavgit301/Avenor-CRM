@@ -689,6 +689,113 @@ function turnoverFromSnapshot(row, key, { now, performanceRange, performanceDate
   return turnover;
 }
 
+function addUtcDays(dateKey, days) {
+  const date = new Date(`${dateKey}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function summarizeHeatmapDays(dayMap, startDateKey, endDateKey) {
+  const days = [];
+  let totalCalls = 0;
+  let activeDays = 0;
+  let maxStreak = 0;
+  let runningStreak = 0;
+  let totalWindowDays = 0;
+
+  for (let cursor = startDateKey; cursor <= endDateKey; cursor = addUtcDays(cursor, 1)) {
+    totalWindowDays += 1;
+    const entry = dayMap.get(cursor);
+    if (entry && entry.calls > 0) {
+      days.push({ date: cursor, calls: entry.calls, pickedUp: entry.pickedUp });
+      totalCalls += entry.calls;
+      activeDays += 1;
+      runningStreak += 1;
+      if (runningStreak > maxStreak) maxStreak = runningStreak;
+    } else {
+      runningStreak = 0;
+    }
+  }
+
+  let currentStreak = 0;
+  const streakAnchor = (dayMap.get(endDateKey)?.calls || 0) > 0 ? endDateKey : addUtcDays(endDateKey, -1);
+  for (let cursor = streakAnchor; cursor >= startDateKey; cursor = addUtcDays(cursor, -1)) {
+    if ((dayMap.get(cursor)?.calls || 0) > 0) currentStreak += 1;
+    else break;
+  }
+
+  return {
+    startDate: startDateKey,
+    endDate: endDateKey,
+    totalCalls,
+    activeDays,
+    avgCallsPerActiveDay: activeDays ? Math.round((totalCalls / activeDays) * 10) / 10 : 0,
+    avgCallsPerDay: totalWindowDays ? Math.round((totalCalls / totalWindowDays) * 10) / 10 : 0,
+    maxStreak,
+    currentStreak,
+    days,
+  };
+}
+
+async function loadCreActivityHeatmap({ targetCre, callVisibility, ordinaryCallSources, year, now, useAggregates }) {
+  const currentYear = workshopMonthOf(now).year;
+  const endDateKey = year < currentYear ? `${year}-12-31` : workshopDayRange(now).dateKey;
+  const startDateKey = year < currentYear ? `${year}-01-01` : addUtcDays(endDateKey, -364);
+  const dayMap = new Map();
+
+  try {
+    if (useAggregates && targetCre.ccmId && typeof prisma.creCallDaily?.findMany === 'function') {
+      const rows = await prisma.creCallDaily.findMany({
+        where: {
+          userId: targetCre.id,
+          ccmId: targetCre.ccmId,
+          scopeKind: 'OWNED',
+          callSource: { in: ordinaryCallSources },
+          calls: { gt: 0 },
+          workshopDate: {
+            gte: new Date(`${startDateKey}T00:00:00.000Z`),
+            lte: new Date(`${endDateKey}T00:00:00.000Z`),
+          },
+        },
+        select: { workshopDate: true, calls: true, answeredCalls: true },
+        orderBy: { workshopDate: 'asc' },
+      });
+      for (const row of rows || []) {
+        const key = row.workshopDate instanceof Date
+          ? row.workshopDate.toISOString().slice(0, 10)
+          : String(row.workshopDate).slice(0, 10);
+        const existing = dayMap.get(key) || { calls: 0, pickedUp: 0 };
+        existing.calls += row.calls || 0;
+        existing.pickedUp += row.answeredCalls || 0;
+        dayMap.set(key, existing);
+      }
+    } else if (typeof prisma.callLog?.findMany === 'function') {
+      const rangeStart = parseDateKey(startDateKey).start;
+      const rangeEnd = parseDateKey(endDateKey).end;
+      const calls = await prisma.callLog.findMany({
+        where: {
+          ...callVisibility,
+          callSource: { in: ordinaryCallSources },
+          createdAt: { gte: rangeStart, lt: rangeEnd },
+        },
+        select: { createdAt: true, outcome: true },
+      });
+      for (const call of calls || []) {
+        if (!call?.createdAt) continue;
+        const key = zonedDateKey(call.createdAt);
+        const existing = dayMap.get(key) || { calls: 0, pickedUp: 0 };
+        existing.calls += 1;
+        if (isAnsweredOutcome(call.outcome)) existing.pickedUp += 1;
+        dayMap.set(key, existing);
+      }
+    }
+  } catch (error) {
+    console.error('Activity heatmap query failed:', error);
+  }
+
+  return summarizeHeatmapDays(dayMap, startDateKey, endDateKey);
+}
+
 // Feature-flagged read path. Today's call activity comes from the transactional counters and never depends on a
 // snapshot. The remaining fields come from the persisted snapshot; this path never recalculates them inline.
 // A missing snapshot is queued for refresh and reported as "pending" with null values.
@@ -705,7 +812,7 @@ async function buildAggregatedCreSummary({
     callSource: { in: ordinaryCallSources },
     createdAt: { gte: selectedRange.start, lt: selectedRange.end },
   };
-  const [periodCounts, recentCalls, recentCallsTotal, row] = await Promise.all([
+  const [periodCounts, recentCalls, recentCallsTotal, row, activityHeatmap] = await Promise.all([
     readCreCallCounts({
       userId: targetCre.id, ccmId, kind: 'OWNED', callSources: ordinaryCallSources, start: selectedRange.start, end: selectedRange.end,
     }),
@@ -722,6 +829,7 @@ async function buildAggregatedCreSummary({
     }),
     performanceRange === 'month' ? prisma.callLog.count({ where: recentCallsWhere }) : Promise.resolve(null),
     getSnapshot(key),
+    loadCreActivityHeatmap({ targetCre, callVisibility, ordinaryCallSources, year, now, useAggregates: true }),
   ]);
 
   const snapshot = describeSnapshot(row, { now, isCurrentMonth });
@@ -760,6 +868,7 @@ async function buildAggregatedCreSummary({
     recentCallsPagination: performanceRange === 'month'
       ? performanceCallsPagination(callsPage, recentCallsTotal)
       : null,
+    activityHeatmap,
     snapshot,
   };
 }
@@ -890,7 +999,7 @@ async function loadCrePerformanceSummary(req, res) {
     status: 'pending',
   }, targetUser);
 
-  const [callsThisMonth, customersReachedThisMonth, scopedRecords, pendingFollowUps, appointmentsSetThisMonth, recentCalls, recentCallsTotal, selectedCounts, missedWarrantyCases, lifetimeCalls, lifetimeAppointments, appointmentTurnover] = await Promise.all([
+  const [callsThisMonth, customersReachedThisMonth, scopedRecords, pendingFollowUps, appointmentsSetThisMonth, recentCalls, recentCallsTotal, selectedCounts, missedWarrantyCases, lifetimeCalls, lifetimeAppointments, appointmentTurnover, activityHeatmap] = await Promise.all([
     prisma.callLog.count({ where: monthFilter }),
     prisma.callLog.groupBy({ by: ['customerId'], where: monthFilter }),
     loadCallListRecords(dueWhere, now, targetUser, { includeUpcomingAppointments: false }),
@@ -955,6 +1064,7 @@ async function loadCrePerformanceSummary(req, res) {
     // are intentionally absent, matching the appointment system's existing hard-delete behavior.
     prisma.appointment.count({ where: appointmentVisibilityWhere(targetUser) }),
     turnoverPromise,
+    loadCreActivityHeatmap({ targetCre, callVisibility, ordinaryCallSources, year, now, useAggregates: false }),
   ]);
 
   // Assigned workload is the unique customers across the month's 1-Year Due, 6-Month Due and Free Service
@@ -1006,6 +1116,7 @@ async function loadCrePerformanceSummary(req, res) {
     recentCallsPagination: performanceRange === 'month'
       ? performanceCallsPagination(callsPage, recentCallsTotal)
       : null,
+    activityHeatmap,
   });
 }
 

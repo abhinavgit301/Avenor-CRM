@@ -1,6 +1,7 @@
 import { Activity, CalendarCheck, CalendarClock, CalendarDays, Clock3, PhoneCall, ShieldCheck, UsersRound } from 'lucide-react';
 import { formatDate } from '../../utils/crmHelpers.js';
 import { monthOptions } from '../../utils/months.js';
+import CallActivityHeatmap from './CallActivityHeatmap.jsx';
 
 function PerformanceFreshness({ snapshot }) {
   if (!snapshot) return null;
@@ -31,13 +32,9 @@ export default function PerformancePanel(props) {
     canAccessFreeService,
     canAccessWarranty,
     currentRole,
-    openCustomerProfile,
     performanceCreId,
     performanceDate,
     performanceDateLabel,
-    performanceCallsPage,
-    performanceCallsPageSize,
-    onPerformanceCallsPageChange,
     performanceError,
     performanceLoading,
     performanceMonth,
@@ -45,15 +42,6 @@ export default function PerformancePanel(props) {
     performanceYear,
     viewingFreeServicePerformance,
   } = props;
-  const recentCallsPagination = performance?.recentCallsPagination;
-  const recentCallsTotal = recentCallsPagination?.total ?? (performance?.recentCalls || []).length;
-  const recentCallsStart = recentCallsTotal
-    ? (performanceCallsPage - 1) * (recentCallsPagination?.pageSize || performanceCallsPageSize) + 1
-    : 0;
-  const recentCallsEnd = Math.min(
-    performanceCallsPage * (recentCallsPagination?.pageSize || performanceCallsPageSize),
-    recentCallsTotal,
-  );
   const turnover = performanceLoading ? null : performance?.appointmentTurnover;
   const conversion = !performanceLoading
     && performance?.performanceRange === performanceRange
@@ -168,48 +156,12 @@ export default function PerformancePanel(props) {
               </article>
             </section>
 
-            <section className="panel customer-list-panel performance-activity">
-              <div className="panel-header"><h3>{performanceRange === 'month' ? `Calls during ${performanceDateLabel}` : `Calls on ${performanceDateLabel}`}</h3><span>{performanceLoading ? 'Loading…' : `${recentCallsTotal} calls`}</span></div>
-              <div className="table-scroll"><table><thead><tr><th className="serial-number" scope="col">S.No.</th><th>Customer</th><th>Vehicle</th><th>Outcome</th><th>When</th></tr></thead><tbody>
-                {(performance?.recentCalls || []).map((call, index) => <tr key={call.id}>
-                  <td className="serial-number">{performanceRange === 'month' && recentCallsPagination
-                    ? (recentCallsPagination.page - 1) * recentCallsPagination.pageSize + index + 1
-                    : index + 1}</td>
-                  <td>{call.customer?.id ? (
-                    <button type="button" className="text-link" onClick={() => openCustomerProfile({
-                      customerId: call.customer.id,
-                      vehicleId: call.vehicle?.id,
-                      name: call.customer.fullName,
-                      mobile: call.customer.mobileNumber,
-                    })}>{call.customer.fullName || 'Customer'}</button>
-                  ) : call.customer?.fullName || 'Customer'}</td>
-                  <td>{call.vehicle?.model || call.vehicle?.registrationNumber || call.vehicle?.vin || '—'}</td>
-                  <td><span className="badge badge-neutral">{call.outcome.replaceAll('_', ' ')}</span></td>
-                  <td>{new Date(call.createdAt).toLocaleString()}</td>
-                </tr>)}
-                {!performanceLoading && !performanceError && (performance?.recentCalls || []).length === 0 && <tr><td colSpan="5" className="empty-state">{performanceRange === 'month' ? 'No calls were logged during this month.' : 'No calls were logged on this date.'}</td></tr>}
-              </tbody></table></div>
-              {performanceRange === 'month' && recentCallsPagination?.totalPages > 1 && (
-                <nav className="performance-call-pagination" aria-label="Monthly call history pages">
-                  <span>Showing {recentCallsStart}–{recentCallsEnd} of {recentCallsTotal} calls</span>
-                  <div>
-                    <button
-                      type="button"
-                      className="outline-btn compact-btn"
-                      disabled={performanceLoading || performanceCallsPage <= 1}
-                      onClick={() => onPerformanceCallsPageChange(performanceCallsPage - 1)}
-                    >Previous</button>
-                    <span>Page {performanceCallsPage} of {recentCallsPagination.totalPages}</span>
-                    <button
-                      type="button"
-                      className="outline-btn compact-btn"
-                      disabled={performanceLoading || performanceCallsPage >= recentCallsPagination.totalPages}
-                      onClick={() => onPerformanceCallsPageChange(performanceCallsPage + 1)}
-                    >Next</button>
-                  </div>
-                </nav>
-              )}
-            </section>
+            <CallActivityHeatmap
+              heatmap={performance?.activityHeatmap}
+              loading={performanceLoading}
+              selectedDate={performanceDate}
+              highlightSelectedDate={performanceRange === 'day'}
+            />
             </>
             )}
           </section>

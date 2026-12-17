@@ -1578,6 +1578,172 @@ tbody tr:hover td { background: #fafbfb; }
 }
 .performance-selected-day td { background: #eaf3f2; font-weight: 700; }
 
+.activity-heatmap-panel {
+  display: grid;
+  gap: calc(var(--crm-density-scale, 1) * 16px);
+  min-width: 0;
+}
+.activity-heatmap-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: calc(var(--crm-density-scale, 1) * 14px);
+}
+.activity-heatmap-header h3 {
+  margin: 0;
+  font-size: calc(var(--crm-density-scale, 1) * 1rem);
+  color: #202a2f;
+}
+.activity-heatmap-subtitle {
+  margin: calc(var(--crm-density-scale, 1) * 3px) 0 0;
+  color: #778589;
+  font-size: calc(var(--crm-density-scale, 1) * 0.8rem);
+}
+.activity-wispr-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--crm-density-scale, 1) * 10px);
+}
+.activity-stat-pill {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--crm-density-scale, 1) * 10px);
+  padding: calc(var(--crm-density-scale, 1) * 8px) calc(var(--crm-density-scale, 1) * 12px);
+  border-radius: 10px;
+  border: 1px solid #e1e8ea;
+  background: #f8fbfb;
+  min-width: calc(var(--crm-density-scale, 1) * 136px);
+}
+.activity-stat-pill.primary {
+  border-color: #b7dedb;
+  background: linear-gradient(135deg, #eef8f7 0%, #f7fbfb 100%);
+}
+.activity-stat-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #e2eaec;
+  color: #247a79;
+  flex: 0 0 auto;
+}
+.activity-stat-pill > div:last-child {
+  display: grid;
+  gap: 1px;
+}
+.activity-stat-label {
+  font-size: calc(var(--crm-density-scale, 1) * 0.7rem);
+  font-weight: 600;
+  color: #5f6f73;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.activity-stat-pill strong {
+  font-family: 'Manrope', sans-serif;
+  font-size: calc(var(--crm-density-scale, 1) * 1.15rem);
+  line-height: 1.15;
+  color: #202a2f;
+}
+.activity-stat-pill small {
+  font-size: calc(var(--crm-density-scale, 1) * 0.7rem);
+  color: #778589;
+}
+.activity-heatmap-scroll {
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.activity-heatmap-matrix {
+  display: inline-grid;
+  gap: 6px;
+  min-width: max-content;
+}
+.activity-heatmap-months {
+  display: grid;
+  gap: 3px;
+  align-items: center;
+}
+.activity-month-label {
+  font-size: 0.7rem;
+  color: #778589;
+  white-space: nowrap;
+  line-height: 1;
+}
+.activity-heatmap-body {
+  display: flex;
+  gap: 4px;
+  align-items: flex-start;
+}
+.activity-day-labels {
+  display: grid;
+  grid-template-rows: repeat(7, 11px);
+  gap: 3px;
+  width: 24px;
+  font-size: 0.66rem;
+  color: #778589;
+  line-height: 11px;
+  text-align: right;
+  padding-right: 4px;
+}
+.activity-weeks-columns {
+  display: flex;
+  gap: 3px;
+}
+.activity-week-col {
+  display: grid;
+  grid-template-rows: repeat(7, 11px);
+  gap: 3px;
+}
+.activity-cell {
+  width: 11px;
+  height: 11px;
+  padding: 0;
+  border: 1px solid rgba(32, 42, 47, 0.06);
+  border-radius: 2.5px;
+  display: block;
+  background: #edf2f4;
+  cursor: default;
+}
+button.activity-cell {
+  cursor: pointer;
+  transition: transform 100ms ease, box-shadow 100ms ease;
+}
+button.activity-cell:hover,
+button.activity-cell:focus-visible {
+  transform: scale(1.18);
+  outline: none;
+  box-shadow: 0 0 0 1.5px #247a79;
+}
+.activity-cell.outside {
+  visibility: hidden;
+  pointer-events: none;
+}
+.activity-cell.level-0 { background: #edf2f4; }
+.activity-cell.level-1 { background: #cbe9e5; }
+.activity-cell.level-2 { background: #7ec8c2; }
+.activity-cell.level-3 { background: #2f9592; }
+.activity-cell.level-4 { background: #176b69; }
+.activity-cell.selected {
+  box-shadow: 0 0 0 1.5px #202a2f;
+}
+.activity-heatmap-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+  font-size: calc(var(--crm-density-scale, 1) * 0.76rem);
+  color: #778589;
+}
+.activity-legend {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 @media (max-width: 448px) {
   .period-controls { align-items: stretch; }
   .period-controls label { min-width: 0; flex: 1; }
