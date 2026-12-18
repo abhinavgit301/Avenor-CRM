@@ -157,9 +157,10 @@ test('prune-releases refuses when .deployment-state exists or current symlink is
 
 test('finalize-release.sh remains non-fatal if prune-releases fails', { skip: isWindows }, () => {
   withRetentionFixture(({ appRoot, releases, incoming, binDir, control, finalize }) => {
+    const prev = createRelease(releases, sha('0'), { mtimeSec: 1_700_000_050 });
     const active = createRelease(releases, sha('1'), { mtimeSec: 1_700_000_100 });
     symlinkSync(active, path.join(appRoot, 'current'), 'dir');
-    writeFileSync(path.join(releases, '.deployment-state'), `${sha('1')}\t\t${active}\tactivated\n`);
+    writeFileSync(path.join(releases, '.deployment-state'), `${sha('1')}\t${prev}\t${active}\tactivated\n`);
     writeFileSync(path.join(incoming, `${sha('1')}.tar.gz`), 'x');
     writeFileSync(control, '#!/usr/bin/env bash\nexit 1\n');
     chmodSync(control, 0o755);
