@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Building2, ChevronDown, ChevronRight, Plus, Save, Store, Trash2, UserCheck, UserCog, Users, X } from 'lucide-react';
+import { ArrowLeft, Building2, ChevronDown, ChevronRight, Eye, EyeOff, Plus, Save, Store, Trash2, UserCheck, UserCog, Users, X } from 'lucide-react';
 import api from '../lib/api.js';
 
 export default function UserManagementPanel(props) {
@@ -46,6 +46,11 @@ export default function UserManagementPanel(props) {
   const [selectedGmId, setSelectedGmId] = useState(null);
   const [selectedWorkshopId, setSelectedWorkshopId] = useState(null);
   const [selectedCcmId, setSelectedCcmId] = useState(null);
+  const [showPassword, setShowPassword] = useState(false);
+
+  useEffect(() => {
+    setShowPassword(false);
+  }, [userFormOpen, editingUserId]);
   const [orgModal, setOrgModal] = useState(null);
   const [orgSaving, setOrgSaving] = useState(false);
   const [orgError, setOrgError] = useState('');
@@ -1332,7 +1337,32 @@ export default function UserManagementPanel(props) {
                     </label>
                     <label>
                       <span>Password{!editingUserId && <span className="org-required-star">*</span>}</span>
-                      <input required={!editingUserId} minLength="8" type="password" autoComplete="new-password" name="managed-password" readOnly={!passwordUnlocked} onFocus={() => setPasswordUnlocked(true)} value={userForm.password} onChange={(event) => setUserForm({ ...userForm, password: event.target.value })} placeholder={editingUserId ? 'Leave empty to keep current password' : 'At least 8 characters'} />
+                      <div className="password-input-wrap">
+                        <input
+                          required={!editingUserId}
+                          minLength="8"
+                          type={showPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          name="managed-password"
+                          readOnly={!passwordUnlocked}
+                          onFocus={() => setPasswordUnlocked(true)}
+                          value={userForm.password}
+                          onChange={(event) => setUserForm({ ...userForm, password: event.target.value })}
+                          placeholder={editingUserId ? 'Leave empty to keep current password' : 'At least 8 characters'}
+                        />
+                        <button
+                          type="button"
+                          className="password-toggle-btn"
+                          onClick={() => setShowPassword((visible) => !visible)}
+                          aria-label={showPassword ? 'Hide password' : 'Show password'}
+                          title={showPassword ? 'Hide password' : 'Show password'}
+                        >
+                          {showPassword ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+                        </button>
+                      </div>
+                      {editingUserId && (
+                        <small className="field-hint">Existing passwords are encrypted (one-way bcrypt) and cannot be retrieved; enter a new password to reset.</small>
+                      )}
                     </label>
                     <label><span>Phone no. <span className="field-optional">(Optional)</span></span><input inputMode="tel" value={userForm.phone} onChange={(event) => setUserForm({ ...userForm, phone: event.target.value })} /></label>
                   </div>

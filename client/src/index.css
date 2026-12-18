@@ -1655,7 +1655,7 @@ tbody tr:hover td { background: #fafbfb; }
 }
 .activity-heatmap-scroll {
   overflow-x: auto;
-  padding-bottom: 4px;
+  padding: 4px 6px 6px 2px;
 }
 .activity-heatmap-matrix {
   display: grid;
@@ -1737,7 +1737,9 @@ button.activity-cell {
 }
 button.activity-cell:hover,
 button.activity-cell:focus-visible {
-  transform: scale(1.18);
+  position: relative;
+  z-index: 2;
+  transform: scale(1.12);
   outline: none;
   box-shadow: 0 0 0 1.5px #247a79;
 }
@@ -3033,4 +3035,44 @@ select:not([multiple]):not([size]):not(:disabled):hover { border-color: #91adaf;
   border-color: #dc2626;
   background-color: #fef2f2;
   box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.14);
+}
+
+.password-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.password-input-wrap input {
+  width: 100%;
+  padding-right: 40px;
+}
+.password-toggle-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #5f6f73;
+  cursor: pointer;
+}
+.password-toggle-btn:hover,
+.password-toggle-btn:focus-visible {
+  color: #145a62;
+  background: #eef5f5;
+  outline: none;
+}
+.field-hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.74rem;
+  color: #6b7b80;
+  line-height: 1.35;
 }

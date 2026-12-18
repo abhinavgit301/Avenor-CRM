@@ -326,6 +326,98 @@ case "${1:-}" in
     }
     exec /usr/local/sbin/lakshmi-hyundai-deploy-control validate-config
     ;;
+  prune-releases)
+    release_id=${2:-}
+    [[ $# -eq 2 && "$release_id" =~ ^[0-9a-f]{40}$ ]] || {
+      echo "Invalid finalized release identifier for pruning." >&2
+      exit 2
+    }
+    require_deployer
+    releases_realpath=$(/usr/bin/realpath -e -- /opt/lakshmi-hyundai/releases) || exit 1
+    state_file="$releases_realpath/.deployment-state"
+    if [[ -e "$state_file" || -L "$state_file" ]]; then
+      echo "Deployment state file exists; refusing release pruning." >&2
+      exit 1
+    fi
+    current_link=/opt/lakshmi-hyundai/current
+    [[ -L "$current_link" ]] || {
+      echo "Current release symlink is missing; refusing release pruning." >&2
+      exit 1
+    }
+    current_target=$(/usr/bin/realpath -e -- "$current_link") || {
+      echo "Current release symlink is broken; refusing release pruning." >&2
+      exit 1
+    }
+    [[ "$(dirname "$current_target")" == "$releases_realpath" &&
+       "$current_target" == "$releases_realpath/$release_id" ]] || {
+      echo "Current release target does not match finalized release; refusing release pruning." >&2
+      exit 1
+    }
+    previous_target=
+    previous_link="$releases_realpath/previous"
+    if [[ -L "$previous_link" ]]; then
+      if resolved_prev=$(/usr/bin/realpath -e -- "$previous_link" 2>/dev/null) &&
+         [[ "$(dirname "$resolved_prev")" == "$releases_realpath" ]]; then
+        previous_target="$resolved_prev"
+      else
+        echo "WARNING: previous release symlink is broken or outside releases; keeping top 5 and current." >&2
+      fi
+    fi
+
+    declare -A protected_dirs=()
+    protected_dirs["$current_target"]=1
+    [[ -n "$previous_target" ]] && protected_dirs["$previous_target"]=1
+
+    for proc_cwd in /proc/[0-9]*/cwd; do
+      [[ -L "$proc_cwd" ]] || continue
+      if resolved_cwd=$(/usr/bin/readlink -f -- "$proc_cwd" 2>/dev/null); then
+        case "$resolved_cwd" in
+          "$releases_realpath"/*)
+            rel_rest="${resolved_cwd#"$releases_realpath"/}"
+            rel_dir="$releases_realpath/${rel_rest%%/*}"
+            protected_dirs["$rel_dir"]=1
+            ;;
+        esac
+      fi
+    done
+
+    complete_entries=()
+    for entry in "$releases_realpath"/*; do
+      [[ -d "$entry" && ! -L "$entry" ]] || continue
+      name="${entry##*/}"
+      [[ "$name" =~ ^[0-9a-f]{40}$ ]] || continue
+      if [[ ! -s "$entry/RELEASE_COMMIT" ||
+            "$(<"$entry/RELEASE_COMMIT")" != "$name" ||
+            ! -s "$entry/server/src/server.js" ||
+            ! -s "$entry/client/dist/index.html" ]]; then
+        printf 'SKIP incomplete release: %s\n' "$name"
+        continue
+      fi
+      mtime=$(/usr/bin/stat -c '%Y' -- "$entry") || continue
+      complete_entries+=("$mtime $entry")
+    done
+
+    if (( ${#complete_entries[@]} > 0 )); then
+      mapfile -t sorted_entries < <(printf '%s\n' "${complete_entries[@]}" | /usr/bin/sort -rn -k1,1)
+      keep_recent=5
+      kept=0
+      for line in "${sorted_entries[@]}"; do
+        dir="${line#* }"
+        if (( kept < keep_recent )); then
+          kept=$((kept + 1))
+          continue
+        fi
+        if [[ -n "${protected_dirs["$dir"]:-}" ]]; then
+          printf 'KEEP protected release: %s\n' "${dir##*/}"
+          continue
+        fi
+        printf 'PRUNE candidate: %s\n' "${dir##*/}"
+        /usr/bin/chmod -R u+rwX -- "$dir"
+        /usr/bin/rm -rf -- "$dir"
+        printf 'PRUNE removed: %s\n' "${dir##*/}"
+      done
+    fi
+    ;;
   *)
     echo "Unsupported deployment control action." >&2
     exit 2

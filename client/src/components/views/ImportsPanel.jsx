@@ -156,7 +156,6 @@ export default function ImportsPanel(props) {
     if (!targetIncomplete) return true;
     event?.preventDefault?.();
     setShowTargetError(true);
-    setLocalError(targetErrorMessage);
     if (missingFranchise && franchiseSelectRef.current) {
       franchiseSelectRef.current.focus();
     } else if (missingWorkshop && workshopSelectRef.current) {
@@ -399,9 +398,6 @@ export default function ImportsPanel(props) {
             </div>
             {!destLoading && availableWorkshops.length === 0 && (
               <p className="performance-note" style={{ marginTop: '0.5rem' }}>No active Workshops available for this selection.</p>
-            )}
-            {showTargetError && targetIncomplete && (
-              <p className="form-alert error" role="alert" style={{ marginTop: '0.75rem', marginBottom: 0 }}>{targetErrorMessage}</p>
             )}
           </section>
 

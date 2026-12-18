@@ -47,4 +47,7 @@ fi
 rm -f -- "$APP_ROOT/incoming/$release_id.tar.gz" \
   "$APP_ROOT/incoming/$release_id.safe-release-archive.mjs" \
   "$APP_ROOT/incoming/$release_id.migration-auth.json"
+if ! sudo -n /usr/local/sbin/lakshmi-hyundai-deploy-control prune-releases "$release_id"; then
+  echo "WARNING: release retention cleanup failed or is not yet installed; active release remains healthy." >&2
+fi
 printf 'Finalized healthy release %s\n' "$release_id"
